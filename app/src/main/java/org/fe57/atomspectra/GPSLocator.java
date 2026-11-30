@@ -83,7 +83,6 @@ public class GPSLocator implements LocationListener {
             isGPSEnabled = gpsRegistered && locationManager
                     .isProviderEnabled(LocationManager.GPS_PROVIDER);
             hasGPS = isGPSEnabled || isNetworkEnabled;
-            if (logging()) log("enableGPS: provider enabled=" + isGPSEnabled + ", " + state());
             if (isGPSEnabled && locationGPS == null) {
                 locationGPS = locationManager
                         .getLastKnownLocation(LocationManager.GPS_PROVIDER);
@@ -106,7 +105,6 @@ public class GPSLocator implements LocationListener {
             isNetworkEnabled = networkRegistered && locationManager
                     .isProviderEnabled(LocationManager.NETWORK_PROVIDER);
             hasGPS = isGPSEnabled || isNetworkEnabled;
-            if (logging()) log("enableNetwork: provider enabled=" + isNetworkEnabled + ", " + state());
             if (isNetworkEnabled && locationNetwork == null) {
                 locationNetwork = locationManager
                         .getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
@@ -153,7 +151,7 @@ public class GPSLocator implements LocationListener {
                 lastUsable = usable;
             }
         }
-        context.sendBroadcast(new Intent(Constants.ACTION.ACTION_UPDATE_GPS).setPackage(Constants.PACKAGE_NAME));
+        context.sendBroadcast(new Intent(Constants.ACTION.ACTION_LOCATION_STATE_CHANGED).setPackage(Constants.PACKAGE_NAME));
     }
 
     @Override
@@ -169,7 +167,7 @@ public class GPSLocator implements LocationListener {
             locationNetwork = null;
             locationGPS = null;
         }
-        context.sendBroadcast(new Intent(Constants.ACTION.ACTION_UPDATE_GPS).setPackage(Constants.PACKAGE_NAME));
+        context.sendBroadcast(new Intent(Constants.ACTION.ACTION_LOCATION_STATE_CHANGED).setPackage(Constants.PACKAGE_NAME));
     }
 
     @Override
@@ -181,7 +179,7 @@ public class GPSLocator implements LocationListener {
         if (LocationManager.NETWORK_PROVIDER.equals(provider)) {
             disableNetwork();
         }
-        context.sendBroadcast(new Intent(Constants.ACTION.ACTION_UPDATE_GPS).setPackage(Constants.PACKAGE_NAME));
+        context.sendBroadcast(new Intent(Constants.ACTION.ACTION_LOCATION_STATE_CHANGED).setPackage(Constants.PACKAGE_NAME));
     }
 
     private static boolean isUsable(Location l) {
@@ -214,7 +212,7 @@ public class GPSLocator implements LocationListener {
         return gps;
     }
 
-    public synchronized boolean isRegistered() {
+    private boolean isRegistered() {
         return gpsRegistered || networkRegistered;
     }
 
@@ -231,7 +229,7 @@ public class GPSLocator implements LocationListener {
         }
     }
 
-    public synchronized void stopUsingGPS(){
+    private void stopUsingGPS() {
         if (logging()) log("stopUsingGPS, " + state());
         if(locationManager != null){
             locationManager.removeUpdates(this);
@@ -244,14 +242,25 @@ public class GPSLocator implements LocationListener {
         locationGPS = null;
         locationNetwork = null;
         lastUsable = null;
-        context.sendBroadcast(new Intent(Constants.ACTION.ACTION_UPDATE_GPS).setPackage(Constants.PACKAGE_NAME));
+        context.sendBroadcast(new Intent(Constants.ACTION.ACTION_LOCATION_STATE_CHANGED).setPackage(Constants.PACKAGE_NAME));
     }
 
-    public synchronized void startUsingGPS(){
-        if (logging()) log("startUsingGPS, " + state());
+    private void startUsingGPS() {
         enableGPS();
         enableNetwork();
-        if (logging()) log("startUsingGPS done, " + state());
+        if (logging()) log("startUsingGPS: " + state());
+        context.sendBroadcast(new Intent(Constants.ACTION.ACTION_LOCATION_STATE_CHANGED).setPackage(Constants.PACKAGE_NAME));
+    }
+
+    // idempotent: the providers are watched through onProviderEnabled/onProviderDisabled once registered
+    public synchronized void setActive(boolean active) {
+        if (active) {
+            if (!isRegistered()) {
+                startUsingGPS();
+            }
+        } else if (isRegistered()) {
+            stopUsingGPS();
+        }
     }
 
     public static String getFormattedLatitude (double latitude) {

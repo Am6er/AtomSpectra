@@ -782,7 +782,6 @@ public class AtomSpectraSettings extends Activity implements OnGestureListener {
         findViewById(R.id.gpsPermissionHint).setVisibility(hasFeature && !granted ? View.VISIBLE : View.GONE);
         enableGPSCheckbox.setOnClickListener(v -> {
             saveBooleanPref(((CheckBox) v).isChecked(), Constants.CONFIG.CONF_ADD_GPS_TO_FILES);
-            sendBroadcast(new Intent(Constants.ACTION.ACTION_UPDATE_GPS).setPackage(Constants.PACKAGE_NAME));
         });
     }
 

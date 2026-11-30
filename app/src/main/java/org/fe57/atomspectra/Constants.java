@@ -246,12 +246,11 @@ public class Constants {
         String ACTION_LOAD_CALIBRATION = "org.fe57.atomspectra.ACTION_LOAD_CALIBRATION";
         // sent to the service to store the active calibration into preferences or into the USB device
         String ACTION_STORE_CALIBRATION = "org.fe57.atomspectra.ACTION_STORE_CALIBRATION";
-        String ACTION_CHECK_GPS_AVAILABILITY = "org.fe57.atomspectra.ACTION_CHECK_GPS";
         String ACTION_UPDATE_SETTINGS = "org.fe57.atomspectra.ACTION_UPDATE_SETTINGS";
         String ACTION_CLOSE_SENSITIVITY = "org.fe57.atomspectra.ACTION_CLOSE_SENSITIVITY";
         String ACTION_CLOSE_INTERVAL_SETTINGS = "org.fe57.atomspectra.ACTION_CLOSE_INTERVAL_SETTINGS";
         String ACTION_UPDATE_ISOTOPE_LIST = "org.fe57.atomspectra.ACTION_UPDATE_ISOTOPE_LIST";
-        String ACTION_UPDATE_GPS = "org.fe57.atomspectra.SEND_GPS_COMMAND";
+        String ACTION_LOCATION_STATE_CHANGED = "org.fe57.atomspectra.ACTION_LOCATION_STATE_CHANGED";
         /**
          * Map-facing device position snapshot (immutable extras).
          */

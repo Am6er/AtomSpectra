@@ -624,7 +624,7 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
         intentFilter.addAction(Constants.ACTION.ACTION_TELEMETRY_UPDATED);
         intentFilter.addAction(AtomSpectraService.ACTION_RECORDING_SUSPENDED);
         intentFilter.addAction(AtomSpectraService.ACTION_RECORDING_RESUMED);
-        intentFilter.addAction(Constants.ACTION.ACTION_UPDATE_GPS);
+        intentFilter.addAction(Constants.ACTION.ACTION_LOCATION_STATE_CHANGED);
         intentFilter.addAction(Constants.ACTION.ACTION_CLOSE_APP);
         intentFilter.addAction(Constants.ACTION.ACTION_UPDATE_MENU);
         intentFilter.addAction(Constants.ACTION.ACTION_DEVICE_SELECTION_REQUIRED);
@@ -669,7 +669,7 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
             if (Constants.ACTION.ACTION_CLOSE_APP.equals(action)) {
                 finishAndRemoveTask();
             }
-            if (Constants.ACTION.ACTION_UPDATE_GPS.equals(action)
+            if (Constants.ACTION.ACTION_LOCATION_STATE_CHANGED.equals(action)
                     || Constants.ACTION.ACTION_SPECTROGRAM_UPDATED.equals(action)) {
                 updateMapMenu();
             }

@@ -325,9 +325,6 @@ public class AtomSpectraService extends Service {
     private volatile SpectrumSource activeSource = null;
 
     private GPSLocator Locator = null;
-    private static final long GPS_CHECK_INTERVAL_MS = 30 * 1000;
-    private final Object gpsConfigLock = new Object();
-    private long lastGpsCheckElapsed = 0;
 
     private static volatile DeviceLocationSnapshot deviceLocationSnapshot =
             DeviceLocationSnapshot.UNAVAILABLE;
@@ -341,7 +338,7 @@ public class AtomSpectraService extends Service {
     }
 
     private void publishDeviceLocationSnapshot() {
-        DeviceLocationSnapshot snapshot = DeviceLocationSnapshot.capture(this, Locator);
+        DeviceLocationSnapshot snapshot = DeviceLocationSnapshot.capture(Locator);
         deviceLocationSnapshot = snapshot;
         sendBroadcast(snapshot.toBroadcastIntent());
     }
@@ -363,11 +360,10 @@ public class AtomSpectraService extends Service {
         AtomSpectraLog.event(this, LogTag.SERVICE, "Service stopped");
         super.onDestroy();
         Stop();
-        synchronized (gpsConfigLock) {
-            if (Locator != null) {
-                Locator.stopUsingGPS();
-            }
+        if (Locator != null) {
+            Locator.setActive(false);
         }
+        publishDeviceLocationSnapshot();
         DeleteSpc();
         service_context = null;
         SpectrumData.instance.reset(Constants.DEFAULT_CHANNEL_COUNT);
@@ -1509,6 +1505,7 @@ public class AtomSpectraService extends Service {
         }
         addGpsToFilesSetting = PrefHelper.getASSharedPreferences(this).getBoolean(Constants.CONFIG.CONF_ADD_GPS_TO_FILES, Constants.ADD_GPS_TO_FILES_DEFAULT);
         ensureGPSConfigured();
+        publishDeviceLocationSnapshot();
 
         SpectrumData.instance.foreground.setSuffix(getStringOrDefaultLocale(R.string.hist_suffix));
         SpectrumData.instance.background.setSuffix(getStringOrDefaultLocale(R.string.background_suffix));
@@ -1709,10 +1706,9 @@ public class AtomSpectraService extends Service {
         intentFilter.addAction(Constants.ACTION.ACTION_CLEAR_SPECTRUM);
         intentFilter.addAction(Constants.ACTION.ACTION_RESET_SPECTRUM);
         intentFilter.addAction(Constants.ACTION.ACTION_RESTART_SPECTROGRAM);
-        intentFilter.addAction(Constants.ACTION.ACTION_UPDATE_GPS);
+        intentFilter.addAction(Constants.ACTION.ACTION_LOCATION_STATE_CHANGED);
         intentFilter.addAction(Intent.ACTION_BATTERY_LOW);
         intentFilter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
-        intentFilter.addAction(Constants.ACTION.ACTION_CHECK_GPS_AVAILABILITY);
         intentFilter.addAction(Constants.ACTION.ACTION_LOAD_CALIBRATION);
         intentFilter.addAction(Constants.ACTION.ACTION_STORE_CALIBRATION);
         return intentFilter;
@@ -1815,7 +1811,7 @@ public class AtomSpectraService extends Service {
                 storeCalibration();
                 return;
             }
-            if (Constants.ACTION.ACTION_UPDATE_GPS.equals(action)) {
+            if (Constants.ACTION.ACTION_LOCATION_STATE_CHANGED.equals(action)) {
                 if (is_recording) {
                     if (shouldAddGpsToFiles()) {
                         Locator.applyTo(SpectrumData.instance.foreground);
@@ -1846,7 +1842,6 @@ public class AtomSpectraService extends Service {
         if (!isDeviceConnected() || connectDecisionPending) {
             return;
         }
-        checkGPSPeriodically();
         if (!is_recording) {
             showIdleSnapshot(intent);
             return;
@@ -2654,35 +2649,9 @@ public class AtomSpectraService extends Service {
         return addGpsToFilesSetting && isGpsAvailable();
     }
 
-    // serialized: called from the main thread (settings) and the input thread (periodic check)
     private void ensureGPSConfigured() {
-        synchronized (gpsConfigLock) {
-            if (Locator == null) {
-                return;
-            }
-            boolean changed = false;
-            if (shouldAddGpsToFiles()) {
-                if (!Locator.hasGPS) {
-                    Locator.startUsingGPS();
-                    changed = Locator.hasGPS;
-                }
-            } else if (Locator.isRegistered()) {
-                Locator.stopUsingGPS();
-                changed = true;
-            }
-            if (changed || lastGpsCheckElapsed == 0) {
-                publishDeviceLocationSnapshot();
-            }
-        }
-    }
-
-    private void checkGPSPeriodically() {
-        synchronized (gpsConfigLock) {
-            long now = SystemClock.elapsedRealtime();
-            if (lastGpsCheckElapsed == 0 || now - lastGpsCheckElapsed >= GPS_CHECK_INTERVAL_MS) {
-                ensureGPSConfigured();
-                lastGpsCheckElapsed = now;
-            }
+        if (Locator != null) {
+            Locator.setActive(shouldAddGpsToFiles());
         }
     }
 

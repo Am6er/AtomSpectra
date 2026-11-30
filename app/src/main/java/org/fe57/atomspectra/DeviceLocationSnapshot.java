@@ -1,6 +1,5 @@
 package org.fe57.atomspectra;
 
-import android.content.Context;
 import android.content.Intent;
 import android.location.Location;
 import android.util.JsonWriter;
@@ -42,11 +41,8 @@ public final class DeviceLocationSnapshot {
     }
 
     @NonNull
-    public static DeviceLocationSnapshot capture(@NonNull Context context,
-                                                 @Nullable GPSLocator locator) {
-        boolean taggingEnabled = PrefHelper.getASSharedPreferences(context)
-                .getBoolean(Constants.CONFIG.CONF_ADD_GPS_TO_FILES, Constants.ADD_GPS_TO_FILES_DEFAULT);
-        if (!taggingEnabled || !AppPermissions.isLocationGranted(context) || locator == null || !locator.hasGPS) {
+    public static DeviceLocationSnapshot capture(@Nullable GPSLocator locator) {
+        if (locator == null || !locator.hasGPS) {
             return UNAVAILABLE;
         }
         Location location = locator.getLocation();
