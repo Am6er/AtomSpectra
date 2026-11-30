@@ -14,9 +14,9 @@ import android.os.Looper;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.WindowManager;
-import android.widget.ScrollView;
-import android.widget.TextView;
-
+import android.view.View;
+import android.widget.ArrayAdapter;
+import android.widget.ListView;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -46,6 +46,7 @@ public class AtomSpectraLog extends Activity {
     private static long logEvicted;
     private static long detailsEvicted;
     private boolean active = false;
+    private ArrayAdapter<String> logAdapter;
     private static long lastNotifyTime = 0;
     private static final long NOTIFY_INTERVAL_MS = 250;
     private static final Handler notifyHandler = new Handler(Looper.getMainLooper());
@@ -190,6 +191,12 @@ public class AtomSpectraLog extends Activity {
     }
 
     private static String getText(boolean includeDetails) {
+        StringBuilder stringBuilder = new StringBuilder();
+        for (String item : getItems(includeDetails)) stringBuilder.append(item).append("\n\n");
+        return stringBuilder.toString();
+    }
+
+    private static List<String> getItems(boolean includeDetails) {
         List<Entry> snapshot;
         long normalDropped;
         long diagnosticDropped;
@@ -200,21 +207,20 @@ public class AtomSpectraLog extends Activity {
             diagnosticDropped = detailsEvicted;
         }
         Collections.sort(snapshot, (first, second) -> Long.compare(first.sequence, second.sequence));
-        StringBuilder stringBuilder = new StringBuilder();
+        List<String> items = new ArrayList<>(snapshot.size() + 1);
         if (normalDropped > 0 || (includeDetails && diagnosticDropped > 0)) {
-            stringBuilder.append("[Older entries evicted: actions/events=").append(normalDropped);
-            if (includeDetails) stringBuilder.append(", details=").append(diagnosticDropped);
-            stringBuilder.append("]\n\n");
+            StringBuilder header = new StringBuilder("[Older entries evicted: actions/events=").append(normalDropped);
+            if (includeDetails) header.append(", details=").append(diagnosticDropped);
+            items.add(header.append("]").toString());
         }
         SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault());
         dateFormat.setTimeZone(TimeZone.getDefault());
         for (Entry entry : snapshot) {
-            stringBuilder.append(dateFormat.format(new Date(entry.timestamp)))
-                    .append(" [").append(entry.type).append("] [").append(entry.severity).append("]\n")
-                    .append('[').append(entry.tag).append("] ").append(entry.text).append("\n\n");
+            items.add(dateFormat.format(new Date(entry.timestamp))
+                    + " [" + entry.type + "] [" + entry.severity + "]\n"
+                    + '[' + entry.tag + "] " + entry.text);
         }
-
-        return stringBuilder.toString();
+        return items;
     }
 
     private static synchronized void notifyLogUpdated(Context context) {
@@ -385,27 +391,40 @@ public class AtomSpectraLog extends Activity {
     }
 
     private void renderLog() {
-        if (active) {
-            TextView logView = findViewById(R.id.logText);
-            if (logView != null) {
-                String logText = getText(PrefHelper.isLogDetailsVisible(this));
-                if (logText.isEmpty()) {
-                    logText = getString(R.string.log_no_records);
-
-                }
-
-                logView.setText(logText);
-            }
-            ScrollView scrollView = findViewById(R.id.logTextScroll);
-            if (scrollView != null) {
-                scrollView.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        scrollView.fullScroll(ScrollView.FOCUS_DOWN);
-                    }
-                });
-            }
+        if (!active) return;
+        ListView list = findViewById(R.id.logList);
+        if (list == null) return;
+        if (logAdapter == null) {
+            logAdapter = new ArrayAdapter<>(this, R.layout.item_log_entry);
+            list.setAdapter(logAdapter);
+            list.setEmptyView(findViewById(R.id.logText));
         }
+        boolean atBottom = isAtBottom(list);
+        logAdapter.setNotifyOnChange(false);
+        logAdapter.clear();
+        logAdapter.addAll(getItems(PrefHelper.isLogDetailsVisible(this)));
+        logAdapter.notifyDataSetChanged();
+        if (atBottom) list.post(() -> scrollToEnd(list));
+    }
+
+    private static boolean isAtBottom(ListView list) {
+        int count = list.getCount();
+        if (count == 0) return true;
+        if (list.getLastVisiblePosition() < count - 1) return false;
+        View last = list.getChildAt(list.getChildCount() - 1);
+        return last == null || last.getBottom() <= list.getHeight() - list.getPaddingBottom();
+    }
+
+    private static void scrollToEnd(ListView list) {
+        int last = list.getCount() - 1;
+        if (last < 0) return;
+        list.setSelection(last);
+        list.post(() -> {
+            View view = list.getChildAt(last - list.getFirstVisiblePosition());
+            if (view != null && view.getHeight() > list.getHeight()) {
+                list.setSelectionFromTop(last, list.getHeight() - view.getHeight());
+            }
+        });
     }
 
 }
