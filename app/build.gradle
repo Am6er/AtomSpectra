@@ -7,7 +7,7 @@ android {
         applicationId "org.fe57.atomspectra"
         minSdkVersion 21
         targetSdk 34
-        versionCode 139
+        versionCode 140
         versionName '6.7.0'
     }
 
