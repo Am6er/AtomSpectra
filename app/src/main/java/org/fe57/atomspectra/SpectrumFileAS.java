@@ -5,7 +5,6 @@ import android.net.Uri;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
-import androidx.core.util.Pair;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -14,7 +13,6 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.security.InvalidParameterException;
 import java.util.Date;
-import java.util.List;
 import java.util.Locale;
 
 //This is the main class to load and store own Atom Spectra spectrum
@@ -281,7 +279,11 @@ public class SpectrumFileAS extends SpectrumFile {
         spectrumList.add(spectrum);
     }
 
-    private static int nextSupportedChannelCount(int channelCount) {
+    private static String singleLine(String text) {
+        return text == null ? "" : text.replace('\r', ' ').replace('\n', ' ');
+    }
+
+    static int nextSupportedChannelCount(int channelCount) {
         if (channelCount <= Constants.MIN_CHANNEL_COUNT) {
             return Constants.MIN_CHANNEL_COUNT;
         }
@@ -296,10 +298,10 @@ public class SpectrumFileAS extends SpectrumFile {
             validateSaveState();
             Spectrum spectrum = spectrumList.get(0);
             long[] tmp = spectrum.getDataArray();
-            double time = StrictMath.max(spectrum.getSpectrumTime(), 1.0);
+            double time = spectrum.getSpectrumTime();
 
             fw.append("FORMAT: 3\n");
-            fw.append(String.format(Locale.US, "%s\n", spectrum.getComments()));                           //version 2
+            fw.append(String.format(Locale.US, "%s\n", singleLine(spectrum.getComments())));                           //version 2
             if (spectrum.getSpectrumDate() == 0) {
                 fw.append(String.format(Locale.US, "%d\n", new Date().getTime()));                         //version 2
             } else {
@@ -308,268 +310,18 @@ public class SpectrumFileAS extends SpectrumFile {
             fw.append(String.format(Locale.US, "%s\n", spectrum.getGPSDate()));                            //version 2
             fw.append(String.format(Locale.US, "%s\n", spectrum.getLatitude()));                           //version 2
             fw.append(String.format(Locale.US, "%s\n", spectrum.getLongitude()));                          //version 2
-            fw.append(spectrum.getSuffix()).append("\n");                                                         //version 3
-            fw.append(spectrum.getDeviceInfo()).append("\n");                                                    //version 3
+            fw.append(singleLine(spectrum.getSuffix())).append("\n");                                                         //version 3
+            fw.append(singleLine(spectrum.getDeviceInfo())).append("\n");                                                    //version 3
             fw.append(String.format(Locale.US, "%f\n", time));
             fw.append(String.format(Locale.US, "%d\n", tmp.length));
             fw.append(String.format(Locale.US, "%d\n", spectrum.getSpectrumCalibration().getFactor()));
             for (double coeff : spectrum.getSpectrumCalibration().getCoeffArray()) {
-                fw.append(Calibration.serializeCoefficient(coeff)).append("\n");
+                fw.append(coefficient(coeff)).append("\n");
             }
             for (long l : tmp) {
                 fw.append(String.format(Locale.US, "%d\n", l));
             }
         }
-    }
-
-    /**
-     * Loads a single spectrogram file (base spectrum + deltas) into target as a new
-     * segment, appended via addSegment(). Callers loading multiple files must clear()
-     * target once up front themselves and call this once per file - it no longer clears
-     * on its own, so it can be called repeatedly to build up a multi-segment load.
-     */
-    public void loadSpectrogram(@NonNull Uri spectrogramFilePath, Context context, AtomSpectraSpectrogramData target, ProgressCallback<Integer> onDeltasLoaded, CancellationToken cancellationToken) throws InvalidParameterException, IOException {
-        validateLoadState();
-
-        InputStream histFile = context.getContentResolver().openInputStream(spectrogramFilePath);
-        if (histFile == null) {
-            throw new IOException("Unable to open spectrogram file: " + spectrogramFilePath);
-        }
-        try (InputStream in = histFile;
-             BufferedReader fr = new BufferedReader(new InputStreamReader(in))) {
-            String versionStr = fr.readLine();
-            loadSpectrumV3(fr, versionStr);
-            Spectrum baseSpectrum = this.spectrumList.get(0);
-            int channelCount = baseSpectrum.getDataArray().length;
-            int sourceChannelCount = baseSpectrum.getSourceChannelCount();
-            target.addSegment(baseSpectrum, spectrogramFilePath);
-            // load deltas
-            while (true) {
-                if (cancellationToken.isCancelled()) {
-                    break;
-                }
-
-                if (target.rowCount() >= AtomSpectraSpectrogramData.MAX_ROWS) {
-                    ToastHelper.showWarningAndLog(context, LogTag.SPECTRUM_FILE_AS, "Spectrogram max rows limit reached: " + AtomSpectraSpectrogramData.MAX_ROWS);
-                    break;
-                }
-
-                SpectrumDelta delta = readNextDelta(fr, sourceChannelCount, channelCount);
-                if (delta == null) {
-                    break;
-                }
-                target.addDelta(delta.channels, delta.duration, delta.date,
-                        delta.latitude, delta.longitude);
-
-                if (target.rowCount() > 0 && target.rowCount() % 50 == 0) {
-                    onDeltasLoaded.accept(target.rowCount());
-                }
-            }
-        }
-    }
-
-    /**
-     * Combines deltas from one or more segment ranges (see
-     * {@link AtomSpectraSpectrogramData.Snapshot#resolveExportRanges}) into a single exported
-     * spectrum file. Ranges are processed in order; only deltas are combined across
-     * ranges/segments — base spectrums are read solely to locate/skip to each range's
-     * deltas within its own file. The combined output's calibration and device info come
-     * from the first (chronologically earliest) range's base spectrum only.
-     */
-    public String exportSpectrogramPartAsSpectrum(@NonNull List<AtomSpectraSpectrogramData.SegmentExportRange> ranges, String spectrumName, Context context, ProgressCallback<String> onProgress, CancellationToken cancellationToken) throws InvalidParameterException, IOException {
-        validateLoadState();
-
-        if (ranges.isEmpty()) {
-            throw new InvalidParameterException("No segment ranges to export");
-        }
-
-        int totalDeltaCount = 0;
-        for (AtomSpectraSpectrogramData.SegmentExportRange range : ranges) {
-            if (range.fileToDelta < range.fileFromDelta || range.fileToDelta < 0 || range.fileFromDelta < 0) {
-                throw new InvalidParameterException(String.format("Invalid delta indices [%d, %d]", range.fileFromDelta, range.fileToDelta));
-            }
-            totalDeltaCount += range.fileToDelta - range.fileFromDelta + 1;
-        }
-
-        Spectrum baseSpectrum = null;
-        long[] combinedSpectrum = null;
-        double combinedDuration = 0;
-        long lastDeltaDate = 0;
-        int processedDeltaCount = 0;
-
-        for (AtomSpectraSpectrogramData.SegmentExportRange range : ranges) {
-            if (cancellationToken.isCancelled()) {
-                break;
-            }
-
-            InputStream histFile = context.getContentResolver().openInputStream(range.spectrogramFileName);
-            if (histFile == null) {
-                throw new IOException("Unable to open spectrogram file: " + range.spectrogramFileName);
-            }
-
-            // Each segment's own file is loaded via its own SpectrumFileAS instance:
-            // validateLoadState()/spectrumList are per-instance, and each range's base
-            // spectrum is only needed transiently to skip to that range's deltas (except
-            // for the very first range, whose base spectrum becomes the combined output's
-            // calibration).
-            SpectrumFileAS segmentFile = new SpectrumFileAS();
-            try (InputStream in = histFile;
-                 BufferedReader fr = new BufferedReader(new InputStreamReader(in))) {
-                String versionStr = fr.readLine();
-                onProgress.accept(context.getString(R.string.spectrogram_spectrum_export_progress_loading_base, spectrumName));
-                segmentFile.loadSpectrumV3(fr, versionStr);
-                Spectrum segmentBaseSpectrum = segmentFile.spectrumList.get(0);
-                if (baseSpectrum == null) {
-                    baseSpectrum = segmentBaseSpectrum;
-                    combinedSpectrum = new long[baseSpectrum.getDataArray().length];
-                } else if (segmentBaseSpectrum.getSourceChannelCount() != baseSpectrum.getSourceChannelCount()
-                        || segmentBaseSpectrum.getDataArray().length != baseSpectrum.getDataArray().length) {
-                    throw new InvalidParameterException("Cannot combine spectrogram segments with different channel counts");
-                }
-
-                int deltaIndex = 0;
-                onProgress.accept(context.getString(R.string.spectrogram_spectrum_export_progress_seeking_deltas, spectrumName));
-                while (true) {
-                    if (cancellationToken.isCancelled()) {
-                        break;
-                    }
-
-                    if (deltaIndex < range.fileFromDelta) {
-                        segmentFile.skipNextDelta(fr);
-                        deltaIndex++;
-                        continue;
-                    }
-
-                    if (deltaIndex > range.fileToDelta) {
-                        break;
-                    }
-
-                    if (processedDeltaCount % 50 == 0) {
-                        int progressPercent = processedDeltaCount * 100 / totalDeltaCount;
-                        onProgress.accept(context.getString(R.string.spectrogram_spectrum_export_progress_combining_deltas_percent, spectrumName, progressPercent));
-                    }
-                    SpectrumDelta delta = segmentFile.readNextDelta(fr,
-                            baseSpectrum.getSourceChannelCount(), baseSpectrum.getDataArray().length);
-                    if (delta == null) {
-                        throw new InvalidParameterException(String.format("Null delta for index: %d", deltaIndex));
-                    }
-                    lastDeltaDate = delta.date;
-                    combinedDuration += delta.duration;
-                    for (int i = 0; i < combinedSpectrum.length; i++) {
-                        combinedSpectrum[i] += delta.channels[i];
-                    }
-
-                    deltaIndex++;
-                    processedDeltaCount++;
-                }
-            }
-        }
-
-        if (cancellationToken.isCancelled()) {
-            return null;
-        }
-
-        onProgress.accept(context.getString(R.string.spectrogram_spectrum_export_progress_saving_spectrum, spectrumName));
-        Spectrum spectrumToSave = new Spectrum(baseSpectrum);
-        spectrumToSave.setSpectrumTime(combinedDuration);
-        spectrumToSave.setSuffix(spectrumName);
-        spectrumToSave.setLocation(0, 0, 0);
-        spectrumToSave.setSpectrumDate(lastDeltaDate);
-        spectrumToSave.setSpectrumOnly(combinedSpectrum);
-        spectrumToSave.updateComments();
-
-        Pair<OutputStreamWriter, Uri> streamInfo = SpectrumFile.prepareOutputFileStream(context, context.getString(R.string.file_atomspectra_spectrum_prefix), 0, spectrumName, ".txt", "text/plain", false);
-        OutputStreamWriter docStream = streamInfo.first;
-        String spectrumFileName = streamInfo.second.getPath();
-
-        SpectrumFileAS saveFile = new SpectrumFileAS();
-        saveFile.addSpectrum(spectrumToSave)
-                .setChannelCompression(1);
-        saveFile.saveSpectrumAndCloseStream(docStream, context);
-
-        return spectrumFileName;
-    }
-
-    public void saveDeltaSpectrumAndCloseStream(@NonNull OutputStreamWriter docStream) throws IOException {
-        try (OutputStreamWriter fw = docStream) {
-            validateSaveState();
-
-            Spectrum spectrum = spectrumList.get(0);
-            long[] tmp = spectrum.getDataArray();
-            double time = StrictMath.max(spectrum.getSpectrumTime(), 1.0);
-
-            if (spectrum.getSpectrumDate() == 0) {
-                fw.append(String.format(Locale.US, "%d\n", new Date().getTime()));
-            } else {
-                fw.append(String.format(Locale.US, "%s\n", spectrum.getSpectrumDate()));
-            }
-
-            fw.append(String.format(Locale.US, "%s\n", spectrum.getLatitude()));
-            fw.append(String.format(Locale.US, "%s\n", spectrum.getLongitude()));
-            fw.append(String.format(Locale.US, "%f\n", time));
-
-            for (long l : tmp) {
-                fw.append(String.format(Locale.US, "%d\t", l));
-            }
-            fw.append("\n");
-        }
-    }
-
-    private SpectrumDelta readNextDelta(BufferedReader buffer, int sourceChannelCount, int channelCount) throws InvalidParameterException, IOException {
-        String dateStr = buffer.readLine();
-        if (dateStr == null || dateStr.isEmpty()) {
-            // EOF
-            return null;
-        }
-
-        long date;
-        try {
-            date = Long.parseLong(dateStr);
-        } catch (Exception e) {
-            throw new InvalidParameterException(String.format("Unable to parse delta date: %s", dateStr));
-        }
-
-        String latStr = buffer.readLine();
-        double latitude = MapHelper.parseCoordinate(latStr, "latitude");
-        String lonStr = buffer.readLine();
-        double longitude = MapHelper.parseCoordinate(lonStr, "longitude");
-
-        String durationStr = buffer.readLine();
-        double duration;
-        try {
-            duration = Double.parseDouble(durationStr);
-        } catch (Exception e) {
-            throw new InvalidParameterException(String.format("Unable to parse delta duration: %s", durationStr));
-        }
-
-        String channelStr = buffer.readLine();
-        if (channelStr == null || channelStr.isEmpty()) {
-            throw new InvalidParameterException(String.format("Unable to parse delta channels: %s", channelStr));
-        }
-
-        String[] channelsStr = channelStr.split("\t");
-        if (channelsStr.length != sourceChannelCount) {
-            throw new InvalidParameterException(String.format("Unsupported delta channels count: %d", channelsStr.length));
-        }
-
-        long[] channels = new long[channelCount];
-        for (int i = 0; i < sourceChannelCount; i++) {
-            try {
-                channels[i] = Long.parseLong(channelsStr[i]);
-            } catch (Exception e) {
-                throw new InvalidParameterException(String.format("Unable to parse channel value: %s", channelsStr[i]));
-            }
-        }
-
-        return new SpectrumDelta(duration, channels, date, latitude, longitude);
-    }
-
-    private void skipNextDelta(BufferedReader buffer) throws IOException {
-        buffer.readLine(); // date
-        buffer.readLine(); // lat
-        buffer.readLine(); // lon
-        buffer.readLine(); // duration
-        buffer.readLine(); // channels
     }
 
     private void validateSaveState() throws IllegalStateException {
@@ -589,28 +341,6 @@ public class SpectrumFileAS extends SpectrumFile {
     private void validateLoadState() throws IllegalStateException {
         if (!this.spectrumList.isEmpty()) {
             throw new IllegalStateException("Spectrum is already loaded.");
-        }
-    }
-
-    private static class SpectrumDelta {
-        public final double duration; // seconds
-        public final long[] channels; // spectrum channels in counts
-
-        public final long date; // unix timestamp in seconds
-        public final double latitude; // degrees
-        public final double longitude; // degrees
-
-        private SpectrumDelta(
-                double duration,
-                long[] channels,
-                long date,
-                double latitude,
-                double longitude) {
-            this.duration = duration;
-            this.channels = channels;
-            this.date = date;
-            this.latitude = latitude;
-            this.longitude = longitude;
         }
     }
 }

@@ -7,6 +7,7 @@ android {
         applicationId "org.fe57.atomspectra"
         minSdkVersion 21
         targetSdk 34
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         versionCode 140
         versionName '6.7.0'
     }
@@ -27,7 +28,28 @@ android {
     namespace 'org.fe57.atomspectra'
 }
 
+// SDK 8.0.0 ships a shared Java codec. Mirror sdk/generate-v8.py so that
+// the two wire versions always receive the same API 21 compatibility fixes.
+def generateAswf8 = tasks.register('generateAswf8', Sync) {
+    from 'src/main/java/aswf'
+    into layout.buildDirectory.dir('generated/source/aswf8/aswf8')
+    filteringCharset = 'UTF-8'
+    filter { String line ->
+        line.replace('package aswf;', 'package aswf8;')
+            .replace('static final int MAJOR = 7', 'static final int MAJOR = 8')
+            .replaceAll(/(ASW|ROW|END|BLK|CKP|STA|DIF)7/, '$1' + '8')
+            .replace('0x37574f52', '0x38574f52')
+    }
+}
+android.sourceSets.androidTest.assets.srcDir('src/test/resources')
+android.sourceSets.main.java.srcDir(layout.buildDirectory.dir('generated/source/aswf8'))
+tasks.named('preBuild').configure { dependsOn generateAswf8 }
+
 dependencies {
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
     implementation "androidx.legacy:legacy-support-v4:1.0.0"
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'

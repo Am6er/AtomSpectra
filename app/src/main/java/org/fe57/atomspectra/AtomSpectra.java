@@ -5,7 +5,6 @@ import android.annotation.SuppressLint;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
-import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -106,7 +105,6 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
     private final int SELECT_SAVE_EXPORT_N42_DIR_CODE = 311;
     private final int SELECT_LOAD_BACK_DIR_CODE = 312;
     private final int ADD_HIST_CODE = 315;
-    private final int LOAD_SPG_CODE = 316;
     private final int SELECT_INITIAL_WORKING_DIR_CODE = 317;
 
     // gestures
@@ -147,6 +145,7 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
             });
         }
         super.onCreate(savedInstanceState);
+        spectrogramPicker = SpectrogramPicker.restore(this, savedInstanceState, this::loadAndViewSpectrograms);
         Thread.setDefaultUncaughtExceptionHandler(new TopExceptionHandler(this));
         setContentView(R.layout.activity_atom_spectra);
 
@@ -925,7 +924,6 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
         setXCalibrated(UIViewState.instance.energyAxis);
         applyDisplayDoseButton(UIViewState.instance.displayDose);
         updateDisplayModeViews();
-        checkSpectrogramIsLoading();
         checkRecordingSuspended();
 
         refreshDisplay();
@@ -939,7 +937,14 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (spectrogramPicker != null) spectrogramPicker.save(outState);
+    }
+
+    @Override
     protected void onDestroy() {
+        if (spectrogramPicker != null) spectrogramPicker.destroy();
         super.onDestroy();
         seekChannelHideTimer.cancel();
         if (connectDecisionDialog != null) {
@@ -964,7 +969,7 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
         mCursorView = null;
         mSuffixLayoutView = null;
         dismissRecordingSuspendedDialog();
-        dismissSpectrogramLoadingDialog();
+        if (loader != null) loader.cancel();
         Log.d(TAG, "-XxX-");
     }
 
@@ -1724,23 +1729,12 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
             Intent intent_log = new Intent(this, AtomSpectraLog.class);
             startActivity(intent_log);
             return true;
-        } else if (item.getItemId() == R.id.action_spectrogram_load) {
-            Log.d(TAG, "loading spectrogram file");
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-                withStorage(() -> {
-                    Intent loadIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                            .addCategory(Intent.CATEGORY_OPENABLE)
-                            .setType("*/*")
-                            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                    startActivityForResult(Intent.createChooser(loadIntent, getString(R.string.ask_select_spectrogram)), LOAD_SPG_CODE);
-                }, getString(R.string.perm_no_read_spectrogram));
-            } else {
-                Intent loadIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                        .addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType("*/*")
-                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                startActivityForResult(Intent.createChooser(loadIntent, getString(R.string.ask_select_spectrogram)), LOAD_SPG_CODE);
-            }
+        } else if (item.getItemId() == R.id.action_spectrogram_load
+                || item.getItemId() == R.id.action_spectrogram_import) {
+            if (spectrogramPicker != null) spectrogramPicker.destroy();
+            spectrogramPicker = new SpectrogramPicker(this, item.getItemId() == R.id.action_spectrogram_import,
+                    this::loadAndViewSpectrograms);
+            withStorage(spectrogramPicker::show, getString(R.string.perm_no_read_spectrogram));
             return true;
         } else if (item.getItemId() == R.id.action_spectrogram_view) {
             showSpectrogramView();
@@ -2479,21 +2473,8 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
             selectedFile = data.getData(); //The uri with the location of the file
             if (selectedFile != null)
                 loadCalibrationFromSpectrum(selectedFile);
-        } else if (requestCode == LOAD_SPG_CODE && resultCode == RESULT_OK) {
-            List<Uri> selectedFiles = new ArrayList<>();
-            if (data.getClipData() != null) {
-                ClipData clipData = data.getClipData();
-                for (int i = 0; i < clipData.getItemCount(); i++) {
-                    Uri uri = clipData.getItemAt(i).getUri();
-                    if (uri != null) {
-                        selectedFiles.add(uri);
-                    }
-                }
-            } else if (data.getData() != null) {
-                selectedFiles.add(data.getData());
-            }
-            if (!selectedFiles.isEmpty())
-                loadAndViewSpectrograms(selectedFiles);
+        } else if (requestCode == SpectrogramPicker.TREE_REQUEST) {
+            if (spectrogramPicker != null) spectrogramPicker.onTreeResult(resultCode, data);
         } else if (requestCode == SELECT_INITIAL_WORKING_DIR_CODE && resultCode == RESULT_OK && (data != null)) {
             final Uri dirUri = data.getData();
             if (dirUri != null) {
@@ -3028,102 +3009,17 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
     }
 
 
-    private static boolean isLoadingSpectrogram = false;
-    private static CancellationToken loadingSpectrogramCancellationToken = null;
-    private static AlertDialog spectrogramLoadingDialog = null;
+    private SpectrogramPicker spectrogramPicker;
+    private SpectrogramLoader loader;
 
-    private void showSpectrogramLoadingDialog() {
-        final AlertDialog.Builder alert = new AlertDialog.Builder(this)
-                .setTitle(R.string.spectrogram_loading_dialog_title)
-                .setMessage(getString(R.string.spectrogram_loading_dialog_message, AtomSpectraSpectrogramData.instance.rowCount()))
-                .setPositiveButton(getString(R.string.spectrogram_loading_dialog_stop), (dialog, whichButton) -> {
-                    if (loadingSpectrogramCancellationToken != null) {
-                        loadingSpectrogramCancellationToken.cancel();
-                    }
-                })
-                .setCancelable(false);
-
-        spectrogramLoadingDialog = alert.show();
-    }
-
-    private void dismissSpectrogramLoadingDialog() {
-        if (spectrogramLoadingDialog != null) {
-            spectrogramLoadingDialog.dismiss();
-            spectrogramLoadingDialog = null;
-        }
-    }
-
-    private void checkSpectrogramIsLoading() {
-        if (active && isLoadingSpectrogram && spectrogramLoadingDialog == null) {
-            showSpectrogramLoadingDialog();
-        }
-    }
-
-    private void loadAndViewSpectrograms(List<Uri> histFiles) {
-        if (isLoadingSpectrogram) {
-            ToastHelper.showWarningAndLog(this, LogTag.SPECTRA_ACT, "Spectrogram loading is already in progress");
-            return;
-        }
-
-        for (Uri histFile : histFiles) {
-            if (histFile.getPath() == null) {
-                Log.d(TAG, "Null filename");
-                ToastHelper.showErrorAndLog(this, LogTag.SPECTRA_ACT, getString(R.string.strange_file_name));
-                return;
-            }
-        }
-
-        AtomSpectraSpectrogramData.instance.clear();
-
-        loadingSpectrogramCancellationToken = new CancellationToken();
-        showSpectrogramLoadingDialog();
-
-        Handler mainHandler = new Handler(Looper.getMainLooper());
-        Context context = this;
-        new Thread(() -> {
-            isLoadingSpectrogram = true;
-            mainHandler.post(() -> updateSpectrogramMenu());
-
-            try {
-                for (Uri histFile : histFiles) {
-                    if (loadingSpectrogramCancellationToken.isCancelled()) {
-                        break;
-                    }
-
-                    Log.d(TAG, histFile.getPath());
-                    SpectrumFileAS spectrumFile = new SpectrumFileAS();
-                    spectrumFile.loadSpectrogram(histFile, context, AtomSpectraSpectrogramData.instance,
-                            rowCount -> {
-                                mainHandler.post(() -> {
-                                    if (active && spectrogramLoadingDialog != null) {
-                                        spectrogramLoadingDialog.setMessage(getString(R.string.spectrogram_loading_dialog_message, AtomSpectraSpectrogramData.instance.rowCount()));
-                                    }
-                                });
-                            }, loadingSpectrogramCancellationToken);
-                }
-
-                if (histFiles.size() > 1) {
-                    AtomSpectraSpectrogramData.instance.sortSegmentsRejectOverlap();
-                }
-
-                mainHandler.post(() -> showSpectrogramView());
-                if (loadingSpectrogramCancellationToken.isCancelled()) {
-                    AtomSpectraLog.action(context, LogTag.SPECTRA_ACT, "Spectrogram loading cancelled");
-                } else {
-                    ToastHelper.showActionAndLog(context, LogTag.SPECTRA_ACT, context.getString(R.string.spectrogram_load_success));
-                }
-            } catch (Exception e) {
-                AtomSpectraSpectrogramData.instance.clear();
-                AtomSpectraLog.error(context, LogTag.SPECTRA_ACT, "Cannot load spectrogram", e);
-                ToastHelper.showToastOnly(context, context.getString(R.string.spectrogram_load_error, e.getMessage()));
-            } finally {
-                isLoadingSpectrogram = false;
-                mainHandler.post(() -> {
-                    dismissSpectrogramLoadingDialog();
-                    updateSpectrogramMenu();
-                });
-            }
-        }).start();
+    private void loadAndViewSpectrograms(List<Uri> histFiles, boolean importTxt) {
+        if (loader != null || histFiles.isEmpty()) return;
+        loader = new SpectrogramLoader(this);
+        updateSpectrogramMenu();
+        loader.open(histFiles, importTxt, this::showSpectrogramView, () -> {
+            loader = null;
+            if (!isDestroyed()) updateSpectrogramMenu();
+        });
     }
 
     private void saveSpectrumAS(String suffix) {
@@ -3659,7 +3555,8 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
 
     private void updateSpectrogramMenu() {
         if (app_menu != null) {
-            app_menu.findItem(R.id.action_spectrogram_load).setEnabled(!AtomSpectraService.isRecording() && !isLoadingSpectrogram);
+            app_menu.findItem(R.id.action_spectrogram_import).setEnabled(!AtomSpectraService.isRecording() && loader == null);
+            app_menu.findItem(R.id.action_spectrogram_load).setEnabled(!AtomSpectraService.isRecording() && loader == null);
             updateMapMenu();
         }
     }

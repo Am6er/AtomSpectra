@@ -21,7 +21,7 @@ public class GPSLocator implements LocationListener {
     public volatile boolean hasGPS = false;
     private volatile Location locationGPS = null;
     private volatile Location locationNetwork = null;
-    // the last position that was fresh and accurate when it arrived
+    // The last accurate fix, with its own time and provider.
     private volatile Location lastUsable = null;
     private final Context context;
     private final long TIME_DELTA = 5000;
@@ -84,8 +84,12 @@ public class GPSLocator implements LocationListener {
                     .isProviderEnabled(LocationManager.GPS_PROVIDER);
             hasGPS = isGPSEnabled || isNetworkEnabled;
             if (isGPSEnabled && locationGPS == null) {
-                locationGPS = locationManager
-                        .getLastKnownLocation(LocationManager.GPS_PROVIDER);
+                try {
+                    locationGPS = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+                    rememberLastKnown(locationGPS);
+                } catch (SecurityException ignored) {
+                    lastUsable = null;
+                }
             }
         }
     }
@@ -93,6 +97,7 @@ public class GPSLocator implements LocationListener {
     private void disableGPS () {
         isGPSEnabled = false;
         hasGPS = isNetworkEnabled;
+        if (!hasGPS) lastUsable = null;
         locationGPS = null;
         if (logging()) log("disableGPS: " + state());
     }
@@ -106,8 +111,12 @@ public class GPSLocator implements LocationListener {
                     .isProviderEnabled(LocationManager.NETWORK_PROVIDER);
             hasGPS = isGPSEnabled || isNetworkEnabled;
             if (isNetworkEnabled && locationNetwork == null) {
-                locationNetwork = locationManager
-                        .getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+                try {
+                    locationNetwork = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+                    rememberLastKnown(locationNetwork);
+                } catch (SecurityException ignored) {
+                    lastUsable = null;
+                }
             }
         }
     }
@@ -115,6 +124,7 @@ public class GPSLocator implements LocationListener {
     private void disableNetwork () {
         isNetworkEnabled = false;
         hasGPS = isGPSEnabled;
+        if (!hasGPS) lastUsable = null;
         locationNetwork = null;
         if (logging()) log("disableNetwork: " + state());
     }
@@ -140,7 +150,7 @@ public class GPSLocator implements LocationListener {
             lastFixLoggedElapsed = now;
         }
         lastFixElapsed = now;
-        if (hasGPS) {
+        if (hasGPS && AppPermissions.isLocationGranted(context)) {
             if (LocationManager.GPS_PROVIDER.equals(location.getProvider())) {
                 locationGPS = new Location(location);
             } else if (LocationManager.NETWORK_PROVIDER.equals(location.getProvider())) {
@@ -182,12 +192,21 @@ public class GPSLocator implements LocationListener {
         context.sendBroadcast(new Intent(Constants.ACTION.ACTION_LOCATION_STATE_CHANGED).setPackage(Constants.PACKAGE_NAME));
     }
 
+    private static boolean accurate(Location l) {
+        return l != null && l.hasAccuracy() && l.getAccuracy() >= 0 && l.getAccuracy() <= MAX_FIX_ACCURACY_M
+                && MapHelper.isFiniteInRange(l.getLatitude(), l.getLongitude());
+    }
+
+    synchronized void rememberLastKnown(Location fix) {
+        if (accurate(fix) && fix.getTime() > 0
+                && (lastUsable == null || fix.getElapsedRealtimeNanos() > lastUsable.getElapsedRealtimeNanos()))
+            lastUsable = new Location(fix);
+    }
+
     private static boolean isUsable(Location l) {
-        if (l == null || !l.hasAccuracy() || l.getAccuracy() > MAX_FIX_ACCURACY_M) {
-            return false;
-        }
+        if (!accurate(l)) return false;
         long ageMs = (SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos()) / 1000000L;
-        return ageMs <= MAX_FIX_AGE_MS;
+        return ageMs >= 0 && ageMs <= MAX_FIX_AGE_MS;
     }
 
     // the fresh and accurate position, or null; evaluated on every call so a fix expires by itself
@@ -216,9 +235,19 @@ public class GPSLocator implements LocationListener {
         return gpsRegistered || networkRegistered;
     }
 
+    // A row carries the original fix time even when reception has been lost.
+    public synchronized Location recordingFix() {
+        return hasGPS ? getLocation() : null;
+    }
+
     // the last usable position, kept when later fixes are unusable
-    public Location getLocation() {
-        return lastUsable;
+    public synchronized Location getLocation() {
+        if (!AppPermissions.isLocationGranted(context)) {
+            lastUsable = null;
+            return null;
+        }
+        Location fix = lastUsable;
+        return fix == null ? null : new Location(fix);
     }
 
     // without a usable position the spectrum keeps the one it has
@@ -232,7 +261,7 @@ public class GPSLocator implements LocationListener {
     private void stopUsingGPS() {
         if (logging()) log("stopUsingGPS, " + state());
         if(locationManager != null){
-            locationManager.removeUpdates(this);
+            try { locationManager.removeUpdates(this); } catch (SecurityException ignored) { }
         }
         isNetworkEnabled = false;
         isGPSEnabled = false;
@@ -258,8 +287,9 @@ public class GPSLocator implements LocationListener {
             if (!isRegistered()) {
                 startUsingGPS();
             }
-        } else if (isRegistered()) {
-            stopUsingGPS();
+        } else {
+            if (isRegistered()) stopUsingGPS();
+            lastUsable = null;
         }
     }
 

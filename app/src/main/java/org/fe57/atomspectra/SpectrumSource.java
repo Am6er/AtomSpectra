@@ -105,6 +105,8 @@ public interface SpectrumSource {
     String ACTION_SOURCE_DATA = "org.fe57.atomspectra.ACTION_SOURCE_DATA";
     String EXTRA_SOURCE_DATA_HISTOGRAM = "org.fe57.atomspectra.EXTRA_SOURCE_DATA_HISTOGRAM";
     String EXTRA_SOURCE_DATA_RECORDING_TIME = "org.fe57.atomspectra.EXTRA_SOURCE_DATA_RECORDING_TIME";
+    // Optional temperature in °C at the time this histogram was published.
+    String EXTRA_SOURCE_DATA_TEMPERATURE = "org.fe57.atomspectra.EXTRA_SOURCE_DATA_TEMPERATURE";
     String EXTRA_SOURCE_DATA_CP1S = "org.fe57.atomspectra.EXTRA_SOURCE_DATA_CPS";
 
     // +++ ACTION_SOURCE_DATA_SKIPPED +++

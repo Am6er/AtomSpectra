@@ -1849,6 +1849,9 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
                     intent.putExtra(SpectrumSource.EXTRA_SOURCE_DATA_HISTOGRAM, this.histogram);
                     intent.putExtra(SpectrumSource.EXTRA_SOURCE_DATA_CP1S, cps);
                     intent.putExtra(SpectrumSource.EXTRA_SOURCE_DATA_RECORDING_TIME, (double) total_time);
+                    Integer temperature = this.telemetry.temperatureC;
+                    if (temperature != null)
+                        intent.putExtra(SpectrumSource.EXTRA_SOURCE_DATA_TEMPERATURE, temperature.intValue());
                     intent.putExtra(SpectrumSource.EXTRA_SOURCE_INPUT_TYPE, this.inputType());
                     intent.putExtra(SpectrumSource.EXTRA_SOURCE_INSTANCE_ID, this.instanceId);
                 } else {

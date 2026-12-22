@@ -18,6 +18,10 @@
             android:padding="8dp"
             android:showDividers="middle">
 
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:id="@+id/spgRecordLocation" android:text="@string/spg_record_location" android:textColor="#FFFFFF" />
+            <Button android:id="@+id/spgRetryPublish" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:text="@string/spg_retry_publish" />
             <CheckBox
                 android:id="@+id/spgMidnightReset"
                 android:layout_width="fill_parent"

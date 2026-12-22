@@ -1,0 +1,8 @@
+<resources>
+    <string name="spg_picker_import">Import from TXT…</string>
+    <string name="spg_picker_up">Parent folder</string>
+    <string name="spg_picker_empty">No matching files in this folder.</string>
+    <string name="spg_picker_open">Open (%1$d)</string>
+    <string name="spg_picker_folder">Choose folder…</string>
+    <string name="spg_picker_unavailable">Cannot access the folder.</string>
+</resources>

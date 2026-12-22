@@ -745,10 +745,12 @@ final class BluZBleSource implements SpectrumSource {
             dnlCorrector.reset();
             histogram = frame.histogram.clone();
         }
-        reply(new Intent(ACTION_SOURCE_DATA)
+        Intent data = new Intent(ACTION_SOURCE_DATA)
                 .putExtra(EXTRA_SOURCE_DATA_HISTOGRAM, histogram)
                 .putExtra(EXTRA_SOURCE_DATA_RECORDING_TIME, frame.time)
-                .putExtra(EXTRA_SOURCE_DATA_CP1S, frame.cps));
+                .putExtra(EXTRA_SOURCE_DATA_CP1S, frame.cps);
+        if (frame.temperatureC != null) data.putExtra(EXTRA_SOURCE_DATA_TEMPERATURE, frame.temperatureC.intValue());
+        reply(data);
     }
 
     @Override

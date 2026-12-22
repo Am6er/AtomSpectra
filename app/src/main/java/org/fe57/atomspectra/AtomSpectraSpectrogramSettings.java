@@ -49,6 +49,7 @@ public class AtomSpectraSpectrogramSettings extends Activity {
 
         sp = PrefHelper.getASSharedPreferences(this);
 
+        setupSpgRecordingLocation();
         setupSpgMidnightResetCheckbox();
         updateSpgDeltaDurationText();
 
@@ -108,6 +109,25 @@ public class AtomSpectraSpectrogramSettings extends Activity {
             }
         }
     };
+
+    private void setupSpgRecordingLocation() {
+        TextView location = findViewById(R.id.spgRecordLocation);
+        String folder = sp.getString(Constants.CONFIG.CONF_DIRECTORY_SELECTED, null);
+        location.setText(getString(R.string.spg_record_location, folder == null ?
+                getString(R.string.error_working_dir_not_set) : android.net.Uri.parse(folder).getPath()));
+        android.widget.Button retry = findViewById(R.id.spgRetryPublish);
+        retry.setVisibility(View.GONE);
+        Runnable refresh = () -> runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing()) return;
+            retry.setEnabled(true);
+            retry.setVisibility(SpectrogramStorage.hasPending(this) ? View.VISIBLE : View.GONE);
+        });
+        SpectrogramStorage.checkPending(this, refresh);
+        retry.setOnClickListener(v -> {
+            retry.setEnabled(false);
+            SpectrogramStorage.retry(this, refresh);
+        });
+    }
 
     // midnight reset
     private void setupSpgMidnightResetCheckbox() {

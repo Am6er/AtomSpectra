@@ -40,6 +40,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     private double[] background;
     private double[] foreground;
     private double[] energies;
+    private int[] channels;
     private String scale = AtomSpectraSpectrogramView.SCALE_SQRT;
     private int visibleStartChannel = -1;
     private int visibleEndChannel = -1;
@@ -82,7 +83,8 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         paintText.setTextSize(dpToPx(TEXT_FONT_SIZE_DP));
     }
 
-    public void setSpectra(double[] background, double[] foreground, double[] energies) {
+    public void setSpectra(double[] background, double[] foreground, double[] energies, int[] channels) {
+        this.channels = channels;
         this.background = background;
         this.foreground = foreground;
         this.energies = energies;
@@ -129,12 +131,12 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             return;
         }
 
-        int channelCount = AtomSpectraSpectrogramData.CHANNEL_COUNT;
+        int channelCount = foreground != null ? foreground.length : background != null ? background.length : 0;
+        if (channelCount == 0) return;
         int startCh = (visibleStartChannel < 0) ? 0 : Math.max(0, visibleStartChannel);
         int endCh = (visibleEndChannel < 0) ? (channelCount - 1) : Math.min(channelCount - 1, visibleEndChannel);
-        if (endCh <= startCh) {
-            endCh = Math.min(channelCount - 1, startCh + 1);
-        }
+        if (startCh >= channelCount) return;
+        if (endCh < startCh) return;
         int chSpan = endCh - startCh;
 
         // grid + axes
@@ -188,14 +190,14 @@ public class AtomSpectraSpectrogramPreviewView extends View {
 
         // X labels
         // left bound
-        drawXLabel(canvas, startCh, plotLeft, plotBottom + paintText.getTextSize() + dpToPx(2), Paint.Align.LEFT);
+        if (chSpan > 0) drawXLabel(canvas, startCh, plotLeft, plotBottom + paintText.getTextSize() + dpToPx(2), Paint.Align.LEFT);
         // middle
         drawXLabel(canvas, (startCh + endCh) / 2,
                 (plotLeft + plotRight) / 2f,
                 plotBottom + paintText.getTextSize() + dpToPx(2),
                 Paint.Align.CENTER);
         // right bound
-        drawXLabel(canvas, endCh, plotRight, plotBottom + paintText.getTextSize() + dpToPx(2), Paint.Align.RIGHT);
+        if (chSpan > 0) drawXLabel(canvas, endCh, plotRight, plotBottom + paintText.getTextSize() + dpToPx(2), Paint.Align.RIGHT);
 
         // Y label - max CPS
         paintText.setTextAlign(Paint.Align.RIGHT);
@@ -216,10 +218,10 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     private void drawXLabel(Canvas canvas, int channel, float x, float y, Paint.Align align) {
         paintText.setTextAlign(align);
         String label;
-        if (energies != null && channel >= 0 && channel < energies.length && energies[channel] > 0) {
+        if (energies != null && channel >= 0 && channel < energies.length && Double.isFinite(energies[channel])) {
             label = String.format(Locale.US, "%.0f keV", energies[channel]);
         } else {
-            label = String.format(Locale.US, "ch %d", channel);
+            label = String.format(Locale.US, "ch %d", channels == null ? channel : channels[channel]);
         }
         canvas.drawText(label, x, y, paintText);
     }
@@ -227,7 +229,12 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     private void drawSpectrum(Canvas canvas, double[] values, int startCh, int endCh, int chSpan,
                               int plotLeft, int plotTop, int plotWidth, int plotHeight,
                               double maxValue, double minNonZeroValue) {
-        if (values.length == 0 || chSpan <= 0) {
+        if (startCh >= values.length) return;
+        if (chSpan == 0) {
+            float x = plotLeft + plotWidth / 2f;
+            float y = plotTop + plotHeight * (1f - (float) scaledRatio(values[startCh], maxValue, minNonZeroValue));
+            canvas.drawLine(x, plotTop + plotHeight, x, y, paintLine);
+            canvas.drawCircle(x, y, dpToPx(2), paintLine);
             return;
         }
 

@@ -593,7 +593,6 @@
     <string name="spectrogram_load_success">Спектрограмма загружена успешно.</string>
     <string name="spectrogram_loading_dialog_title">Загрузка спектрограммы…</string>
     <string name="spectrogram_loading_dialog_message">Дождитесь окончания загрузки. Строк загружено: %1$d…</string>
-    <string name="spectrogram_loading_dialog_stop">Остановить и просмотреть загруженное</string>
     <string name="spectrogram_view">Просмотр</string>
     <string name="spectrogram_settings">Настройки</string>
     <string name="spectrogram_settings_title">Настройки спектрограммы</string>
@@ -654,7 +653,6 @@
     <string name="spectrogram_spectrum_export_name_invalid_char">Символ недопустим в именах файлов</string>
     <string name="spectrogram_spectrum_export_save_success">Файл %1$s сохранен</string>
     <string name="spectrogram_spectrum_export_save_error">ОШИБКА: %1$s не сохранен. %2$s</string>
-    <string name="spectrogram_spectrum_export_progress_loading_base">[%1$s] Чтение базового спектра…</string>
     <string name="spectrogram_spectrum_export_progress_seeking_deltas">[%1$s] Поиск дельт…</string>
     <string name="spectrogram_spectrum_export_progress_seeking_deltas_percent">[%1$s] Поиск дельт (%2$d%%)…</string>
     <string name="spectrogram_spectrum_export_progress_combining_deltas_percent">[%1$s] Объединение дельт (%2$d%%)…</string>

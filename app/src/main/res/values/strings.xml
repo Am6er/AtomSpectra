@@ -594,7 +594,6 @@
     <string name="spectrogram_load_success">Spectrogram loaded successfully.</string>
     <string name="spectrogram_loading_dialog_title">Loading spectrogram…</string>
     <string name="spectrogram_loading_dialog_message">Wait until loading complete. Rows loaded: %1$d…</string>
-    <string name="spectrogram_loading_dialog_stop">Stop and view loaded</string>
     <string name="spectrogram_view">View</string>
     <string name="spectrogram_settings">Settings</string>
     <string name="spectrogram_settings_title">Spectrogram settings</string>
@@ -655,7 +654,6 @@
     <string name="spectrogram_spectrum_export_name_invalid_char">Character not allowed in file names</string>
     <string name="spectrogram_spectrum_export_save_success">File %1$s saved</string>
     <string name="spectrogram_spectrum_export_save_error">ERROR: %1$s was not saved. %2$s</string>
-    <string name="spectrogram_spectrum_export_progress_loading_base">[%1$s] Loading base spectrum…</string>
     <string name="spectrogram_spectrum_export_progress_seeking_deltas">[%1$s] Seeking deltas…</string>
     <string name="spectrogram_spectrum_export_progress_seeking_deltas_percent">[%1$s] Seeking deltas (%2$d%%)…</string>
     <string name="spectrogram_spectrum_export_progress_combining_deltas_percent">[%1$s] Combining deltas (%2$d%%)…</string>

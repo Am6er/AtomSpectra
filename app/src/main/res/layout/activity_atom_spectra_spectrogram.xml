@@ -8,6 +8,8 @@
     android:orientation="vertical"
     tools:context=".AtomSpectraSpectrogram">
 
+    <include layout="@layout/spectrogram_navigation" />
+
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -26,6 +28,7 @@
                 android:layout_height="0dp"
                 android:layout_weight="1" />
 
+            <org.fe57.atomspectra.SpectrogramChartsView android:id="@+id/viewSpectrogramCharts" android:layout_width="match_parent" android:layout_height="100dp" android:visibility="gone" />
             <org.fe57.atomspectra.AtomSpectraSpectrogramView
                 android:id="@+id/viewSpectrogram"
                 android:layout_width="match_parent"

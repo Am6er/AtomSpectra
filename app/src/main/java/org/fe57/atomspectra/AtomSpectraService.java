@@ -96,14 +96,12 @@ public class AtomSpectraService extends Service {
 
     private int skippedIncompleteHistogramCount = 0;
 
-    private final Object spgAutosaveSync = new Object();
-    private static int spgInterval = 0;
-    private static boolean spgMidnightReset = false;
+    private static volatile int spgInterval = 0;
+    private static volatile boolean spgMidnightReset = false;
     // true while the last spectrogram segment is still being appended to
     private static volatile boolean spgRecordingActive = false;
-    private Spectrum spgAutosaveSpectrum = null;
-    private Uri spgAutosaveFilePath = null;
-    private Date spgAutosaveFileCreated = null;
+    private SpectrogramRecorder spectrogramRecorder;
+    private RecordingPressure recordingPressure;
 
     private final int mutabilityFlag = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ? PendingIntent.FLAG_IMMUTABLE : 0;
 
@@ -490,6 +488,7 @@ public class AtomSpectraService extends Service {
     private final SharedPreferences.OnSharedPreferenceChangeListener onSharedPreferenceChangeListener = (sharedPreferences, s) -> {
         loadSettings();
         postToInputThread(() -> {
+            if (spgInterval <= 0) completeSpectrogramRecording();
             final SpectrumSource source;
             synchronized (inputSync) {
                 source = activeSource;
@@ -1259,6 +1258,7 @@ public class AtomSpectraService extends Service {
         if (!isDeviceConnected()) return;
 
         if (op == SpectrumSource.OP_START || op == SpectrumSource.OP_STOP) {
+            completeSpectrogramRecording();
             // the service is optimistic about start/stop, so a failure has to put recording back
             is_recording = false;
             updateMenu();
@@ -1745,6 +1745,7 @@ public class AtomSpectraService extends Service {
                 if (refuseWhileRecovering()) return;
                 startStopRecording(false);
                 DeleteSpc();
+                clearSpectrogramAfterFrames();
                 updateMenu();
                 // DeleteSpc() resets the spectrum to the default calibration, restore the device's one
                 restoreDeviceCalibration();
@@ -1760,11 +1761,7 @@ public class AtomSpectraService extends Service {
                 return;
             }
             if (Constants.ACTION.ACTION_RESTART_SPECTROGRAM.equals(action)) {
-                synchronized (spgAutosaveSync) {
-                    completeSpectrogramRecording();
-                    AtomSpectraSpectrogramData.instance.clear();
-                }
-                AtomSpectraSpectrogramData.notifyUpdated(AtomSpectraService.this);
+                clearSpectrogramAfterFrames();
                 return;
             }
             if (Constants.ACTION.ACTION_START_RECORDING.equals(action)) {
@@ -1847,6 +1844,7 @@ public class AtomSpectraService extends Service {
             return;
         }
 
+        final long received = System.currentTimeMillis();
         final long[] frame = intent.getLongArrayExtra(SpectrumSource.EXTRA_SOURCE_DATA_HISTOGRAM);
         if (frame != null && !isFrameSizeValid(frame)) {
             return;
@@ -1879,6 +1877,12 @@ public class AtomSpectraService extends Service {
             foregroundSpectrumCopy = new Spectrum(SpectrumData.instance.foreground);
         }
 
+        if (new_histogram != null && new_time >= 0 && spgInterval > 0) {
+            foregroundSpectrumCopy.setSourceChannelCount(new_histogram.length).setSpectrumDate(received);
+            Integer temperature = intent.hasExtra(SpectrumSource.EXTRA_SOURCE_DATA_TEMPERATURE)
+                    ? intent.getIntExtra(SpectrumSource.EXTRA_SOURCE_DATA_TEMPERATURE, 0) : null;
+            handleSpectrogramRecording(foregroundSpectrumCopy, temperature);
+        }
         MeasurementData.instance.cp1s = intent.getIntExtra(SpectrumSource.EXTRA_SOURCE_DATA_CP1S, 0);
         boolean isReliableData = false;
         double frameDuration = 0;
@@ -1922,7 +1926,6 @@ public class AtomSpectraService extends Service {
         notifyDataAvailable();
         if (isReliableData) {
             sendDataToAtomSwift(MeasurementData.instance.cp1s, MeasurementData.instance.doseRate);
-            handleSpectrogramRecording(foregroundSpectrumCopy);
         }
     }
 
@@ -2001,7 +2004,8 @@ public class AtomSpectraService extends Service {
         } else {
             stopForeground(true);
         }
-        stopSelf();
+        if (spectrogramRecorder == null) stopSelf();
+        else spectrogramRecorder.shutdown(this::stopSelf);
 
         // after the receiver is unregistered nothing else posts to this thread; quitSafely() lets the
         // current dispatch finish, which matters because Stop() itself may run on it
@@ -2286,27 +2290,11 @@ public class AtomSpectraService extends Service {
         WindowSum comp = accumulateWindow(windowBinnedCounts, profile.searchTargetComp(SearchFSM), min_period);
         WindowSum interval = accumulateWindow(windowIntervalCounts, profile.searchTargetNonComp(SearchFSM), min_period);
 
-        // compensated dose rate: sum over energy bins of counts * pSv/count, converted to uSv/h
-        double comp_dose_rate = 0;
-        double comp_dose_rate_error_sum_of_squares = 0;
-        for (int bin = 0; bin < bins; bin++) {
-            int bin_counts = comp.binned[bin];
-            double bin_psv = profile.compPsvPerCount[bin];
-            double bin_dose_rate = bin_counts * bin_psv / comp.time * SensitivityProfile.PSV_PER_COUNT_TO_USV_H;
-            comp_dose_rate += bin_dose_rate;
-            if (bin_counts > 0) {
-                double bin_dose_rate_error = (Math.sqrt(bin_counts) / bin_counts) * bin_dose_rate;
-                comp_dose_rate_error_sum_of_squares += bin_dose_rate_error * bin_dose_rate_error;
-            } else {
-                // no counts in bin: bound the error by the dose rate of a single count
-                double upper_dose_rate_bound = bin_psv / comp.time * SensitivityProfile.PSV_PER_COUNT_TO_USV_H;
-                comp_dose_rate_error_sum_of_squares += upper_dose_rate_bound * upper_dose_rate_bound;
-            }
-        }
-        double comp_dose_rate_error = 0;
-        if (comp_dose_rate > 0) {
-            comp_dose_rate_error = Math.sqrt(comp_dose_rate_error_sum_of_squares) / comp_dose_rate * 100.0;
-        }
+        long[] energyBins = new long[bins];
+        for (int i = 0; i < bins; i++) energyBins[i] = comp.binned[i];
+        double[] compensated = DeltaDoseCalculator.compensated(energyBins, comp.time, profile);
+        double comp_dose_rate = compensated[0];
+        double comp_dose_rate_error = compensated[1];
 
         // non-compensated dose rate: total counts * pSv/count, converted to uSv/h
         double dose_rate = 0;
@@ -2526,115 +2514,53 @@ public class AtomSpectraService extends Service {
         }
     }
 
-    private void handleSpectrogramRecording(Spectrum foregroundSpectrumCopy) {
-        if (spgInterval > 0) {
-            boolean updateIsRequired = false;
-            synchronized (spgAutosaveSync) {
-                if (spgAutosaveSpectrum == null) {
-                    updateIsRequired = true;
-                } else {
-                    double elapsedTime = foregroundSpectrumCopy.getSpectrumTime() - spgAutosaveSpectrum.getSpectrumTime();
-                    updateIsRequired = elapsedTime >= spgInterval;
-                }
-            }
-
-            if (updateIsRequired) {
-                new Thread(() -> createOrUpdateSpectrogramFile(foregroundSpectrumCopy)).start();
-            }
-        } else {
+    private void handleSpectrogramRecording(Spectrum spectrum, Integer temperature) {
+        if (spgInterval <= 0) {
             completeSpectrogramRecording();
+            return;
         }
-    }
-
-    private void createOrUpdateSpectrogramFile(Spectrum foregroundSpectrumCopy) {
-        synchronized (spgAutosaveSync) {
-            // reset spectrogram file if midnight has passed
-            if (spgMidnightReset && spgAutosaveFilePath != null && spgAutosaveFileCreated != null) {
-                Date now = new Date();
-                if (now.getDate() != spgAutosaveFileCreated.getDate()) {
-                    appendDeltaToSpectrogram(foregroundSpectrumCopy);
-                    completeSpectrogramRecording();
-                    toastAndLog(R.string.log_spg_midnight_restart);
-                }
-            }
-
-            // spectrogram recording is starting or restarting
-            if (spgAutosaveSpectrum == null) {
-                spgAutosaveSpectrum = foregroundSpectrumCopy;
-                spgAutosaveSpectrum.updateComments();
-
-                try {
-                    Pair<OutputStreamWriter, Uri> spgAutosaveFileStreamInfo = SpectrumFile.prepareOutputFileStream(this, "Spectrogram-" + spgAutosaveSpectrum.getSuffix(), System.currentTimeMillis(), "", ".txt", "text/plain", true, true, true, false);
-                    spgAutosaveFilePath = spgAutosaveFileStreamInfo.second;
-                    spgAutosaveFileCreated = new Date();
-                    OutputStreamWriter docStream = spgAutosaveFileStreamInfo.first;
-                    SpectrumFileAS saveFile = new SpectrumFileAS();
-                    saveFile.addSpectrum(spgAutosaveSpectrum)
-                            .setChannelCompression(1)
-                            .saveSpectrumAndCloseStream(docStream, this);
-
-                    AtomSpectraSpectrogramData.instance.addSegment(spgAutosaveSpectrum, spgAutosaveFilePath);
+        if (spectrogramRecorder == null) {
+            Context app = getApplicationContext();
+            spectrogramRecorder = new SpectrogramRecorder(this, new SpectrogramRecorder.Listener() {
+                public void opened() {
                     spgRecordingActive = true;
-                    AtomSpectraSpectrogramData.notifyUpdated(this);
-                    this.toastAndLog(R.string.log_spg_autosave_start);
-                } catch (Exception e) {
-                    AtomSpectraLog.error(service_context, LogTag.SERVICE, "Cannot start spectrogram autosave", e);
-                    ToastHelper.showToastOnly(this, getStringOrDefaultLocale(R.string.log_spg_autosave_start_error));
+                    ToastHelper.showToastAndLog(app, LogTag.SERVICE, app.getString(R.string.log_spg_autosave_start));
+                    updated();
                 }
-
-                return;
-            }
-
-            // spectrogram recording is ongoing
-            double elapsedTime = foregroundSpectrumCopy.getSpectrumTime() - spgAutosaveSpectrum.getSpectrumTime();
-            if (elapsedTime >= spgInterval) {
-                appendDeltaToSpectrogram(foregroundSpectrumCopy);
-            }
+                public void updated() { AtomSpectraSpectrogramData.notifyUpdated(app); }
+                public void closed() { spgRecordingActive = false; updated(); }
+                public void failed(Exception e) {
+                    postToInputThread(() -> {
+                        if (recordingPressure != null && !spectrogramRecorder.acceptingFrames())
+                            recordingPressure.stop();
+                    });
+                    AtomSpectraLog.error(app, LogTag.SERVICE, "Spectrogram recording failed", e);
+                    ToastHelper.showToastOnly(app, app.getString(R.string.error_unable_to_save_delta_spectrum) + " " + e.getMessage());
+                }
+            });
         }
-    }
-
-    private void appendDeltaToSpectrogram(Spectrum foregroundSpectrumCopy) {
-        try {
-            Spectrum deltaSpectrum = new Spectrum(foregroundSpectrumCopy).convertToDeltaSpectrum(spgAutosaveSpectrum);
-
-            // Persist to the file system first. The in-memory spectrogram and the
-            // baseline are only advanced if the write succeeds, so a failed write
-            // leaves the baseline intact and the missed interval is folded into the
-            // next delta instead of being permanently lost from the file.
-            if (!shouldAddGpsToFiles()) {
-                deltaSpectrum.setLocation(null);
-            }
-            deltaSpectrum.updateComments();
-            SpectrumFileAS saveFile = new SpectrumFileAS();
-            saveFile.addSpectrum(deltaSpectrum)
-                    .setChannelCompression(1);
-            OutputStream out = service_context.getContentResolver().openOutputStream(spgAutosaveFilePath, "wa");
-            if (out == null) {
-                throw new IOException("Unable to open spectrogram file for append: " + spgAutosaveFilePath);
-            }
-            OutputStreamWriter docStream = new OutputStreamWriter(out);
-            saveFile.saveDeltaSpectrumAndCloseStream(docStream);
-
-            // Write succeeded: commit to memory and advance the baseline.
-            AtomSpectraSpectrogramData.instance.addDelta(deltaSpectrum);
-            AtomSpectraSpectrogramData.notifyUpdated(this);
-            spgAutosaveSpectrum = foregroundSpectrumCopy;
-        } catch (Exception e) {
-            ToastHelper.showToastOnly(this, getStringOrDefaultLocale(R.string.error_unable_to_save_delta_spectrum));
-            AtomSpectraLog.error(service_context, LogTag.SERVICE, "Cannot append spectrogram", e);
-        }
+        if (!spectrogramRecorder.acceptingFrames()) return;
+        if (recordingPressure == null) recordingPressure = new RecordingPressure(this);
+        recordingPressure.start();
+        LockedDevice device = lockedDevice;
+        String id = device != null && device.identity != null ? device.identity : spectrum.getDeviceInfo();
+        spectrogramRecorder.frame(spectrum, id, spgInterval, spgMidnightReset,
+                shouldAddGpsToFiles() && Locator != null ? Locator.recordingFix() : null,
+                recordingPressure.current(), temperature, activeProfile);
     }
 
     private void completeSpectrogramRecording() {
-        synchronized (spgAutosaveSync) {
-            spgAutosaveSpectrum = null;
-            spgRecordingActive = false;
-            if (spgAutosaveFilePath != null) {
-                toastAndLog(R.string.log_spg_autosave_completed);
-            }
-
-            spgAutosaveFilePath = null;
-            spgAutosaveFileCreated = null;
+        if (recordingPressure != null) recordingPressure.stop();
+        if (spectrogramRecorder != null) {
+            spectrogramRecorder.boundary(false);
+        }
+    }
+    private void clearSpectrogramAfterFrames() {
+        if (recordingPressure != null) recordingPressure.stop();
+        if (spectrogramRecorder != null) spectrogramRecorder.boundary(true);
+        else {
+            AtomSpectraSpectrogramData.instance.clear();
+            AtomSpectraSpectrogramData.notifyUpdated(this);
         }
     }
 

@@ -31,6 +31,18 @@ public abstract class SpectrumFile {
     protected final ArrayList<Spectrum> spectrumList = new ArrayList<>();
     protected Spectrum backgroundSpectrum = null;
     protected int channelCompression = 1;
+    private boolean exactCalibration;
+
+    // Spectrogram selections keep the full binary64 scale. The standard
+    // file workflow retains its existing device-equivalence formatter.
+    final SpectrumFile forSpectrogram() {
+        exactCalibration = true;
+        return this;
+    }
+
+    protected final String coefficient(double value) {
+        return exactCalibration ? Double.toString(value) : Calibration.serializeCoefficient(value);
+    }
     private static final String TAG = SpectrumFile.class.getSimpleName();
 
     public final SpectrumFile addSpectrum(@NonNull Spectrum spectrum) {
@@ -157,9 +169,15 @@ public abstract class SpectrumFile {
             Log.d(TAG, spectrumFileName);
             return new Pair<>(docStream, spectrumFile.getUri());
         } else {
-            final String filename = workingDir + "/" + fileName + extension;
-            spectrumFileName = filename;
+            String filename = workingDir + "/" + fileName + extension;
             try {
+                if (!removeExistingFile) {
+                    int number = 1;
+                    while (!new File(filename).createNewFile()) {
+                        filename = workingDir + "/" + fileName + " (" + number++ + ")" + extension;
+                    }
+                }
+                spectrumFileName = filename;
                 docStream = new OutputStreamWriter(new FileOutputStream(filename));
             } catch (Exception e) {
                 throw new IllegalStateException(context.getString(R.string.error_unable_to_create_file_ex, fileName, e.getMessage()));

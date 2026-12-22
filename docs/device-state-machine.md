@@ -386,6 +386,7 @@ A start request that needs a decision and carries none is refused, so no path re
 
 - Idle snapshots from a device never overwrite a loaded file, nor unsaved data the device did not produce.
 - Device data is ignored while a connect decision is pending.
+- A source can include `EXTRA_SOURCE_DATA_TEMPERATURE` in `ACTION_SOURCE_DATA` as an integer in °C. BluZ uses the reading from the same frame. Spectra Pro takes the latest available detector reading when publishing the histogram. If the extra is absent, the spectrogram row omits temperature. The separate telemetry notification updates the display independently.
 - Switching device never asks anything by itself: the screen stays as it is, and the question is asked when the new device connects (any device, if the screen has unsaved data) or when recording starts with a file that was loaded after connecting.
 
 ### Clear and reset

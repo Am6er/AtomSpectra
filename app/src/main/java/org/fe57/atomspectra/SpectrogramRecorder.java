@@ -1,0 +1,363 @@
+package org.fe57.atomspectra;
+
+import android.content.Context;
+import android.location.Location;
+import android.net.Uri;
+import java.io.File;
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.Calendar;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONObject;
+
+/** Serializes frame writes and session boundaries on one worker. */
+final class SpectrogramRecorder {
+    interface Listener {
+        void opened();
+        void updated();
+        void closed();
+        void failed(Exception error);
+    }
+    private final Context context;
+    private final Listener listener;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    // Stop can return to the UI before the first frame opens its file or
+    // before a queued Clear drains. Do not let an import race those operations.
+    private static final AtomicInteger pending = new AtomicInteger();
+
+    static boolean hasPendingWork() { return pending.get() != 0; }
+
+    private void enqueue(Runnable action) {
+        pending.incrementAndGet();
+        worker.execute(() -> {
+            try { action.run(); }
+            finally { pending.decrementAndGet(); }
+        });
+    }
+
+    private final Semaphore slots = new Semaphore(8);
+    private long generation, workerGeneration;
+    private boolean accepting = true;
+    private Spectrum base;
+    private Frame latest;
+    private Uri uri;
+    private File file;
+    private aswf8.AswfWriter.WriterSession writer;
+    private int day;
+    private long sequence;
+    private boolean failed;
+    private boolean uncertainWrite;
+
+    synchronized boolean acceptingFrames() { return accepting; }
+
+    private synchronized void stopGeneration() {
+        failed = true;
+        // A Stop/Reset may already have enqueued the following generation.
+        if (workerGeneration == generation) {
+            accepting = false;
+            lastSubmitted = null;
+            tail = null;
+        }
+    }
+    private boolean queued;
+    private String detector;
+
+    SpectrogramRecorder(Context context, Listener listener) {
+        this.context = context.getApplicationContext();
+        this.listener = listener;
+    }
+
+    // A queued task can be replaced only until the worker claims it. Keep the
+    // first sample of every series, since it is the baseline for later deltas.
+    private Frame lastSubmitted;
+    private FrameTask tail;
+
+    private static final class Frame {
+        final Spectrum spectrum;
+        final String source;
+        final int interval;
+        final boolean midnight;
+        final Location fix;
+        final float pressure;
+        final Integer temperature;
+        final SensitivityProfile profile;
+
+        Frame(Spectrum s, String source, int interval, boolean midnight,
+              Location location, float pressure, Integer temperature, SensitivityProfile profile) {
+            fix = location == null ? null : new Location(location);
+            spectrum = new Spectrum(s);
+            spectrum.setLocation(fix).setSpectrumDate(s.getSpectrumDate()).updateComments();
+            this.source = source;
+            this.interval = interval;
+            this.midnight = midnight;
+            this.pressure = pressure;
+            this.temperature = temperature;
+            this.profile = profile.copy();
+        }
+
+        boolean follows(Frame previous) {
+            return previous != null && source.equals(previous.source) && interval == previous.interval
+                    && midnight == previous.midnight
+                    && spectrum.getSpectrumDate() >= previous.spectrum.getSpectrumDate()
+                    && (!midnight || day(spectrum.getSpectrumDate()) == day(previous.spectrum.getSpectrumDate()))
+                    && Double.isFinite(spectrum.getSpectrumTime())
+                    && continuous(previous.spectrum, spectrum);
+        }
+    }
+
+    private final class FrameTask implements Runnable {
+        final long ticket = generation;
+        final Frame before;
+        Frame frame;
+        boolean merged;
+
+        FrameTask(Frame before, Frame frame) {
+            this.before = before;
+            this.frame = frame;
+        }
+
+        @Override public void run() {
+            Frame current;
+            synchronized (SpectrogramRecorder.this) {
+                if (tail == this) tail = null;
+                current = frame;
+            }
+            try {
+                if (ticket != workerGeneration || failed) return;
+                if (merged) ToastHelper.showToastAndLog(context, LogTag.SERVICE,
+                        context.getString(R.string.spg_merged_frames));
+                process(current);
+            } catch (Exception e) {
+                if (base == null) AtomSpectraLog.error(context, LogTag.SERVICE,
+                        context.getString(R.string.log_spg_autosave_start_error), e);
+                stopGeneration();
+                // Only an input rejection leaves the previous pending interval safe to flush.
+                closeFile(e instanceof InvalidFrame);
+                listener.failed(e);
+            } finally {
+                slots.release();
+            }
+        }
+    }
+
+    synchronized void frame(Spectrum spectrum, String source, int interval, boolean midnight,
+                            Location location, float pressure, Integer temperature, SensitivityProfile profile) {
+        if (!accepting || interval <= 0) return;
+        queued = true;
+        Frame next = new Frame(spectrum, source, interval, midnight, location, pressure, temperature, profile);
+        if (!slots.tryAcquire()) {
+            if (tail != null && tail.frame.follows(tail.before) && next.follows(tail.frame)) {
+                tail.frame = lastSubmitted = next;
+                tail.merged = true;
+                return;
+            }
+            accepting = false;
+            enqueue(() -> {
+                closeFile();
+                listener.failed(new IOException(context.getString(R.string.spg_queue_full)));
+            });
+            return;
+        }
+        tail = new FrameTask(lastSubmitted, next);
+        lastSubmitted = next;
+        enqueue(tail);
+    }
+
+    synchronized void boundary(boolean clear) {
+        if (worker.isShutdown() || (!queued && !clear)) return;
+        queued = false;
+        tail = null;
+        lastSubmitted = null;
+        long nextGeneration = ++generation;
+        enqueue(() -> {
+            closeFile();
+            failed = false;
+            workerGeneration = nextGeneration;
+            if (clear) {
+                AtomSpectraSpectrogramData.instance.clear();
+                listener.updated();
+            }
+        });
+        accepting = true;
+    }
+
+    synchronized void shutdown(Runnable finished) {
+        if (worker.isShutdown()) return;
+        accepting = false;
+        enqueue(() -> {
+            try { closeFile(); }
+            finally { finished.run(); }
+        });
+        worker.shutdown();
+    }
+
+    private static int day(long millis) {
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(millis);
+        return c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR);
+    }
+
+    static boolean continuous(Spectrum previous, Spectrum next) {
+        long[] a = previous.getDataArray(), b = next.getDataArray();
+        if (!java.util.Objects.equals(previous.getDeviceInfo(), next.getDeviceInfo()) || previous.getSourceChannelCount() != next.getSourceChannelCount() || a.length != b.length || next.getSpectrumTime() < previous.getSpectrumTime()
+                || !Arrays.equals(previous.getSpectrumCalibration().getCoeffArray(), next.getSpectrumCalibration().getCoeffArray()))
+            return false;
+        for (int i = 0; i < a.length; i++) if (b[i] < a[i]) return false;
+        return true;
+    }
+
+    private static final class InvalidFrame extends IOException {
+        InvalidFrame(String message) { super(message); }
+    }
+
+    private void process(Frame frame) throws Exception {
+        Spectrum next = frame.spectrum;
+        long now = next.getSpectrumDate();
+        if (next.getSourceChannelCount() != next.getDataArray().length
+                || !Double.isFinite(next.getSpectrumTime()) || next.getSpectrumTime() < 0
+                || next.getSpectrumTime() >= Long.MAX_VALUE / 1000000.0
+                || now > Long.MAX_VALUE / 10000 || now < Long.MIN_VALUE / 10000)
+            throw new InvalidFrame("Invalid device frame");
+        for (long value : next.getDataArray())
+            if (value < 0) throw new InvalidFrame("Negative device count");
+        if (base != null && (!frame.source.equals(detector) || !continuous(latest.spectrum, next))) {
+            closeFile();
+        } else if (base != null) {
+            // Validate before replacing the last good frame, including a midnight split.
+            long[] start = base.getDataArray(), end = next.getDataArray();
+            for (int i = 0; i < end.length; i++)
+                if (end[i] - start[i] > 0xffffffffL) throw new InvalidFrame("ASWF delta outside u32");
+            if (frame.midnight && day(now) != day) {
+                AtomSpectraLog.event(context, LogTag.SERVICE, context.getString(R.string.log_spg_midnight_restart));
+                latest = frame;
+                closeFile();
+            }
+        }
+        if (failed) return;
+        if (base == null) {
+            detector = frame.source;
+            day = day(now);
+            file = SpectrogramStorage.newRecording(context);
+            JSONObject meta = new JSONObject().put("kind", "segment").put("source", "native")
+                    .put("base_us", Long.toString(Math.round(next.getSpectrumTime() * 1000000)))
+                    .put("model", next.getDeviceInfo()).put("title", "Atom Spectra")
+                    .put("original", new JSONObject().put("device_id", detector)
+                            .put("dose_source", "Atom Spectra non-compensated delta"));
+            org.json.JSONArray cal = new org.json.JSONArray();
+            for (double v : next.getSpectrumCalibration().getCoeffArray()) cal.put(v);
+            meta.put("calibration", cal);
+            writer = aswf8.AswfWriter.createLive(file.getAbsolutePath(), meta,
+                    next.getDataArray().length, next.getDataArray());
+            sequence = 0;
+            uri = Uri.fromFile(file);
+            base = next;
+            latest = frame;
+            AtomSpectraSpectrogramData.instance.addSegment(next, uri, detector);
+            listener.opened();
+            return;
+        }
+        latest = frame;
+        if (next.getSpectrumTime() - base.getSpectrumTime() >= frame.interval) append(frame);
+    }
+
+    private void append(Frame frame) throws Exception {
+        Spectrum next = frame.spectrum;
+        long now = next.getSpectrumDate();
+        long[] counts = next.getDataArray().clone();
+        for (int i = 0; i < counts.length; i++) counts[i] -= base.getDataArray()[i];
+        for (long value : counts) {
+            if (value < 0 || value > 0xffffffffL) throw new IOException("ASWF delta outside u32");
+        }
+        double[] calibration = next.getSpectrumCalibration().getCoeffArray();
+        long durationUs = Math.round(next.getSpectrumTime() * 1000000)
+                - Math.round(base.getSpectrumTime() * 1000000);
+        if (durationUs < 0) throw new IOException("Invalid spectrogram duration");
+        double elapsed = durationUs / 1000000.0;
+        java.util.Map<Integer, byte[]> fields =
+                AswfRowMapper.fields(counts, elapsed, calibration, frame.profile, frame.fix, frame.pressure, frame.temperature);
+        // Wall time and detector live time need not advance at the same rate.
+        fields.put(5, java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putLong(base.getSpectrumDate() * 10000L).array());
+        aswf8.Spectrum row = aswf8.Spectrum.of(now * 10000L, durationUs, 1, sequence, 0,
+                counts, null, fields);
+        try {
+            uncertainWrite = true;
+            writer.write(row);
+            uncertainWrite = false;
+        } catch (IOException | RuntimeException failure) {
+            // A failed write may have reached disk. Never replay it blindly.
+            try (aswf8.AswfReader snap = aswf8.AswfReader.openLive(file.getPath())) {
+                if (snap.rowCount() == sequence + 1 && !snap.ambiguousTail()
+                        && snap.incompleteTailBytes() == 0) {
+                    aswf8.Spectrum tail = snap.readRow(sequence);
+                    if (tail.session == 1 && tail.sequence == sequence && tail.endTicks == row.endTicks
+                            && tail.durationUs == durationUs && Arrays.equals(tail.counts, counts)) {
+                        base = next;
+                        AtomSpectraSpectrogramData.instance.addDelta(counts, elapsed, now, calibration,
+                                RowTelemetry.decode(fields, true));
+                        listener.updated();
+                    }
+                }
+            } catch (Exception check) { failure.addSuppressed(check); }
+            throw failure;
+        }
+        sequence++;
+        base = next;
+        if (durationUs == 0) ToastHelper.showToastAndLog(context, LogTag.SERVICE,
+                context.getString(R.string.spg_no_elapsed));
+        AtomSpectraSpectrogramData.instance.addDelta(counts, elapsed, now, calibration,
+                RowTelemetry.decode(fields, true));
+        listener.updated();
+    }
+
+    private void closeFile() { closeFile(!failed); }
+
+    private void closeFile(boolean flush) {
+        Exception problem = null;
+        if (flush && base != null && latest != null && continuous(base, latest.spectrum)) {
+            Spectrum end = latest.spectrum;
+            // A detector with a whole-second clock may report extra counts at the
+            // same time. Preserve these as raw d=0 data, never invent a duration.
+            if (Math.round(end.getSpectrumTime() * 1e6) > Math.round(base.getSpectrumTime() * 1e6)
+                    || !Arrays.equals(end.getDataArray(), base.getDataArray())) {
+                try {
+                    append(latest);
+                } catch (Exception e) {
+                    problem = e;
+                }
+            }
+        }
+        if (writer != null) {
+            // A rejected input frame cannot invalidate earlier committed rows. Do
+            // not append a footer after an error with an uncertain disk outcome.
+            boolean complete = false;
+            try (aswf8.AswfWriter.WriterSession session = writer) {
+                if (!uncertainWrite) {
+                    session.complete();
+                    complete = true;
+                }
+            } catch (Exception e) {
+                if (problem == null) problem = e;
+                else problem.addSuppressed(e);
+            }
+            if (complete) SpectrogramStorage.publishLater(context, file, sequence);
+            else SpectrogramStorage.retainInterrupted(context, file);
+        }
+        if (problem != null) {
+            stopGeneration();
+            listener.failed(problem);
+        } else if (base != null && !failed) {
+            AtomSpectraLog.event(context, LogTag.SERVICE, context.getString(R.string.log_spg_autosave_completed));
+        }
+        writer = null;
+        uncertainWrite = false;
+        base = null;
+        latest = null;
+        uri = null;
+        file = null;
+        listener.closed();
+    }
+}

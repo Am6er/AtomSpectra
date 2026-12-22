@@ -28,6 +28,9 @@ public final class SpectrogramUIViewState {
     public volatile boolean previewVisible = true;
     public volatile boolean backgroundVisible = true;
     public volatile boolean compactGaps = false;
+    public volatile int chartMask = 3;
+    public volatile boolean chartEnergy = false;
+    public volatile double chartMin = 0, chartMax = 1023;
 
     /** Vertical pan in px (not persisted). */
     public volatile int verticalOffsetPx = 0;
@@ -45,6 +48,20 @@ public final class SpectrogramUIViewState {
     public volatile AtomSpectraSpectrogramView.SelectionBound bgRightBound = null;
     public volatile AtomSpectraSpectrogramView.SelectionBound fgLeftBound = null;
     public volatile AtomSpectraSpectrogramView.SelectionBound fgRightBound = null;
+
+    int selectionBinning;
+    boolean fgSelected, bgSelected;
+    boolean fgLost, bgLost;
+
+    void selectRegion(boolean background) {
+        if (background) {
+            bgSelected = true;
+            bgLost = false;
+        } else {
+            fgSelected = true;
+            fgLost = false;
+        }
+    }
 
     private SpectrogramUIViewState() {
     }
@@ -133,10 +150,7 @@ public final class SpectrogramUIViewState {
     public void onNewRecording(String newRecordingId) {
         recordingId = newRecordingId != null ? newRecordingId : "";
         sbin = 1;
-        bgLeftBound = null;
-        bgRightBound = null;
-        fgLeftBound = null;
-        fgRightBound = null;
+        clearSelection();
         verticalOffsetPx = 0;
         horizontalOffsetPx = 0;
         autoScroll = true;
@@ -149,17 +163,35 @@ public final class SpectrogramUIViewState {
         autoScroll = follow;
     }
 
-    public void applySelectionShifts(List<Integer> shifts) {
+    boolean loseRegion(boolean background) {
+        if (background) {
+            if (!bgSelected) return false;
+            bgSelected = false;
+            bgLost = true;
+            return backgroundVisible;
+        }
+        if (!fgSelected) return false;
+        fgSelected = false;
+        fgLost = true;
+        return true;
+    }
+
+    boolean applySelectionShifts(List<Integer> shifts) {
+        boolean lost = false;
         for (int shift : shifts) {
-            if (bgLeftBound == null || bgRightBound == null || fgLeftBound == null || fgRightBound == null) {
-                return;
-            }
+            if (bgLeftBound == null || bgRightBound == null || fgLeftBound == null || fgRightBound == null)
+                break;
+            if (bgLeftBound.removedBy(shift) || bgRightBound.removedBy(shift)) lost |= loseRegion(true);
+            if (fgLeftBound.removedBy(shift) || fgRightBound.removedBy(shift)) lost |= loseRegion(false);
             setSelection(bgLeftBound.shifted(shift), bgRightBound.shifted(shift),
                     fgLeftBound.shifted(shift), fgRightBound.shifted(shift));
         }
+        return lost;
     }
 
     public void clearSelection() {
+        fgSelected = bgSelected = fgLost = bgLost = false;
+        selectionBinning = 0;
         bgLeftBound = null;
         bgRightBound = null;
         fgLeftBound = null;

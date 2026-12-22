@@ -7,6 +7,10 @@ public class CancellationToken {
         isCancelled = true;
     }
 
+    public void check() throws java.io.InterruptedIOException {
+        if (isCancelled) throw new java.io.InterruptedIOException("Cancelled");
+    }
+
     public boolean isCancelled() {
         return isCancelled;
     }

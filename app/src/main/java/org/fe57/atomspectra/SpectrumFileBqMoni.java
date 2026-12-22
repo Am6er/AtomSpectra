@@ -8,12 +8,24 @@ import androidx.annotation.NonNull;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.security.InvalidParameterException;
-import java.util.Calendar;
+import java.text.SimpleDateFormat;
 import java.util.Date;
-import java.util.GregorianCalendar;
 import java.util.Locale;
 
 public class SpectrumFileBqMoni extends SpectrumFile {
+    private Long selectionStart;
+
+    void setSelectionStart(Long startMillis) {
+        selectionStart = startMillis;
+    }
+
+    private static String timestamp(SimpleDateFormat format, long millis) {
+        // SimpleDateFormat on API 21 supports Z but not XXX.
+        String value = format.format(new Date(millis));
+        int minutes = value.length() - 2;
+        return value.substring(0, minutes) + ":" + value.substring(minutes);
+    }
+
     @Override
     public void loadSpectrum(@NonNull Uri histFile, Context context) {
         throw new UnsupportedOperationException("Load BqMoni is not supported");
@@ -21,7 +33,7 @@ public class SpectrumFileBqMoni extends SpectrumFile {
 
     @Override
     public void saveSpectrumAndCloseStream(@NonNull OutputStreamWriter docStream, Context context) throws IOException, InvalidParameterException {
-        GregorianCalendar dateNow;
+        SimpleDateFormat timestamp = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US);
         long[] tmp;
         long calc_pulses;
         int time_count;
@@ -39,17 +51,14 @@ public class SpectrumFileBqMoni extends SpectrumFile {
             fw.append("  <ResultDataList>\n");
             for (int i = 0; i < spectrumCount(); i++) {
                 spectrum = spectrumList.get(i);
-                dateNow = new GregorianCalendar(Locale.US);
-                if (spectrum.getSpectrumDate() != 0) {
-                    try {
-                        dateNow.setTime(new Date(spectrum.getSpectrumDate()));
-                    } catch (Exception ignored) {
-                        //
-                    }
-                }
-                GregorianCalendar dateBegin = (GregorianCalendar) dateNow.clone();
-                time_count = (int) (spectrum.getSpectrumTime());
-                dateBegin.add(Calendar.SECOND, -time_count);
+                long end = spectrum.getSpectrumDate();
+                if (end == 0) end = System.currentTimeMillis();
+                // Live time excludes pauses between the selected intervals.
+                long start = selectionStart != null && selectionStart <= end
+                        ? selectionStart : end - Math.round(spectrum.getSpectrumTime() * 1000);
+                String dateBegin = timestamp(timestamp, start);
+                String dateNow = timestamp(timestamp, end);
+                time_count = (int) spectrum.getSpectrumTime();
                 tmp = spectrum.getDataArray();
                 num_channels = tmp.length / channelCompression;
                 calc_pulses = 0;
@@ -73,16 +82,7 @@ public class SpectrumFileBqMoni extends SpectrumFile {
                 fw.append("      <SampleInfo>\n");
                 fw.append("        <Name>").append(xmlEscape(spectrum.getSuffix())).append("</Name>\n");
                 fw.append("        <Location />\n");
-                fw.append(String.format(Locale.US, "        <Time>%04d-%02d-%02dT%02d:%02d:%02d.%03d%+03d:%02d</Time>\n",
-                        dateBegin.get(Calendar.YEAR),
-                        dateBegin.get(Calendar.MONTH) + 1,
-                        dateBegin.get(Calendar.DAY_OF_MONTH),
-                        dateBegin.get(Calendar.HOUR_OF_DAY),
-                        dateBegin.get(Calendar.MINUTE),
-                        dateBegin.get(Calendar.SECOND),
-                        dateBegin.get(Calendar.MILLISECOND),
-                        dateBegin.get(Calendar.ZONE_OFFSET) / (60 * 60 * 1000),
-                        dateBegin.get(Calendar.ZONE_OFFSET) - (dateBegin.get(Calendar.ZONE_OFFSET) / (60 * 60 * 1000)) * (60 * 60 * 1000)));
+                fw.append("        <Time>").append(dateBegin).append("</Time>\n");
                 fw.append("        <Weight>1</Weight>\n");
                 fw.append("        <Volume>1</Volume>\n");
                 fw.append("        <Note />\n");
@@ -94,26 +94,8 @@ public class SpectrumFileBqMoni extends SpectrumFile {
                 if (backgroundSpectrum != null && (!backgroundSpectrum.isEmpty())) {
                     fw.append("      <BackgroundSpectrumFile>Background.xml</BackgroundSpectrumFile>\n");
                 }
-                fw.append(String.format(Locale.US, "      <StartTime>%04d-%02d-%02dT%02d:%02d:%02d.%03d%+03d:%02d</StartTime>\n",
-                        dateBegin.get(Calendar.YEAR),
-                        dateBegin.get(Calendar.MONTH) + 1,
-                        dateBegin.get(Calendar.DAY_OF_MONTH),
-                        dateBegin.get(Calendar.HOUR_OF_DAY),
-                        dateBegin.get(Calendar.MINUTE),
-                        dateBegin.get(Calendar.SECOND),
-                        dateBegin.get(Calendar.MILLISECOND),
-                        dateBegin.get(Calendar.ZONE_OFFSET) / (60 * 60 * 1000),
-                        dateBegin.get(Calendar.ZONE_OFFSET) - (dateBegin.get(Calendar.ZONE_OFFSET) / (60 * 60 * 1000)) * (60 * 60 * 1000)));
-                fw.append(String.format(Locale.US, "      <EndTime>%04d-%02d-%02dT%02d:%02d:%02d.%03d%+03d:%02d</EndTime>\n",
-                        dateNow.get(Calendar.YEAR),
-                        dateNow.get(Calendar.MONTH) + 1,
-                        dateNow.get(Calendar.DAY_OF_MONTH),
-                        dateNow.get(Calendar.HOUR_OF_DAY),
-                        dateNow.get(Calendar.MINUTE),
-                        dateNow.get(Calendar.SECOND),
-                        dateNow.get(Calendar.MILLISECOND),
-                        dateNow.get(Calendar.ZONE_OFFSET) / (60 * 60 * 1000),
-                        dateNow.get(Calendar.ZONE_OFFSET) - (dateNow.get(Calendar.ZONE_OFFSET) / (60 * 60 * 1000)) * (60 * 60 * 1000)));
+                fw.append("      <StartTime>").append(dateBegin).append("</StartTime>\n");
+                fw.append("      <EndTime>").append(dateNow).append("</EndTime>\n");
                 fw.append(String.format(Locale.US, "      <PresetTime>%d</PresetTime>\n", time_count));
                 fw.append("      <EnergySpectrum>\n");
                 fw.append(String.format(Locale.US, "        <NumberOfChannels>%d</NumberOfChannels>\n", num_channels));
@@ -122,13 +104,13 @@ public class SpectrumFileBqMoni extends SpectrumFile {
                 fw.append(String.format(Locale.US, "          <PolynomialOrder>%d</PolynomialOrder>\n", coeffs.length - 1));
                 fw.append("          <Coefficients>\n");
                 for (double coeff : coeffs) {
-                    fw.append(String.format(Locale.US, "            <Coefficient>%s</Coefficient>\n", Calibration.serializeCoefficient(coeff)));
+                    fw.append(String.format(Locale.US, "            <Coefficient>%s</Coefficient>\n", coefficient(coeff)));
                 }
                 fw.append("          </Coefficients>\n");
                 fw.append("        </EnergyCalibration>\n");
                 fw.append(String.format(Locale.US, "        <ValidPulseCount>%d</ValidPulseCount>\n", calc_pulses));
                 fw.append(String.format(Locale.US, "        <TotalPulseCount>%d</TotalPulseCount>\n", calc_pulses));
-                fw.append(String.format(Locale.US, "        <MeasurementTime>%d</MeasurementTime>\n", time_count));
+                fw.append(String.format(Locale.US, "        <MeasurementTime>%.6f</MeasurementTime>\n", spectrum.getSpectrumTime()));
                 fw.append(String.format(Locale.US, "        <NumberOfSamples>%d</NumberOfSamples>\n", 0));
                 fw.append("        <Spectrum>\n");
 
@@ -143,7 +125,6 @@ public class SpectrumFileBqMoni extends SpectrumFile {
                 fw.append("      </EnergySpectrum>\n");
 
                 if (backgroundSpectrum != null && (!backgroundSpectrum.isEmpty())) {
-                    time_count = (int) (backgroundSpectrum.getSpectrumTime());
                     tmp = backgroundSpectrum.getDataArray();
                     num_channels = tmp.length / channelCompression;
                     calc_pulses = 0;
@@ -169,13 +150,13 @@ public class SpectrumFileBqMoni extends SpectrumFile {
                     fw.append(String.format(Locale.US, "          <PolynomialOrder>%d</PolynomialOrder>\n", coeffs.length - 1));
                     fw.append("          <Coefficients>\n");
                     for (double coeff : coeffs) {
-                        fw.append(String.format(Locale.US, "            <Coefficient>%s</Coefficient>\n", Calibration.serializeCoefficient(coeff)));
+                        fw.append(String.format(Locale.US, "            <Coefficient>%s</Coefficient>\n", coefficient(coeff)));
                     }
                     fw.append("          </Coefficients>\n");
                     fw.append("        </EnergyCalibration>\n");
                     fw.append(String.format(Locale.US, "        <ValidPulseCount>%d</ValidPulseCount>\n", calc_pulses));
                     fw.append(String.format(Locale.US, "        <TotalPulseCount>%d</TotalPulseCount>\n", calc_pulses));
-                    fw.append(String.format(Locale.US, "        <MeasurementTime>%d</MeasurementTime>\n", time_count));
+                    fw.append(String.format(Locale.US, "        <MeasurementTime>%.6f</MeasurementTime>\n", backgroundSpectrum.getSpectrumTime()));
                     fw.append(String.format(Locale.US, "        <NumberOfSamples>%d</NumberOfSamples>\n", 0));
                     fw.append("        <Spectrum>\n");
 
