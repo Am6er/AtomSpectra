@@ -1,5 +1,6 @@
 <resources>
-    <string name="spg_record_location">Folder — %1$s. ASWF is copied here when recording ends.</string>
+    <string name="spg_record_location">Folder — %1$s. The ASWF file appears after the first frame and updates during recording.</string>
+    <string name="spg_live_copy_failed">Cannot update ASWF in the working folder. Recording continues in local storage. Check the saved file after stopping.</string>
     <string name="spg_retry_publish">Retry saving</string>
     <string name="spg_network">Network</string>
     <string name="spg_other">Other</string>

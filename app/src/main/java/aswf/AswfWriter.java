@@ -166,6 +166,67 @@ public final class AswfWriter {
         return new WriterSession(target, json, base, header);
     }
 
+    /** A mask-15 prefix captured between writes. Only the two checkpoint slots
+     * can change inside the prefix, so an asynchronous copy needs no row queue. */
+    public static final class LiveImage {
+        private final long slotsStart, end, generation;
+        private final byte[] slots;
+
+        private LiveImage(long slotsStart, long end, long generation, byte[] slots) {
+            this.slotsStart = slotsStart;
+            this.end = end;
+            this.generation = generation;
+            this.slots = slots;
+        }
+
+        /** The caller owns a fresh, exclusively held destination for this recording.
+         * previous must be the last successfully copied image, never a queued image. */
+        public void copyTo(File local, FileChannel target, LiveImage previous, byte[] buffer) throws IOException {
+            long from = previous == null ? 0 : previous.end;
+            if (buffer.length == 0 || target.size() != from || end < from
+                    || (previous != null && previous.slotsStart != slotsStart))
+                throw new IOException("ASWF destination changed");
+            // Use the SDK handle pool: closing an unrelated descriptor for the
+            // local inode would drop the active writer's POSIX lock.
+            try (LiveFiles.Input input = new LiveFiles.Input(local.getPath())) {
+                if (previous == null) {
+                    copyRange(input, target, 0, slotsStart, buffer);
+                    from = slotsStart + 96;
+                }
+                copyRange(input, target, from, end, buffer);
+            }
+            if (previous == null || !java.util.Arrays.equals(previous.slots, slots)) {
+                target.force(true);
+                // Preserve the last known good slot until its replacement is durable.
+                int first = previous == null ? (int) (generation & 1) : 1 - (int) (previous.generation & 1);
+                for (int i = 0; i < 2; i++) {
+                    int offset = (first ^ i) * 48;
+                    if (previous != null && sameSlot(previous, offset)) continue;
+                    writeAt(target, slotsStart + offset, ByteBuffer.wrap(slots, offset, 48).slice());
+                    target.force(true);
+                }
+            }
+            if (target.size() != end) throw new IOException("ASWF destination length mismatch");
+        }
+
+        private boolean sameSlot(LiveImage previous, int offset) {
+            for (int i = offset; i < offset + 48; i++)
+                if (slots[i] != previous.slots[i]) return false;
+            return true;
+        }
+
+        private static void copyRange(LiveFiles.Input input, FileChannel target, long from, long end,
+                                      byte[] buffer) throws IOException {
+            input.get().seek(from);
+            while (from < end) {
+                int n = (int) Math.min(end - from, buffer.length);
+                input.get().readFully(buffer, 0, n);
+                writeAt(target, from, ByteBuffer.wrap(buffer, 0, n));
+                from += n;
+            }
+        }
+    }
+
     /** Incremental writer for one destination .aswf file. */
     public static final class WriterSession implements AutoCloseable {
         private final FileChannel out;
@@ -489,6 +550,25 @@ public final class AswfWriter {
 
         /** Number of rows accepted by this writer session. */
         public long rowCount() { return live ? liveRows : offsets.size(); }
+
+        /** Call on the writer thread, also after complete() and before close(). */
+        public LiveImage liveImage() throws IOException {
+            if (closed || faulted || header.mask != 15) throw new IOException("Expected mask-15 writer");
+            byte[] slots = new byte[96];
+            ByteBuffer data = ByteBuffer.wrap(slots);
+            while (data.hasRemaining())
+                if (out.read(data, slotsStart + data.position()) <= 0) throw new IOException("Short ASWF slots");
+            long visibleGeneration = generation;
+            if (resumeNoChange && !finished) {
+                // The old trailer will be replaced by the first appended row.
+                // Expose the same open checkpoint as that write, never the mutable trailer.
+                if (generation == Long.MAX_VALUE) throw new IOException("ASWF generation limit");
+                visibleGeneration++;
+                byte[] open = checkpoint(visibleGeneration, liveRows, dataEnd, lastBlock, headerCrc, false);
+                System.arraycopy(open, 0, slots, (int) (visibleGeneration & 1) * 48, 48);
+            }
+            return new LiveImage(slotsStart, finished ? out.size() : dataEnd, visibleGeneration, slots);
+        }
         /** Bytes excluded from the visible prefix and pending explicit recovery. */
         public long incompleteTailBytes() { return incompleteTailBytes; }
         /** Number of rows covered by the last successfully synchronized live checkpoint. */
@@ -712,7 +792,9 @@ public final class AswfWriter {
         return b;
     }
     private static void writeAt(FileChannel f, long at, byte[] bytes) throws IOException {
-        ByteBuffer b = ByteBuffer.wrap(bytes);
+        writeAt(f, at, ByteBuffer.wrap(bytes));
+    }
+    private static void writeAt(FileChannel f, long at, ByteBuffer b) throws IOException {
         while (b.hasRemaining()) { int n = f.write(b, at + b.position()); if (n <= 0) throw new IOException("file write made no progress"); }
     }
     private static long crc(byte[] b) {

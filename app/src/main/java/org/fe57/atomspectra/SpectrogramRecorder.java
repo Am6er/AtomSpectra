@@ -49,6 +49,7 @@ final class SpectrogramRecorder {
     private Uri uri;
     private File file;
     private aswf8.AswfWriter.WriterSession writer;
+    private SpectrogramPublication publication;
     private int day;
     private long sequence;
     private boolean failed;
@@ -297,6 +298,7 @@ final class SpectrogramRecorder {
                     lastSyncTime = lastSizeTime = android.os.SystemClock.elapsedRealtime();
                     bytesPerSecond = 0;
                     adopted = true;
+                    startPublication();
                     listener.opened();
                     if (sequence > 0) {
                         try (aswf8.AswfReader prior = aswf8.AswfReader.open(requested.getPath())) {
@@ -367,11 +369,17 @@ final class SpectrogramRecorder {
             lastSize = file.length();
             lastSyncTime = lastSizeTime = android.os.SystemClock.elapsedRealtime();
             bytesPerSecond = 0;
+            startPublication();
             listener.opened();
             return;
         }
         latest = frame;
         if (next.getSpectrumTime() - base.getSpectrumTime() >= frame.interval) append(frame);
+    }
+
+    private void startPublication() {
+        publication = new SpectrogramPublication(context, file);
+        publication.update(writer);
     }
 
     private void append(Frame frame) throws Exception {
@@ -436,6 +444,7 @@ final class SpectrogramRecorder {
             } catch (Exception check) { failure.addSuppressed(check); }
             throw failure;
         }
+        publication.update(writer);
         sequence++;
         base = next;
         if (writer.confirmedRowCount() > confirmedRows) {
@@ -474,6 +483,7 @@ final class SpectrogramRecorder {
             try (aswf8.AswfWriter.WriterSession session = writer) {
                 if (!uncertainWrite) {
                     session.complete();
+                    if (publication != null) publication.update(session);
                 }
             } catch (Exception e) {
                 if (problem == null) problem = e;
@@ -483,9 +493,9 @@ final class SpectrogramRecorder {
                 complete = true;
                 if (sequence > 0 && base != null) listener.confirmed(base.getSpectrumDate());
             }
-            if (complete) SpectrogramStorage.publishLater(context, file, sequence);
+            if (complete) SpectrogramStorage.publishLater(context, file, sequence, publication);
             else {
-                SpectrogramStorage.retainInterrupted(context, file);
+                SpectrogramStorage.retainInterrupted(context, file, publication);
                 AtomSpectraSpectrogramData.instance.interrupted(file);
                 seriesId = null;
             }
@@ -497,6 +507,7 @@ final class SpectrogramRecorder {
             AtomSpectraLog.event(context, LogTag.SERVICE, context.getString(R.string.log_spg_autosave_completed));
         }
         writer = null;
+        publication = null;
         uncertainWrite = false;
         base = null;
         latest = null;

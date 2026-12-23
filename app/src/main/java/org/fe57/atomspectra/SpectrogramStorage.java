@@ -34,6 +34,7 @@ final class SpectrogramStorage {
     // A published working copy remains readable for the current model and any active export.
     private static final java.util.Set<File> published = new java.util.HashSet<>();
     private static final java.util.Set<File> retired = new java.util.HashSet<>();
+    private static final java.util.Set<File> finishing = new java.util.HashSet<>();
     private static int exports;
     private static boolean initialized;
 
@@ -47,7 +48,7 @@ final class SpectrogramStorage {
 
     static synchronized void release(File file) {
         if (file == null || SpectrogramCatalog.retained(file)) return;
-        if (exports > 0) {
+        if (exports > 0 || finishing.contains(file)) {
             retired.add(file);
             return;
         }
@@ -62,6 +63,17 @@ final class SpectrogramStorage {
 
     private static SharedPreferences saved(Context c) {
         return c.getSharedPreferences("published-aswf", Context.MODE_PRIVATE);
+    }
+
+    private static SharedPreferences destinations(Context c) {
+        return c.getSharedPreferences("live-aswf-documents", Context.MODE_PRIVATE);
+    }
+
+    static void bind(Context c, File source, Uri target) throws IOException {
+        if (!destinations(c).edit().putString(source.getName(), target.toString()).commit()) {
+            destinations(c).edit().remove(source.getName()).apply();
+            throw new IOException("Cannot register ASWF destination");
+        }
     }
 
     private static synchronized void initialize(Context c) throws IOException {
@@ -165,11 +177,17 @@ final class SpectrogramStorage {
         return false;
     }
 
-    static synchronized boolean busy() {
-        return exports > 0;
+    static synchronized boolean busy(java.util.List<File> parts) {
+        return exports > 0 || !java.util.Collections.disjoint(finishing, parts);
+    }
+
+    private static synchronized void finished(File file) {
+        finishing.remove(file);
+        if (retired.contains(file)) release(file);
     }
 
     static synchronized void forget(Context c, File file) {
+        destinations(c).edit().remove(file.getName()).apply();
         pending(c).edit().remove(file.getName()).apply();
         saved(c).edit().remove(file.getName()).apply();
         published.remove(file);
@@ -200,7 +218,7 @@ final class SpectrogramStorage {
 
     static void checkPending(Context c, Runnable finished) {
         Context app = c.getApplicationContext();
-        publisher.execute(() -> {
+        localChecks.execute(() -> {
             try { initialize(app); }
             catch (IOException e) { AtomSpectraLog.error(app, TAG, "Cannot list local recordings", e); }
             finished.run();
@@ -211,11 +229,14 @@ final class SpectrogramStorage {
         Context app = c.getApplicationContext();
         publisher.execute(() -> {
             for (String name : pending(app).getAll().keySet()) {
-                long state = pending(app).getLong(name, INTERRUPTED);
-                if (state == -3 || state == INTERRUPTED) continue;
                 try {
                     File file = new File(directory(app, "spectrograms"), name);
-                    publishChecked(app, file, true);
+                    synchronized (SpectrogramStorage.class) {
+                        long state = pending(app).getLong(name, INTERRUPTED);
+                        if (state == -3 || state == INTERRUPTED || !finishing.add(file)) continue;
+                    }
+                    try { publishActive(app, file, true); }
+                    finally { finished(file); }
                 } catch (IOException e) {
                     AtomSpectraLog.error(app, TAG, "Cannot retry ASWF publication", e);
                 }
@@ -224,20 +245,37 @@ final class SpectrogramStorage {
         });
     }
 
+    // A slow provider must not prevent verification of the next recording.
     private static final java.util.concurrent.ExecutorService publisher =
+            java.util.concurrent.Executors.newFixedThreadPool(2);
+    private static final java.util.concurrent.ExecutorService localChecks =
             java.util.concurrent.Executors.newSingleThreadExecutor();
 
     private static final long INTERRUPTED = -2;
 
-    static void retainInterrupted(Context c, File file) {
+    static synchronized void retainInterrupted(Context c, File file, SpectrogramPublication live) {
+        if (live != null) {
+            finishing.add(file);
+            live.finish(() -> finished(file));
+        }
         pending(c).edit().putLong(file.getName(), INTERRUPTED).apply();
         ToastHelper.showToastOnly(c, c.getString(R.string.spg_pending, file.getPath()));
     }
 
     static void publishLater(Context c, File file, long expectedRows) {
+        publishLater(c, file, expectedRows, null);
+    }
+
+    static synchronized void publishLater(Context c, File file, long expectedRows, SpectrogramPublication live) {
         // Register before queueing. A process exit during verification must leave a retryable file.
+        if (!finishing.add(file)) return;
         pending(c).edit().putLong(file.getName(), expectedRows).apply();
-        publisher.execute(() -> publishChecked(c, file, false));
+        Runnable ready = () -> publisher.execute(() -> {
+            try { publishActive(c, file, false); }
+            finally { finished(file); }
+        });
+        if (live == null) ready.run();
+        else live.finish(ready);
     }
 
     private enum Status { COMPLETE, INTERRUPTED, DAMAGED }
@@ -258,12 +296,6 @@ final class SpectrogramStorage {
         }
     }
 
-    private static void publishChecked(Context c, File file, boolean retry) {
-        beginExport();
-        try { publishActive(c, file, retry); }
-        finally { endExport(); }
-    }
-
     private static void publishActive(Context c, File file, boolean retry) {
         Object expected = pending(c).getAll().get(file.getName());
         if (expected == null) return;
@@ -278,51 +310,87 @@ final class SpectrogramStorage {
                 AtomSpectraLog.error(c, TAG, "ASWF validation failed, saving raw backup", invalid);
                 status = Status.DAMAGED;
             }
-            publish(c, file, status);
+            publish(c, file, status, retry);
         } catch (IOException | RuntimeException e) {
             AtomSpectraLog.error(c, TAG, "ASWF retained locally: " + file.getName(), e);
             ToastHelper.showToastOnly(c, c.getString(R.string.spg_pending, file.getPath()));
         }
     }
 
-    private static void publish(Context c, File file, Status status) throws IOException {
+    static String workingDirectory(Context c) {
+        return PrefHelper.getASSharedPreferences(c).getString(Constants.CONFIG.CONF_DIRECTORY_SELECTED, null);
+    }
+
+    static Uri createTarget(Context c, String dir, String name) throws IOException {
+        if (dir == null) throw new IOException(c.getString(R.string.error_working_dir_not_set));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            DocumentFile folder = DocumentFile.fromTreeUri(c, Uri.parse(dir));
+            DocumentFile doc = folder == null ? null : folder.createFile("application/octet-stream", name);
+            if (doc == null) throw new IOException(c.getString(R.string.error_working_dir_not_valid, dir));
+            return doc.getUri();
+        }
+        File dest = new File(dir, name);
+        if (!dest.createNewFile()) throw new IOException("File already exists");
+        return Uri.fromFile(dest);
+    }
+
+    static void discardEmpty(Context c, Uri target) {
+        try {
+            try (InputStream input = c.getContentResolver().openInputStream(target)) {
+                if (input == null || input.read() != -1) return;
+            }
+            if ("file".equals(target.getScheme())) discard(new File(target.getPath()));
+            else android.provider.DocumentsContract.deleteDocument(c.getContentResolver(), target);
+        } catch (IOException | RuntimeException e) {
+            AtomSpectraLog.error(c, TAG, "Cannot remove empty ASWF document", e);
+        }
+    }
+
+    private static void checkCopy(Context c, Uri target, byte[] digest) throws IOException {
+        try (InputStream check = c.getContentResolver().openInputStream(target)) {
+            if (check == null || !MessageDigest.isEqual(digest, transfer(check, null)))
+                throw new IOException("ASWF copy verification failed");
+        }
+    }
+
+    private static void publish(Context c, File file, Status status, boolean retry) throws IOException {
         initialize(c);
         String outputName = file.getName() + (status == Status.DAMAGED ? ".damaged" : "");
-        Uri target = null;
-        try {
-            String dir = PrefHelper.getASSharedPreferences(c).getString(Constants.CONFIG.CONF_DIRECTORY_SELECTED, null);
-            if (dir == null) throw new IOException(c.getString(R.string.error_working_dir_not_set));
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                DocumentFile folder = DocumentFile.fromTreeUri(c, Uri.parse(dir));
-                DocumentFile doc = folder == null ? null : folder.createFile("application/octet-stream", outputName);
-                if (doc == null) throw new IOException(c.getString(R.string.error_working_dir_not_valid, dir));
-                target = doc.getUri();
-            } else {
-                File dest = new File(dir, outputName);
-                if (!dest.createNewFile()) throw new IOException("File already exists");
-                target = Uri.fromFile(dest);
+        String bound = destinations(c).getString(file.getName(), null);
+        if (bound != null && status == Status.COMPLETE) {
+            Uri document = Uri.parse(bound);
+            try (InputStream source = new FileInputStream(file)) {
+                checkCopy(c, document, transfer(source, null));
+            } catch (IOException | RuntimeException e) {
+                // A user could have replaced the document after a crash. Never
+                // overwrite or delete it. An explicit retry creates a new copy.
+                if (!retry) throw e;
+                document = null;
+                outputName = "Retry-" + outputName;
             }
-            byte[] digest;
-            try (InputStream source = new FileInputStream(file);
-                 OutputStream out = c.getContentResolver().openOutputStream(target)) {
-                if (out == null) throw new IOException("Cannot open destination");
-                digest = transfer(source, out);
+            if (document != null) {
+                published(c, file, status, document);
+                return;
             }
-            try (InputStream check = c.getContentResolver().openInputStream(target)) {
-                if (check == null || !MessageDigest.isEqual(digest, transfer(check, null)))
-                    throw new IOException("ASWF copy verification failed");
-            }
-        } catch (IOException | RuntimeException e) {
-            if (target != null) {
-                try {
-                    if ("file".equals(target.getScheme())) discard(new File(target.getPath()));
-                    else android.provider.DocumentsContract.deleteDocument(c.getContentResolver(), target);
-                } catch (Exception cleanup) { e.addSuppressed(cleanup); }
-            }
-            throw new IOException(e.getMessage(), e);
         }
-        pending(c).edit().remove(file.getName()).apply();
+        Uri target = createTarget(c, workingDirectory(c), outputName);
+        byte[] digest;
+        try (InputStream source = new FileInputStream(file);
+             OutputStream out = c.getContentResolver().openOutputStream(target)) {
+            if (out == null) throw new IOException("Cannot open destination");
+            if (status == Status.COMPLETE) bind(c, file, target);
+            digest = transfer(source, out);
+        }
+        // Even a freshly written path can name a different document by now.
+        // Leave it untouched on failure and retain the local original for retry.
+        checkCopy(c, target, digest);
+        published(c, file, status, target);
+    }
+
+    private static void published(Context c, File file, Status status, Uri target) {
         saved(c).edit().putBoolean(file.getName(), true).apply();
+        pending(c).edit().remove(file.getName()).apply();
+        destinations(c).edit().remove(file.getName()).apply();
         synchronized (SpectrogramStorage.class) {
             published.add(file);
             if (retired.contains(file)) release(file);

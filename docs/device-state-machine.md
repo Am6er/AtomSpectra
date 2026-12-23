@@ -574,8 +574,23 @@ After a connection interruption the recorder compares the first returned
 snapshot with the last accepted snapshot. An identical counter, time,
 calibration and device identity permits continuation. Otherwise the old part
 is closed and a linked part starts with a new baseline. No delta spans the
-unverified interval. A failed file write stops the file recorder independently
+unverified interval. A failed local write stops the file recorder independently
 of device acquisition.
+
+The private ASWF is the recovery source. Starting or resuming a part also
+starts a background copy to a new document in the selected working folder.
+The recorder provides the immutable prefix length and both checkpoint slots
+after the baseline, each row and completion. The copy worker keeps the latest
+pending snapshot and writes only the missing suffix and changed slots through
+one seekable, locked descriptor. A slow provider can lag behind acquisition.
+If live access fails, recording continues locally with a warning.
+
+On stop, verification waits for the copy worker to close the descriptor.
+The app validates the private recording and checks the external SHA-256.
+If no live document was bound, it tries a whole-file copy. A failed check
+leaves the local file pending. An explicit retry rechecks the bound URI and
+creates a separate copy if the contents cannot be confirmed. It never
+reopens the bound URI for writing after a restart.
 
 On startup, interrupted local files can be viewed or explicitly recovered
 to a new file. Recovery takes the SDK's exclusive lock range, copies the

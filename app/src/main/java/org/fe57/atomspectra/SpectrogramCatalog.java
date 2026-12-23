@@ -177,7 +177,7 @@ final class SpectrogramCatalog {
                 ToastHelper.showToastOnly(a, a.getString(R.string.spg_in_use));
                 return;
             }
-            if (SpectrogramStorage.busy()) {
+            if (SpectrogramStorage.busy(parts)) {
                 ToastHelper.showToastOnly(a, a.getString(R.string.spg_in_use));
                 return;
             }
