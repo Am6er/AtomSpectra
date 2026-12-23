@@ -22,6 +22,13 @@
                 android:id="@+id/spgRecordLocation" android:text="@string/spg_record_location" android:textColor="#FFFFFF" />
             <Button android:id="@+id/spgRetryPublish" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:text="@string/spg_retry_publish" />
+            <Button android:id="@+id/spgMemory" android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+            <Button android:id="@+id/spgRemoveCache" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:text="@string/spg_remove_cache" />
+            <CheckBox android:id="@+id/spgEarlySync" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:text="@string/spg_early_sync"
+                android:textColor="#FFFFFFFF" />
             <CheckBox
                 android:id="@+id/spgMidnightReset"
                 android:layout_width="fill_parent"

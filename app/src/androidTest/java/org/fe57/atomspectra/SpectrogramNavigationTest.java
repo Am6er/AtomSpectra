@@ -119,7 +119,11 @@ public class SpectrogramNavigationTest {
                 assertEquals(count - 1, snapshot.globalRow(plot.getVisibleEndRow()));
                 assertEquals(count - 1, snapshot.getSegments().get(0).getSpectrogram().get(snapshot.rowCount() - 1)[0], 0);
                 assertEquals(id, model.getRecordingId());
-                assertTrue(SpectrogramUIViewState.instance.fgLost);
+                SpectrogramUIViewState saved = SpectrogramUIViewState.instance;
+                assertFalse(saved.fgLost);
+                assertTrue(saved.fgSelected);
+                assertEquals(anchor + 1, snapshot.globalRow(saved.fgLeftBound));
+                assertEquals(anchor + 1, snapshot.freeze(saved.fgLeftBound, saved.fgRightBound).get(0).fileFromDelta);
                 assertNull(plot.rowAt(plot.getHeight() - 1));
                 float y = plot.getHeight() / 2f;
                 touch(plot, MotionEvent.ACTION_DOWN, 1, y);
@@ -149,30 +153,85 @@ public class SpectrogramNavigationTest {
                 android.Manifest.permission.ACCESS_COARSE_LOCATION);
         instrumentation.getUiAutomation().grantRuntimePermission(app.getPackageName(),
                 android.Manifest.permission.ACCESS_FINE_LOCATION);
-        GPSLocator locator = new GPSLocator(app);
-        locator.hasGPS = true;
-        assertNull(locator.recordingFix());
-        Location fix = new Location("gps");
-        fix.setTime(1700000000000L);
-        fix.setAccuracy(5);
-        fix.setLatitude(51);
-        fix.setLongitude(28);
-        fix.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos() - 120000000000L);
-        locator.rememberLastKnown(fix);
-        assertEquals(28, locator.recordingFix().getLongitude(), 0);
-        fix.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
-        fix.setLongitude(30);
-        locator.onLocationChanged(fix);
-        fix.setLongitude(50);
-        fix.setAccuracy(500);
-        locator.onLocationChanged(fix);
-        Location saved = locator.recordingFix();
-        assertNotNull(saved);
-        assertEquals(30, saved.getLongitude(), 0);
-        assertEquals(1700000000000L, saved.getTime());
-        saved.setLongitude(11);
-        assertEquals(30, locator.recordingFix().getLongitude(), 0);
-        locator.setActive(false);
-        assertNull(locator.recordingFix());
+        // A while-in-use location grant also requires a resumed foreground activity.
+        try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            long until = SystemClock.elapsedRealtime() + 5000;
+            while (!AppPermissions.isLocationGranted(app) && SystemClock.elapsedRealtime() < until)
+                SystemClock.sleep(50);
+            assertTrue(AppPermissions.isLocationGranted(app));
+            GPSLocator locator = new GPSLocator(app);
+            locator.hasGPS = true;
+            assertNull(locator.recordingFix());
+            Location fix = new Location("gps");
+            fix.setTime(1700000000000L);
+            fix.setAccuracy(5);
+            fix.setLatitude(51);
+            fix.setLongitude(28);
+            fix.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos() - 120000000000L);
+            locator.rememberLastKnown(fix);
+            assertEquals(28, locator.recordingFix().getLongitude(), 0);
+            fix.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+            fix.setLongitude(30);
+            locator.onLocationChanged(fix);
+            fix.setLongitude(50);
+            fix.setAccuracy(500);
+            locator.onLocationChanged(fix);
+            Location saved = locator.recordingFix();
+            assertNotNull(saved);
+            assertEquals(30, saved.getLongitude(), 0);
+            assertEquals(1700000000000L, saved.getTime());
+            saved.setLongitude(11);
+            assertEquals(30, locator.recordingFix().getLongitude(), 0);
+            locator.setActive(false);
+            assertNull(locator.recordingFix());
+        }
+    }
+
+    @Test public void searchKeepsOriginalPositionsAndCheckedFiles() {
+        try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            screen.onActivity(a -> {
+                boolean[] selected = new boolean[3];
+                SpectrogramSearch search = new SpectrogramSearch(a,
+                        java.util.Arrays.asList("up", "Лес.aswf", "Test.aswf"), true, true, "",
+                        new SpectrogramSearch.Listener() {
+                            public void query(String text) {}
+                            public boolean checked(int i) { return selected[i]; }
+                            public void choose(int i, boolean on) { selected[i] = on; }
+                        });
+                android.widget.EditText query = (android.widget.EditText) search.view.getChildAt(0);
+                android.widget.ListView list = (android.widget.ListView) search.view.getChildAt(1);
+                query.setText("EST");
+                assertEquals(2, list.getCount());
+                list.performItemClick(null, 1, 1);
+                assertTrue(selected[2]);
+                query.setText("лес");
+                assertEquals("Лес.aswf", list.getItemAtPosition(1));
+                assertFalse(list.isItemChecked(1));
+                query.setText("");
+                assertTrue(list.isItemChecked(2));
+            });
+        }
+    }
+
+    @Test public void loadingAcrossActivityRecreationDeliversOnce() throws Exception {
+        model.clear();
+        File file = new File(app.getCacheDir(), "reload-" + System.nanoTime() + ".aswf");
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+            writer.write(new long[]{1, 2, 3}, 1000000);
+            writer.complete();
+        }
+        try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            SpectrogramLoader[] loader = new SpectrogramLoader[1];
+            CountDownLatch loaded = new CountDownLatch(1);
+            screen.onActivity(a -> {
+                loader[0] = new SpectrogramLoader(a);
+                loader[0].openLocal(Collections.singletonList(file), () -> fail("Detached activity"), () -> {});
+                loader[0].detach();
+            });
+            screen.recreate();
+            screen.onActivity(a -> loader[0].attach(a, loaded::countDown, () -> {}));
+            assertTrue(loaded.await(15, TimeUnit.SECONDS));
+            assertEquals(1, model.rowCount());
+        } finally { model.clear(); file.delete(); }
     }
 }

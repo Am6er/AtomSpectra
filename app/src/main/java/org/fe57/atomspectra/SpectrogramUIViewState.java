@@ -29,8 +29,7 @@ public final class SpectrogramUIViewState {
     public volatile boolean backgroundVisible = true;
     public volatile boolean compactGaps = false;
     public volatile int chartMask = 3;
-    public volatile boolean chartEnergy = false;
-    public volatile double chartMin = 0, chartMax = 1023;
+    volatile SpectrogramBand band = new SpectrogramBand(false, 0, 1023);
 
     /** Vertical pan in px (not persisted). */
     public volatile int verticalOffsetPx = 0;
@@ -174,6 +173,31 @@ public final class SpectrogramUIViewState {
         fgSelected = false;
         fgLost = true;
         return true;
+    }
+
+    void pin(AtomSpectraSpectrogramData.Snapshot snapshot) {
+        if (snapshot.source == null || snapshot.rowCount() == 0) return;
+        if (bgSelected) {
+            bgLeftBound = snapshot.project(snapshot.globalRow(bgLeftBound));
+            bgRightBound = snapshot.project(snapshot.globalRow(bgRightBound));
+        }
+        if (fgSelected) {
+            fgLeftBound = snapshot.project(snapshot.globalRow(fgLeftBound));
+            fgRightBound = snapshot.project(snapshot.globalRow(fgRightBound));
+        }
+    }
+
+    void project(AtomSpectraSpectrogramData.Snapshot snapshot) {
+        if (snapshot.source == null || snapshot.rowCount() == 0) return;
+        pin(snapshot);
+        if (!fgSelected || fgLeftBound == null || fgRightBound == null) {
+            loseRegion(false);
+            fgLeftBound = fgRightBound = snapshot.atRow(snapshot.firstRow());
+        }
+        if (!bgSelected || bgLeftBound == null || bgRightBound == null) {
+            loseRegion(true);
+            bgLeftBound = bgRightBound = snapshot.atRow(snapshot.firstRow());
+        }
     }
 
     boolean applySelectionShifts(List<Integer> shifts) {

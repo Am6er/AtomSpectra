@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spg_map_no_gps">No GPS points in the selected range</string>
+</resources>

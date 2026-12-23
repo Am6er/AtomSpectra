@@ -45,6 +45,7 @@ final class SpectrogramPicker {
     private final ArrayList<String> path = new ArrayList<>();
     private final LinkedHashSet<Uri> selected = new LinkedHashSet<>();
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private String query = "";
     private Uri tree;
     private AlertDialog dialog;
     private Future<?> task;
@@ -75,6 +76,7 @@ final class SpectrogramPicker {
 
     private void setTree(Uri uri) {
         String root = "file".equals(uri.getScheme()) ? uri.getPath() : DocumentsContract.getTreeDocumentId(uri);
+        query = "";
         tree = uri;
         path.clear();
         path.add(root);
@@ -111,6 +113,7 @@ final class SpectrogramPicker {
         if (!active) return;
         Bundle state = new Bundle();
         state.putBoolean("import", importTxt);
+        state.putString("query", query);
         state.putBoolean("choosing", choosing);
         if (tree != null) state.putString("tree", tree.toString());
         state.putStringArrayList("path", new ArrayList<>(path));
@@ -125,6 +128,7 @@ final class SpectrogramPicker {
         Bundle state = saved.getBundle(STATE);
         if (state == null) return null;
         SpectrogramPicker picker = new SpectrogramPicker(activity, state.getBoolean("import"), callback);
+        picker.query = state.getString("query", "");
         String tree = state.getString("tree");
         if (tree != null) picker.tree = Uri.parse(tree);
         ArrayList<String> path = state.getStringArrayList("path");
@@ -213,12 +217,10 @@ final class SpectrogramPicker {
     private void present(List<Entry> entries) {
         int offset = path.size() > 1 ? 1 : 0;
         String[] labels = new String[entries.size() + offset];
-        boolean[] checked = new boolean[labels.length];
         if (offset != 0) labels[0] = "↑ " + activity.getString(R.string.spg_picker_up);
         for (int i = 0; i < entries.size(); i++) {
             Entry entry = entries.get(i);
             labels[i + offset] = entry.directory ? "▸ " + entry.name : entry.name;
-            checked[i + offset] = selected.contains(entry.uri);
         }
         AlertDialog.Builder builder = new AlertDialog.Builder(activity)
                 .setTitle(importTxt ? R.string.spg_picker_import : R.string.ask_select_spectrogram)
@@ -231,20 +233,28 @@ final class SpectrogramPicker {
         if (labels.length == 0) {
             builder.setMessage(R.string.spg_picker_empty);
         } else {
-            builder.setMultiChoiceItems(labels, checked, (d, index, value) -> {
-                Entry entry = index < offset ? null : entries.get(index - offset);
-                if (entry == null || entry.directory) {
-                    d.dismiss();
-                    if (entry == null) path.remove(path.size() - 1);
-                    else path.add(entry.id);
-                    display();
-                } else {
-                    if (value) selected.add(entry.uri); else selected.remove(entry.uri);
-                    android.widget.Button open = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-                    open.setText(activity.getString(R.string.spg_picker_open, selected.size()));
-                    open.setEnabled(!selected.isEmpty());
+            builder.setView(new SpectrogramSearch(activity, java.util.Arrays.asList(labels), true,
+                    offset != 0, query, new SpectrogramSearch.Listener() {
+                @Override public void query(String text) { query = text; }
+                @Override public boolean checked(int i) {
+                    return i >= offset && selected.contains(entries.get(i - offset).uri);
                 }
-            });
+                @Override public void choose(int index, boolean value) {
+                    Entry entry = index < offset ? null : entries.get(index - offset);
+                    if (entry == null || entry.directory) {
+                        dialog.dismiss();
+                        query = "";
+                        if (entry == null) path.remove(path.size() - 1);
+                        else path.add(entry.id);
+                        display();
+                    } else {
+                        if (value) selected.add(entry.uri); else selected.remove(entry.uri);
+                        android.widget.Button open = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                        open.setText(activity.getString(R.string.spg_picker_open, selected.size()));
+                        open.setEnabled(!selected.isEmpty());
+                    }
+                }
+            }).view);
         }
         dialog = builder.create();
         dialog.setOnCancelListener(d -> active = false);

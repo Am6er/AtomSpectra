@@ -2,18 +2,30 @@ package org.fe57.atomspectra;
 
 import android.net.Uri;
 
+import org.fe57.atomspectra.AtomSpectraSpectrogramData.SegmentExportRange;
+import org.fe57.atomspectra.AtomSpectraSpectrogramView.SelectionBound;
+
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/** A sorted list of immutable local documents shared by all windows of this selection. */
+/** File order and global coordinates outlive the displayed window. Only the live tail can grow. */
 final class SpectrogramArchive {
     static final class Part {
         final File file;
         final int version;
-        final long count;
+        volatile long count;
+        long first;
+        final int channels;
+        final boolean deferred;
+        final String activeKey;
+        // Never reuse a recovered, unsealed tail across separate opens or repairs.
+        final String snapshotKey = java.util.UUID.randomUUID().toString();
+        long cachePrefix, cacheStride;
+        boolean owned;
+        volatile SpectrogramReader.Bounds verified;
         final SpectrogramReader.Bounds bounds;
         final boolean complete;
         final String detector;
@@ -25,34 +37,140 @@ final class SpectrogramArchive {
         // A converted TXT has already passed readAll and a row-by-row comparison.
         Part(File file, int version, CancellationToken token, ProgressCallback<Long> verify,
              SpectrogramReader.Bounds converted) throws IOException {
+            this(file, version, token, verify, converted, false);
+        }
+
+        Part(File file, int version, CancellationToken token, ProgressCallback<Long> verify,
+             SpectrogramReader.Bounds converted, boolean fast) throws IOException {
             this.file = file;
             this.version = version;
+            activeKey = null;
             try (SpectrogramReader reader = new SpectrogramReader(file, version)) {
                 detector = reader.detector();
                 count = reader.rows;
                 complete = reader.complete;
+                channels = reader.channels;
+                deferred = fast && converted == null && reader.mask == 15;
                 Runtime rt = Runtime.getRuntime();
-                bounds = converted != null ? converted : reader.validate(token,
+                bounds = converted != null ? converted : deferred ? reader.edges(token) : reader.validate(token,
                         (rt.maxMemory() - rt.totalMemory() + rt.freeMemory()) / 3, verify);
             }
         }
+        Part(File file, String detector, int channels, long count) {
+            this.file = file;
+            this.detector = detector;
+            this.channels = channels;
+            this.count = count;
+            version = 8;
+            activeKey = java.util.UUID.randomUUID().toString();
+            complete = deferred = false;
+            bounds = new SpectrogramReader.Bounds();
+        }
+    }
+
+    static final class Range {
+        final String recordingId;
+        final long first, last;
+        final List<SegmentExportRange> ranges;
+        Range(String id, long first, long last, List<SegmentExportRange> ranges) {
+            this.recordingId = id;
+            this.first = first;
+            this.last = last;
+            this.ranges = Collections.unmodifiableList(ranges);
+        }
+    }
+
+    String id = java.util.UUID.randomUUID().toString();
+    volatile boolean live;
+    volatile IOException failure;
+    volatile int progress = -1;
+    void awaitVerified(CancellationToken token) throws IOException {
+        synchronized (this) {
+            while (progress >= 0) {
+                token.check();
+                lifetime.check();
+                try { wait(100); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Verification interrupted", e);
+                }
+            }
+            if (failure != null) throw failure;
+            for (Part part : parts)
+                if (part.deferred && part.verified == null) throw new IOException("Verification incomplete");
+        }
+    }
+
+    final CancellationToken lifetime = new CancellationToken();
+
+    synchronized SelectionBound anchor(long row, SelectionBound local) {
+        for (Part p : parts) {
+            if (row >= p.first && row - p.first < p.count)
+                return new SelectionBound(local.segmentIndex, local.rowIndex, id, p.file, row - p.first, row);
+        }
+        return null;
+    }
+
+    synchronized boolean contains(SelectionBound b) {
+        for (Part part : parts)
+            if (part.file.equals(b.file) && b.fileRow >= 0 && b.fileRow < part.count)
+                return part.first + b.fileRow == b.global;
+        return false;
+    }
+
+    synchronized Range range(long a, long b) {
+        long first = Math.min(a, b), last = Math.max(a, b);
+        if (first < 0 || last >= total) throw new IllegalArgumentException("Invalid range");
+        List<SegmentExportRange> files = new ArrayList<>();
+        for (Part p : parts) {
+            long start = Math.max(0, first - p.first);
+            long stop = Math.min(p.count - 1, last - p.first);
+            if (start <= stop) files.add(new SegmentExportRange(Uri.fromFile(p.file), p.version, start, stop));
+        }
+        return new Range(id, first, last, files);
+    }
+
+    synchronized List<Part> snapshot() { return new ArrayList<>(parts); }
+
+    synchronized void append(Part part) {
+        part.first = total;
+        parts.add(part);
+        total += part.count;
+    }
+
+    synchronized void advance() {
+        parts.get(parts.size() - 1).count++;
+        total++;
     }
 
     final List<Part> parts = new ArrayList<>();
-    long total;
+    volatile long total;
     boolean incomplete;
 
     void releaseImports() {
+        lifetime.cancel();
         for (Part part : parts) {
-            SpectrogramStorage.release(part.file);
+            if (part.owned) SpectrogramStorage.release(part.file);
         }
     }
 
     void sortAndCheck() throws IOException {
-        Collections.sort(parts, (a, b) -> Long.compare(a.bounds.start, b.bounds.start));
+        arrange(false);
+    }
+
+    boolean needsOrder() {
+        if (parts.size() < 2) return false;
+        for (Part p : parts) if (p.count > 0 && (!p.bounds.hasStart || !p.bounds.hasEnd)) return true;
+        return false;
+    }
+
+    void arrange(boolean keepOrder) throws IOException {
+        if (!keepOrder && !needsOrder())
+            Collections.sort(parts, (a, b) -> Long.compare(a.bounds.start, b.bounds.start));
         total = 0;
         long end = Long.MIN_VALUE;
         for (Part part : parts) {
+            part.first = total;
             incomplete |= !part.complete;
             if (part.count == 0) continue;
             if (part.bounds.hasStart && end > part.bounds.start)
@@ -65,19 +183,26 @@ final class SpectrogramArchive {
 
     AtomSpectraSpectrogramData window(long start, int limit, CancellationToken token,
                                       ProgressCallback<Long> progress) throws IOException {
+        return window(start, limit, token, progress, null);
+    }
+
+    AtomSpectraSpectrogramData window(long start, int limit, CancellationToken token,
+                                      ProgressCallback<Long> progress, SpectrogramWindowLoader cache) throws IOException {
         if (start < 0 || start > total || limit < 1) throw new IllegalArgumentException("Invalid window");
         long stop = start + Math.min(total - start, limit);
         AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
         data.setLimit(limit);
         long offset = 0;
-        for (Part part : parts) {
+        for (Part part : snapshot()) {
             token.check();
             long from = Math.max(0, start - offset);
             long to = Math.min(part.count, stop - offset);
             if (from < to) {
                 data.addWindowSegment(Uri.fromFile(part.file), part.version, from, part.detector);
                 try (SpectrogramReader reader = new SpectrogramReader(part.file, part.version)) {
-                    reader.readRange(from, to, row -> {
+                    if (reader.rows < to) throw new IOException("ASWF history changed");
+                    if (cache != null) cache.read(part, reader, from, to, data, token);
+                    else reader.readRange(from, to, row -> {
                         token.check();
                         data.addRow(row, reader.indexed);
                         int count = data.rowCount();

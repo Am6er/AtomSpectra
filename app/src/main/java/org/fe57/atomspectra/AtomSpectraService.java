@@ -9,6 +9,7 @@ import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import java.io.File;
 import android.content.IntentFilter;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
@@ -101,6 +102,19 @@ public class AtomSpectraService extends Service {
     // true while the last spectrogram segment is still being appended to
     private static volatile boolean spgRecordingActive = false;
     private SpectrogramRecorder spectrogramRecorder;
+    private File spectrogramResumeFile;
+    private LockedDevice resumeDevice;
+    // Screen ownership survives idle reconnects. Only accepted data from this connection
+    // can establish the device baseline used by a resume request.
+    private volatile SpectrumSource snapshotSource;
+    private long resumeRequest;
+    private static volatile long spectrogramConfirmedAt;
+    private static final String ACTION_RESUME_SPECTROGRAM = "org.fe57.atomspectra.RESUME_SPECTROGRAM";
+
+    static void requestResume(Context context, File file) {
+        context.sendBroadcast(new Intent(ACTION_RESUME_SPECTROGRAM)
+                .setPackage(Constants.PACKAGE_NAME).putExtra("file", file.getAbsolutePath()));
+    }
     private RecordingPressure recordingPressure;
 
     private final int mutabilityFlag = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ? PendingIntent.FLAG_IMMUTABLE : 0;
@@ -452,6 +466,10 @@ public class AtomSpectraService extends Service {
             if (recordingResumedAt != null && recordingResumedAt.getTime() > recordingSuspendedAt.getTime()) {
                 notifyString += "\n" + getStringOrDefaultLocale(R.string.recording_suspended_notification_resumed_at, formatLocalTimeAsISOLikeString(recordingResumedAt));
             }
+        }
+        if (spectrogramConfirmedAt > 0) {
+            notifyString += "\n" + getString(R.string.spg_last_confirmed,
+                    formatLocalTimeAsISOLikeString(new Date(spectrogramConfirmedAt)));
         }
 
         Intent notificationIntent = new Intent(this, AtomSpectra.class);
@@ -989,6 +1007,7 @@ public class AtomSpectraService extends Service {
     private void adoptDeviceSpectrum(SpectrumSource source) {
         final boolean replacesData = !SpectrumData.instance.foreground.isEmpty();
         resetServiceSpectrum();
+        snapshotSource = null;
         screenFromDevice = true;
         double[] coeffs = source.calibration();
         if (coeffs != null) {
@@ -1069,7 +1088,9 @@ public class AtomSpectraService extends Service {
             case SpectrumSource.ACTION_SOURCE_STATUS:
                 int nextStatus = intent.getIntExtra(SpectrumSource.EXTRA_SOURCE_STATUS, deviceStatus);
                 if (nextStatus == SpectrumSource.STATUS_RECOVERING) {
+                    snapshotSource = null;
                     if (!recoveryPending) {
+                        suspendSpectrogram();
                         recoveryStartedAt = SystemClock.elapsedRealtime();
                         AtomSpectraLog.warning(service_context, LogTag.SERVICE,
                                 getStringOrDefaultLocale(R.string.log_device_recovering, active.deviceId()));
@@ -1111,11 +1132,19 @@ public class AtomSpectraService extends Service {
         }
     }
 
+    private String readyInstrument;
+
     private void onSourceReady(Intent ready) {
         recoveryPending = false;
         recoveryCancelledByStop = false;
         deviceStatus = ready.getIntExtra(SpectrumSource.EXTRA_SOURCE_STATUS, deviceStatus);
-        if (firstConnectPending) {
+        String instrument = recordingIdentity(lockedDevice);
+        boolean replacement = !firstConnectPending && !deviceReady
+                && lockedSourceType() == SpectrumSource.TYPE_SPECTRA_PRO
+                && (instrument == null || !instrument.equals(readyInstrument));
+        readyInstrument = instrument;
+        if (replacement && is_recording) setRecordingState(false);
+        if (firstConnectPending || replacement) {
             deviceChannelCount = ready.getIntExtra(SpectrumSource.EXTRA_SOURCE_CHANNEL_COUNT, 0);
             onFirstReady();
         } else if (!deviceReady) {
@@ -1182,6 +1211,8 @@ public class AtomSpectraService extends Service {
     }
 
     private void onSourceDisconnected(Intent intent) {
+        snapshotSource = null;
+        cancelResume();
         recoveryPending = false;
         deviceStatus = SpectrumSource.STATUS_DISCONNECTED;
         final String reason = intent.getStringExtra(SpectrumSource.EXTRA_SOURCE_DISCONNECT_REASON);
@@ -1702,6 +1733,7 @@ public class AtomSpectraService extends Service {
         intentFilter.addAction(SpectrumSource.ACTION_SOURCE_CALIBRATION_SAVED);
         intentFilter.addAction(SpectrumSource.ACTION_SOURCE_SETTINGS_SAVED);
         intentFilter.addAction(Constants.ACTION.ACTION_START_RECORDING);
+        intentFilter.addAction(ACTION_RESUME_SPECTROGRAM);
         intentFilter.addAction(Constants.ACTION.ACTION_STOP_RECORDING);
         intentFilter.addAction(Constants.ACTION.ACTION_CLEAR_SPECTRUM);
         intentFilter.addAction(Constants.ACTION.ACTION_RESET_SPECTRUM);
@@ -1727,6 +1759,51 @@ public class AtomSpectraService extends Service {
             String action = intent.getAction();
             if (action == null)
                 return;
+            if (ACTION_RESUME_SPECTROGRAM.equals(action)) {
+                String path = intent.getStringExtra("file");
+                if (path == null) return;
+                File file = new File(path);
+                LockedDevice device = lockedDevice;
+                if (refuseWhileRecovering()) return;
+                if (spgInterval <= 0 || is_recording || !isDeviceConnected() || deviceState() == DeviceState.BUSY
+                        || connectDecisionPending || device == null || device.identity == null
+                        || SpectrogramCatalog.id(AtomSpectraService.this, file) == null) {
+                    ToastHelper.showToastOnly(AtomSpectraService.this, getString(R.string.spg_resume_unavailable));
+                    return;
+                }
+                long request = ++resumeRequest;
+                String identity = recordingIdentity(device);
+                new Thread(() -> {
+                    boolean matches;
+                    try { matches = SpectrogramRecovery.sameDevice(file, identity); }
+                    catch (Exception e) { matches = false; }
+                    final boolean verified = matches;
+                    postToInputThread(() -> {
+                        LockedDevice current = lockedDevice;
+                        if (resumeRequest != request || refuseWhileRecovering()) return;
+                        if (!verified || current != device || spgInterval <= 0 || is_recording
+                                || !isDeviceConnected() || deviceState() == DeviceState.BUSY
+                                || connectDecisionPending || current == null || identity == null || !identity.equals(recordingIdentity(current))
+                                || SpectrogramCatalog.id(AtomSpectraService.this, file) == null
+                                || !settleForeignSpectrumForStart(Constants.ACTION_PARAMETERS.FOREIGN_SPECTRUM_UNDECIDED)) {
+                            ToastHelper.showToastOnly(AtomSpectraService.this, getString(R.string.spg_resume_unavailable));
+                            return;
+                        }
+                        spectrogramResumeFile = file;
+                        resumeDevice = current;
+                        startStopRecording(true);
+                        if (screenFromDevice && is_recording && snapshotSource != null && snapshotSource == activeSource) {
+                            Spectrum initial;
+                            synchronized (SpectrumData.instance.lock) {
+                                initial = new Spectrum(SpectrumData.instance.foreground);
+                            }
+                            initial.setSpectrumDate(System.currentTimeMillis());
+                            handleSpectrogramRecording(initial, null);
+                        }
+                    });
+                }).start();
+                return;
+            }
             if (Constants.ACTION.ACTION_UPDATE_NOTIFICATION.equals(action)) {
                 refreshServiceNotification();
                 return;
@@ -1871,6 +1948,7 @@ public class AtomSpectraService extends Service {
                         .setDeviceInfo(inputDeviceInfo)
                         .updateComments();
                 screenFromDevice = true;
+                snapshotSource = intent.hasExtra(SpectrumSource.EXTRA_SOURCE_DATA_RECORDING_TIME) ? activeSource : null;
                 screenFromFile = false;
             }
 
@@ -1951,6 +2029,7 @@ public class AtomSpectraService extends Service {
                     .updateComments()
                     .setChanged(wasChanged);
             screenFromDevice = true;
+            snapshotSource = intent.hasExtra(SpectrumSource.EXTRA_SOURCE_DATA_RECORDING_TIME) ? activeSource : null;
         }
         notifyDataAvailable();
     }
@@ -2049,6 +2128,7 @@ public class AtomSpectraService extends Service {
 
     // zeroes the histogram and search; the spectrogram file is closed and a new one starts with the next frame
     private void resetSpectrum() {
+        snapshotSource = null;
         AtomSpectraLog.action(service_context, LogTag.SERVICE, "Reset spectrum");
         screenFromFile = false;
         if (activeSource != null && isDeviceConnected()) {
@@ -2082,6 +2162,7 @@ public class AtomSpectraService extends Service {
 
     // clears the service's own spectrum and baselines without touching the source
     private void resetServiceSpectrum() {
+        snapshotSource = null;
         screenFromDevice = false;
         screenFromFile = false;
         completeSpectrogramRecording();
@@ -2524,11 +2605,20 @@ public class AtomSpectraService extends Service {
             spectrogramRecorder = new SpectrogramRecorder(this, new SpectrogramRecorder.Listener() {
                 public void opened() {
                     spgRecordingActive = true;
+                    spectrogramConfirmedAt = 0;
                     ToastHelper.showToastAndLog(app, LogTag.SERVICE, app.getString(R.string.log_spg_autosave_start));
                     updated();
                 }
                 public void updated() { AtomSpectraSpectrogramData.notifyUpdated(app); }
-                public void closed() { spgRecordingActive = false; updated(); }
+                public void closed() {
+                    spgRecordingActive = false;
+                    updated();
+                    postToInputThread(AtomSpectraService.this::refreshServiceNotification);
+                }
+                public void confirmed(long timeMillis) {
+                    spectrogramConfirmedAt = timeMillis;
+                    postToInputThread(AtomSpectraService.this::refreshServiceNotification);
+                }
                 public void failed(Exception e) {
                     postToInputThread(() -> {
                         if (recordingPressure != null && !spectrogramRecorder.acceptingFrames())
@@ -2540,22 +2630,51 @@ public class AtomSpectraService extends Service {
             });
         }
         if (!spectrogramRecorder.acceptingFrames()) return;
+        if (spectrogramResumeFile != null) {
+            if (resumeDevice == lockedDevice) spectrogramRecorder.requestResume(spectrogramResumeFile);
+            cancelResume();
+        }
         if (recordingPressure == null) recordingPressure = new RecordingPressure(this);
         recordingPressure.start();
         LockedDevice device = lockedDevice;
-        String id = device != null && device.identity != null ? device.identity : spectrum.getDeviceInfo();
+        String id = recordingIdentity(device);
+        if (id == null) id = unverifiedRecordingId;
         spectrogramRecorder.frame(spectrum, id, spgInterval, spgMidnightReset,
                 shouldAddGpsToFiles() && Locator != null ? Locator.recordingFix() : null,
                 recordingPressure.current(), temperature, activeProfile);
     }
 
+    // Scanner VID/PID selects a driver. Only the instrument serial identifies a USB recording.
+    private String unverifiedRecordingId = java.util.UUID.randomUUID().toString();
+
+    private void suspendSpectrogram() {
+        unverifiedRecordingId = java.util.UUID.randomUUID().toString();
+        if (spectrogramRecorder != null) spectrogramRecorder.suspended();
+    }
+
+    private String recordingIdentity(LockedDevice device) {
+        if (device == null || device.identity == null) return null;
+        if (device.type != SpectrumSource.TYPE_SPECTRA_PRO) return device.identity;
+        SpectrumSource source = activeSource;
+        String serial = source == null ? null : source.deviceId();
+        return SpectrogramRecovery.usbIdentity(device.identity, serial);
+    }
+
+    private void cancelResume() {
+        resumeRequest++;
+        spectrogramResumeFile = null;
+        resumeDevice = null;
+    }
+
     private void completeSpectrogramRecording() {
+        cancelResume();
         if (recordingPressure != null) recordingPressure.stop();
         if (spectrogramRecorder != null) {
             spectrogramRecorder.boundary(false);
         }
     }
     private void clearSpectrogramAfterFrames() {
+        cancelResume();
         if (recordingPressure != null) recordingPressure.stop();
         if (spectrogramRecorder != null) spectrogramRecorder.boundary(true);
         else {
@@ -2691,7 +2810,7 @@ public class AtomSpectraService extends Service {
 
         recordingSuspendedSaved = false;
         recordingSuspendedSaved = saveCurrentSpectrum("recording_suspended");
-        completeSpectrogramRecording();
+        suspendSpectrogram();
         // the source arms its own unreliable-data window when it is started again
         resetSkippedHistogramCount();
         resetSpectrumChangeWindow();

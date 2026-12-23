@@ -37,6 +37,12 @@ public final class AswfReader implements AutoCloseable {
     public static AswfReader openLive(String path) throws IOException {
         return new AswfReader(path, true);
     }
+    /** Read-only inspection for an explicit repair. Ordinary opening remains strict. */
+    public static AswfReader inspectRecovery(String path) throws IOException {
+        try { return new AswfReader(new Codec.Reader(path, true, true)); }
+        catch (JSONException e) { throw new IOException("invalid ASWF metadata", e); }
+    }
+
     /** True when this snapshot includes a closed checkpoint and no uncheckpointed file tail. */
     public boolean isComplete() { return reader.complete; }
     public long rowCount() {
@@ -61,7 +67,8 @@ public final class AswfReader implements AutoCloseable {
     Codec.Header codecHeader() { return reader.header(); }
     long liveEnd() { return reader.liveEnd(); }
     long liveLastBlock() { return reader.liveLastBlock(); }
-    long liveGeneration() { return reader.liveGeneration(); }
+    /** Latest validated live checkpoint generation. */
+    public long liveGeneration() { return reader.liveGeneration(); }
     WriterState liveState() { return reader.liveState(); }
     boolean hasUnconfirmedRows() { return reader.hasUnconfirmedRows(); }
     WriterState recoveredState() { return reader.recoveredState(); }
@@ -134,6 +141,25 @@ public final class AswfReader implements AutoCloseable {
             throw new IOException("invalid row metadata", e);
         }
     }
+    /** Borrowed scan buffers are read-only and valid only inside this callback.
+     * If indices is non-null, its first size entries list all nonzero channels in order. */
+    public interface ScanConsumer {
+        void accept(Spectrum row, int[] indices, int size) throws IOException;
+    }
+
+    /** For streaming reductions. Verification requires the entire recording. */
+    public void scan(long first, long stop, boolean verify, ScanConsumer consumer) throws IOException {
+        Codec.CountBuffer buffer = new Codec.CountBuffer();
+        try {
+            reader.scan(first, stop, verify, row -> {
+                int[] indices = buffer.used < 0 ? null : buffer.indices;
+                consumer.accept(convert(row), indices, indices == null ? row.channels : buffer.used);
+            }, buffer);
+        } catch (JSONException e) {
+            throw new IOException("invalid row metadata", e);
+        }
+    }
+
     private static Spectrum convert(Codec.Row r) {
         return Spectrum.decoded(r);
     }

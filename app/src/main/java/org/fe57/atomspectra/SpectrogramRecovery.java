@@ -1,0 +1,159 @@
+package org.fe57.atomspectra;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.util.Arrays;
+
+/** Explicit recovery always operates on a copy. The source remains available for inspection. */
+final class SpectrogramRecovery {
+    static final class Info {
+        final long visibleRows, confirmedRows, incompleteBytes, session, sequence;
+        final boolean ambiguous, complete, repairOnly;
+        Info(aswf8.AswfReader reader, boolean repairOnly) throws IOException {
+            this.repairOnly = repairOnly;
+            visibleRows = reader.rowCount();
+            confirmedRows = reader.confirmedRowCount();
+            incompleteBytes = reader.incompleteTailBytes();
+            ambiguous = reader.ambiguousTail();
+            complete = reader.isComplete();
+            if (visibleRows == 0) { session = sequence = -1; }
+            else {
+                aswf8.Spectrum last = reader.readRow(visibleRows - 1);
+                session = last.session;
+                sequence = last.sequence;
+            }
+        }
+    }
+
+    static Info inspect(File file) throws IOException {
+        aswf8.AswfReader snapshot;
+        boolean repairOnly = false;
+        try {
+            snapshot = aswf8.AswfReader.openLive(file.getPath());
+        } catch (IOException normal) {
+            // A stale closed checkpoint followed by a valid resumed row is repair-only.
+            snapshot = aswf8.AswfReader.inspectRecovery(file.getPath());
+            repairOnly = true;
+        }
+        try (aswf8.AswfReader reader = snapshot) {
+            // Validate every visible row before offering any repair.
+            long[] checked = {0};
+            try {
+                reader.readAll(row -> checked[0]++);
+                return new Info(reader, repairOnly);
+            } catch (IOException e) {
+                throw new IOException("Verified prefix: " + checked[0] + " rows. " + e.getMessage(), e);
+            }
+        }
+    }
+
+    static String usbIdentity(String driver, String serial) {
+        if (serial == null || serial.trim().isEmpty() || serial.matches("(?i)0+|f+")) return null;
+        return driver + ":" + serial.toUpperCase(java.util.Locale.ROOT);
+    }
+
+    static boolean sameDevice(File file, String identity) throws IOException {
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+            org.json.JSONObject original = reader.metadata().optJSONObject("original");
+            return reader.isComplete() && original != null && identity != null
+                    && identity.equals(original.optString("device_id", null));
+        }
+    }
+
+    /** A cumulative device snapshot reconstructed from the file's baseline and rows. */
+    static boolean matches(File file, String device, Spectrum current) throws IOException {
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+            if (!reader.isComplete() || reader.mask() != 15 || reader.channels() != current.getDataArray().length)
+                return false;
+            org.json.JSONObject meta = reader.metadata();
+            org.json.JSONObject original = meta.optJSONObject("original");
+            if (original == null || !java.util.Objects.equals(device, original.optString("device_id", null)))
+                return false;
+            org.json.JSONArray cal = meta.optJSONArray("calibration");
+            double[] expectedCal = current.getSpectrumCalibration().getCoeffArray();
+            if (cal == null || cal.length() != expectedCal.length) return false;
+            for (int i = 0; i < expectedCal.length; i++)
+                if (Double.compare(cal.optDouble(i), expectedCal[i]) != 0) return false;
+            double[] initial = reader.baseline();
+            if (initial == null || initial.length != reader.channels()) return false;
+            long[] counts = new long[initial.length];
+            for (int i = 0; i < counts.length; i++) {
+                if (initial[i] < 0 || initial[i] > 0xffffffffL || initial[i] != Math.rint(initial[i])) return false;
+                counts[i] = (long) initial[i];
+            }
+            long[] time = {Long.parseLong(meta.optString("base_us", "-1"))};
+            boolean[] valid = {time[0] >= 0};
+            reader.readAll(row -> {
+                if (row.session != 1 || row.sequence != row.index || row.counts.length != counts.length
+                        || row.durationUs < 0 || Long.MAX_VALUE - time[0] < row.durationUs) {
+                    valid[0] = false;
+                    return;
+                }
+                time[0] += row.durationUs;
+                for (int i = 0; i < counts.length; i++) {
+                    if (Long.MAX_VALUE - counts[i] < row.counts[i]) valid[0] = false;
+                    else counts[i] += row.counts[i];
+                }
+            });
+            return valid[0] && time[0] == Math.round(current.getSpectrumTime() * 1000000)
+                    && Arrays.equals(counts, current.getDataArray());
+        } catch (NumberFormatException e) {
+            throw new IOException("Invalid baseline time", e);
+        }
+    }
+
+    static File recoverCopy(android.content.Context context, File original) throws IOException {
+        File copy = new File(SpectrogramStorage.newRecording(context).getPath() + ".recovering");
+        if (!copy.createNewFile()) throw new IOException("Recovery target already exists");
+        boolean success = false;
+        try {
+            // Same lock range as the SDK live writer. Copy through this descriptor.
+            if (!original.isFile()) throw new IOException("Missing recording");
+            try (RandomAccessFile source = new RandomAccessFile(original, "rw");
+                 FileLock lock = source.getChannel().tryLock(1L << 62, 1, false);
+                 FileChannel output = new java.io.FileOutputStream(copy).getChannel()) {
+                if (lock == null) throw new IOException("Recording is in use");
+                FileChannel input = source.getChannel();
+                long length = input.size(), position = 0;
+                android.os.StatFs space = new android.os.StatFs(copy.getParent());
+                if (space.getAvailableBytes() < length + 8L * 1024 * 1024)
+                    throw new IOException(context.getString(R.string.spg_disk));
+                ByteBuffer buffer = ByteBuffer.allocate(65536);
+                while (position < length) {
+                    buffer.clear();
+                    buffer.limit((int) Math.min(buffer.capacity(), length - position));
+                    int n = input.read(buffer, position);
+                    if (n <= 0) throw new IOException("Incomplete recovery copy");
+                    buffer.flip();
+                    while (buffer.hasRemaining()) output.write(buffer);
+                    position += n;
+                }
+                output.force(true);
+            } catch (java.nio.channels.OverlappingFileLockException e) {
+                throw new IOException("Recording is in use", e);
+            }
+            Info before = inspect(copy);
+            if (before.ambiguous) throw new IOException("Ambiguous tail; last verified row " + before.confirmedRows);
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.recover(copy.getPath())) {
+                if (writer.rowCount() != before.visibleRows || writer.lastSession() != before.session
+                        || writer.lastSequence() != before.sequence)
+                    throw new IOException("Recovery identity mismatch");
+                writer.complete();
+            }
+            Info after = inspect(copy);
+            if (!after.complete || after.visibleRows != before.visibleRows
+                    || after.session != before.session || after.sequence != before.sequence)
+                throw new IOException("Recovered copy does not match");
+            success = true;
+            return copy;
+        } finally {
+            if (!success) SpectrogramStorage.discard(copy);
+        }
+    }
+
+    private SpectrogramRecovery() {}
+}

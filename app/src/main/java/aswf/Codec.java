@@ -89,6 +89,9 @@ final class Codec {
         public Reader(String path, boolean openLive) throws IOException, JSONException {
             this(new RafAccess(path), true, openLive, false);
         }
+        Reader(String path, boolean openLive, boolean recovery) throws IOException, JSONException {
+            this(new RafAccess(path), true, openLive, recovery);
+        }
         Reader(java.nio.channels.FileChannel channel, boolean openLive) throws IOException, JSONException {
             this(new ChannelAccess(channel), false, openLive, false);
         }
@@ -223,14 +226,14 @@ final class Codec {
                 state = captured[0];
                 if ("segment".equals(h.metadata.optString("kind"))) state.checkSegment(first);
             }
-            verifyRows(first, visible, state, row -> {}, firstRow);
+            verifyRows(first, visible, state, row -> {}, firstRow, null);
             state.checkBudget();
             return state;
         }
 
         // Import starts at row zero. Resume starts at the confirmed block,
         // seeded with its immutable snapshot. The same row checks apply to both.
-        private void verifyRows(long first, long stop, WriterState state, Visitor sink, long firstRow)
+        private void verifyRows(long first, long stop, WriterState state, Visitor sink, long firstRow, CountBuffer buffer)
             throws IOException, JSONException {
             boolean segment = "segment".equals(h.metadata.optString("kind"));
             readLiveRange(first, stop, row -> {
@@ -239,7 +242,7 @@ final class Codec {
                     sequenceGaps = true;
                 account(state, row, segment);
                 sink.accept(row);
-            }, state, firstRow);
+            }, state, firstRow, buffer);
             if (stateIdentity != null && (!state.ranges.equals(stateIdentity.ranges)
                 || !state.units.equals(stateIdentity.units) || state.lastSession != stateIdentity.lastSession
                 || state.lastSequence != stateIdentity.lastSequence))
@@ -494,7 +497,7 @@ final class Codec {
         public void readAll(Visitor sink) throws IOException, JSONException {
             duplicates = sequenceGaps = false;
             if (live) {
-                verifyRows(0, rowCount, new WriterState(), sink, 0);
+                verifyRows(0, rowCount, new WriterState(), sink, 0, null);
                 return;
             }
             if (crc(file, h.indexStart, 8 * rowCount).getValue() != h.indexCrc)
@@ -562,11 +565,27 @@ final class Codec {
             return readAt(i, offset(i), offset(i + 1));
         }
 
-        private void readLiveRange(long first, long stop, Visitor sink) throws IOException, JSONException {
-            readLiveRange(first, stop, sink, null, 0);
+        void scan(long first, long stop, boolean verify, Visitor sink, CountBuffer buffer)
+                throws IOException, JSONException {
+            if (first < 0 || first > stop || stop > rowCount || (verify && (first != 0 || stop != rowCount)))
+                throw new IllegalArgumentException("bad scan range");
+            if (!live) {
+                // Indexed exports compare duplicate identities against an earlier, owned row.
+                if (verify) readAll(sink); else slice(first, stop, sink);
+            } else if (verify) {
+                duplicates = sequenceGaps = false;
+                verifyRows(first, stop, new WriterState(), sink, 0, buffer);
+            } else {
+                readLiveRange(first, stop, sink, null, 0, buffer);
+            }
         }
 
-        private void readLiveRange(long first, long stop, Visitor sink, WriterState progress, long firstRow)
+        private void readLiveRange(long first, long stop, Visitor sink) throws IOException, JSONException {
+            readLiveRange(first, stop, sink, null, 0, null);
+        }
+
+        private void readLiveRange(long first, long stop, Visitor sink, WriterState progress, long firstRow,
+                                   CountBuffer buffer)
             throws IOException, JSONException {
             if (first == stop) return;
             long blockNo = first / 256;
@@ -580,6 +599,7 @@ final class Codec {
                 blockRowStart(file, blockAddress, blockNo, liveEnd, h, null, null, previousBlock);
             long row = blockNo * 256;
             LiveRowData current = new LiveRowData();
+            if (buffer != null && stop - first >= 64) current.page = new byte[65536];
             for (; row < stop; row++) {
                 if (row != blockNo * 256 && (row & 255) == 0) {
                     long number = row / 256;
@@ -601,7 +621,7 @@ final class Codec {
                     throw new IOException("checkpoint does not match row chain");
                 if (row + 1 == rowCount && (end != liveEnd || liveLastBlock != blockAddress))
                     throw new IOException("live end mismatch");
-                if (row >= first) sink.accept(readAtData(row, current.data, current.size, true));
+                if (row >= first) sink.accept(readAtData(row, current.data, current.size, true, buffer));
                 at = end;
             }
         }
@@ -613,13 +633,38 @@ final class Codec {
             int size;
             byte[] data, largeBuffer;
             final CRC32 crc = new CRC32();
+            byte[] page;
+            long pageStart;
+            int pageSize;
+
+            // Block validation and nested reads can seek independently of the scan.
+            void read(Access file, long at, long limit, byte[] dst, int offset, int length) throws IOException {
+                if (page == null) {
+                    if (offset == 0 && file.getFilePointer() != at) file.seek(at);
+                    readFully(file, dst, offset, length);
+                    return;
+                }
+                while (length > 0) {
+                    if (at < pageStart || at - pageStart >= pageSize) {
+                        pageStart = at;
+                        pageSize = (int) Math.min(page.length, limit - at);
+                        file.seek(at);
+                        readFully(file, page, pageSize);
+                    }
+                    int from = (int) (at - pageStart);
+                    int n = Math.min(length, pageSize - from);
+                    System.arraycopy(page, from, dst, offset, n);
+                    at += n;
+                    length -= n;
+                    offset += n;
+                }
+            }
         }
 
         private void readLiveRow(long at, long index, long limit, LiveRowData result) throws IOException {
             if (at < h.startRows || at > limit - 48) throw new IOException("short live row header");
             if (liveRowBuffer == null) liveRowBuffer = new byte[4096];
-            if (file.getFilePointer() != at) file.seek(at);
-            readFully(file, liveRowBuffer, 16);
+            result.read(file, at, limit, liveRowBuffer, 0, 16);
             long declared = u32(liveRowBuffer, 4);
             if (!prefix(liveRowBuffer, 4, "ROW7") || declared < 48 || declared > ROW_LIMIT || declared > limit - at)
                 throw new IOException("invalid live row size or magic");
@@ -632,7 +677,7 @@ final class Codec {
                 data = result.largeBuffer;
                 System.arraycopy(liveRowBuffer, 0, data, 0, 16);
             }
-            readFully(file, data, 16, size - 16);
+            result.read(file, at + 16, limit, data, 16, size - 16);
             // Preserve CRC checks on every traversed row, including those before first.
             result.crc.reset();
             result.crc.update(data, 0, size - 4);
@@ -663,6 +708,11 @@ final class Codec {
         }
 
         private Row readAtData(long i, byte[] data, int length, boolean crcChecked) throws IOException, JSONException {
+            return readAtData(i, data, length, crcChecked, null);
+        }
+
+        private Row readAtData(long i, byte[] data, int length, boolean crcChecked, CountBuffer buffer)
+                throws IOException, JSONException {
             int last = length - 4;
             if (!crcChecked && crc(data, 0, last).getValue() != u32(data, last))
                 throw new IOException("row CRC mismatch at " + i);
@@ -690,7 +740,7 @@ final class Codec {
                 row.calibration = h.calibrations.get(row.grid).clone();
             }
             parseTlvs(data, tail, last, row, h);
-            row.counts = decode(row.code, data, 44, tail, row.channels);
+            row.counts = decode(row.code, data, 44, tail, row.channels, buffer);
             return row;
         }
 
@@ -1574,10 +1624,34 @@ final class Codec {
             for (int j = 0; j < m; ++j, p += 4) out[start + j] = u32(data, p);
     }
 
+    // Per scan, never shared with readRow/readSlice. G64 emits channels in increasing
+    // order, so only entries touched by the preceding row need to be cleared.
+    static final class CountBuffer {
+        long[] values;
+        int[] indices;
+        int used;
+
+        long[] reset(int n, boolean sparse) {
+            if (values == null || values.length != n) {
+                values = new long[n];
+                indices = new int[n];
+            } else if (sparse) {
+                if (used < 0) Arrays.fill(values, 0);
+                else for (int i = 0; i < used; i++) values[indices[i]] = 0;
+            }
+            used = sparse ? 0 : -1;
+            return values;
+        }
+    }
+
     static long[] decode(int code, byte[] p, int pos, int end, int n) throws IOException {
+        return decode(code, p, pos, end, n, null);
+    }
+
+    private static long[] decode(int code, byte[] p, int pos, int end, int n, CountBuffer buffer) throws IOException {
         if (n < 1 || end - pos > 4L * n)
             throw new IOException("bad spectrum dimensions");
-        long[] out = new long[n];
+        long[] out = buffer == null ? new long[n] : buffer.reset(n, code == 0 || code == 64);
         if (code == 0) {
             if (end != pos)
                 throw new IOException("code 0 must be empty");
@@ -1605,6 +1679,23 @@ final class Codec {
                     throw new IOException("short G64 bits");
                 if (descriptor >= 8) {
                     readRaw(p, pos, out, base, m, descriptor / 8);
+                    if (buffer != null) {
+                        for (int j = base; j < base + m; j++)
+                            if (out[j] != 0) buffer.indices[buffer.used++] = j;
+                    }
+                } else if (buffer != null) {
+                    int mask = (1 << descriptor) - 1;
+                    for (int k = 0; k < len; k++) {
+                        int packed = p[pos + k] & 255;
+                        for (int j = base + k * (8 / descriptor); packed != 0 && j < base + m;
+                             ++j, packed >>>= descriptor) {
+                            int value = packed & mask;
+                            if (value != 0) {
+                                buffer.indices[buffer.used++] = j;
+                                out[j] = value;
+                            }
+                        }
+                    }
                 } else {
                     int mask = (1 << descriptor) - 1;
                     for (int j = 0; j < m; j++) {
@@ -1634,6 +1725,7 @@ final class Codec {
                             throw new IOException("invalid sparse value");
                     }
                     out[base + j] = v < 0 ? (v & 0xffffffffL) : v;
+                    if (buffer != null) buffer.indices[buffer.used++] = base + j;
                 }
             } else
                 throw new IOException("invalid G64 descriptor");

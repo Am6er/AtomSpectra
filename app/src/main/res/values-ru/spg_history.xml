@@ -1,0 +1,39 @@
+<resources>
+    <string-array name="spg_memory_profiles">
+        <item>Автоматически</item>
+        <item>Экономный</item>
+        <item>Минимальный</item>
+    </string-array>
+    <string name="spg_catalog">Локальные записи</string>
+    <string name="spg_catalog_empty">Локальных записей пока нет</string>
+    <string name="spg_series">%1$s · файлов %2$d</string>
+    <string name="spg_view_local">Открыть</string>
+    <string name="spg_delete_local">Удалить с устройства</string>
+    <string name="spg_delete_confirm">Удалить все локальные файлы серии, включая ещё не сохранённые данные? Копии в рабочей папке сохранятся.</string>
+    <string name="spg_delete_failed">Не удалось удалить все файлы</string>
+    <string name="spg_continue_local">Продолжить запись</string>
+    <string name="spg_in_use">Закройте запись и дождитесь завершения сохранения.</string>
+    <string name="spg_overview">Вся запись</string>
+    <string name="spg_follow">К текущей записи</string>
+    <string name="spg_range">Выделить строки…</string>
+    <string name="spg_memory">Память · %1$s</string>
+    <string name="spg_memory_title">Память для спектрограммы</string>
+    <string name="spg_remove_cache">Удалить кэш обзора</string>
+    <string name="spg_cache_removed">Кэш обзора удалён. Записи сохранены.</string>
+    <string name="spg_order">Подтвердите порядок файлов</string>
+    <string name="spg_order_message">Часть отметок времени неизвестна. Использовать этот порядок? Чтобы изменить его, отмените открытие и выберите файлы по порядку.\n\n%1$s</string>
+    <string name="spg_range_limits">Первая и последняя строки (1–%1$d)</string>
+    <string name="spg_bad_range">Строка вне записи</string>
+    <string name="spg_select_all">Выделить всё</string>
+    <string name="spg_as_background">Выделить фон</string>
+    <string name="spg_overview_hint">Среднее · синий   Пик · оранжевый   Разрывы · белый\nКоснитесь пика, чтобы открыть исходную строку</string>
+    <string name="spg_overview_progress">Построение обзора · %1$d%%</string>
+    <string name="spg_check_progress">Проверка ASWF · %1$d%%</string>
+    <string name="spg_close_view">Закрыть просмотр</string>
+    <string name="spg_overview_axis">Строк %1$d · пик %2$.2f имп/с · строка %3$d</string>
+    <string name="spg_preview_progress">Расчёт спектра · %1$d%%</string>
+    <string name="spg_preview_unavailable">Не удалось объединить выбранные строки</string>
+    <string name="spg_early_sync">Чаще подтверждать запись на диске (может повысить расход батареи)</string>
+    <string name="spg_many_gaps">Слишком много отдельных треков. Выберите более короткий интервал.</string>
+    <string name="spg_peak_row">Строка %1$d · %2$s\nВсего %3$d · канал %4$d → %5$d</string>
+</resources>

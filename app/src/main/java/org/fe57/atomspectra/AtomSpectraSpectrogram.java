@@ -169,6 +169,15 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         if (snapshot == null) {
             return;
         }
+        if (snapshot.source != null && (snapshot.outside(state.fgLeftBound) || snapshot.outside(state.fgRightBound)
+                || (state.backgroundVisible && (snapshot.outside(state.bgLeftBound) || snapshot.outside(state.bgRightBound))))) {
+            preview.setScale(state.scale);
+            preview.setVisibleChannelRange(spgView.getVisibleStartChannel(), spgView.getVisibleEndChannel());
+            rangePreview.load(this, preview, snapshot.range(state.fgLeftBound, state.fgRightBound),
+                    state.backgroundVisible ? snapshot.range(state.bgLeftBound, state.bgRightBound) : null);
+            return;
+        }
+        rangePreview.cancel();
         Average bg = state.backgroundVisible && !state.bgLost
                 ? snapshot.average(state.bgLeftBound.segmentIndex, state.bgLeftBound.rowIndex,
                         state.bgRightBound.segmentIndex, state.bgRightBound.rowIndex)
@@ -280,11 +289,28 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         updateScalePaletteMenu();
         updateChannelBinMenu();
         updateBackgroundMenu();
+        SpectrogramArchive archive = AtomSpectraSpectrogramData.instance.archive();
+        boolean available = archive != null && archive.total > 0;
+        menu.findItem(R.id.action_spg_range).setEnabled(available);
+        menu.findItem(R.id.action_spg_follow).setEnabled(available);
+        menu.findItem(R.id.action_spg_overview).setEnabled(available);
+        menu.findItem(R.id.action_spectrogram_clear).setTitle(AtomSpectraService.isSpectrogramRecordingActive()
+                ? R.string.spectrogram_clear : R.string.spg_close_view);
         return super.onPrepareOptionsMenu(menu);
     }
 
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
+        if (item.getItemId() == R.id.action_spg_range) { selectRows(); return true; }
+        if (item.getItemId() == R.id.action_spg_follow) { navigator.follow(); return true; }
+        if (item.getItemId() == R.id.action_spg_overview) {
+            SpectrogramArchive archive = AtomSpectraSpectrogramData.instance.archive();
+            if (archive != null && archive.total > 0) {
+                overview = new SpectrogramOverviewDialog(this, archive, navigator);
+                overview.show();
+            }
+            return true;
+        }
         if (item.getItemId() == R.id.action_spg_charts) {
             chooseCharts(); return true;
         }
@@ -369,6 +395,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             AtomSpectraSpectrogramData.instance.clear();
             SpectrogramUIViewState.instance.clearSelection();
             AtomSpectraSpectrogramData.notifyUpdated(this);
+            finish();
             return;
         }
 
@@ -532,7 +559,13 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             }
 
             if (Constants.ACTION.ACTION_SPECTROGRAM_UPDATED.equals(action)) {
-                updateSpectrogram(false);
+                if (!isActive) return;
+                AtomSpectraSpectrogramData.Snapshot current = AtomSpectraSpectrogramData.instance.takeSnapshot();
+                if (current.source != null && current == renderedSnapshot()) {
+                    updateRecordingState();
+                    navigator.bind(current);
+                    navigator.viewportChanged();
+                } else updateSpectrogram(false);
                 updateMapMenu();
             } else if (Constants.ACTION.ACTION_UPDATE_MENU.equals(action)) {
                 updateRecordingState();
@@ -548,19 +581,22 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     protected void onStart() {
         super.onStart();
         isActive = true;
+        SpectrogramMemory.configure(this);
 
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
         String currentRecordingId = AtomSpectraSpectrogramData.instance.getRecordingId();
         if (!Objects.equals(state.recordingId, currentRecordingId)) {
             state.onNewRecording(currentRecordingId);
-            if (AtomSpectraSpectrogramData.instance.archive() != null) state.resetVerticalScroll(false);
+            SpectrogramArchive source = AtomSpectraSpectrogramData.instance.archive();
+            if (source != null && !source.live) state.resetVerticalScroll(false);
             state.setSbin(1, sharedPreferences);
         }
 
         updateControlPanel();
         // scroll to bottom at first render if recording is in progress
-        boolean scrollToBottom = AtomSpectraService.isRecording();
+        boolean scrollToBottom = AtomSpectraService.isRecording() && state.autoScroll && AtomSpectraSpectrogramData.instance.followsTail();
         updateSpectrogram(scrollToBottom);
+        navigator.trim();
     }
 
     @Override
@@ -568,6 +604,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         super.onStop();
         isActive = false;
         navigator.cancel();
+        rangePreview.cancel();
     }
 
     @Override
@@ -579,6 +616,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
 
     @Override
     protected void onDestroy() {
+        if (overview != null) overview.close();
+        rangePreview.close();
         navigator.close();
         super.onDestroy();
         unregisterReceiver(mDataUpdateReceiver);
@@ -613,6 +652,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             .setPositiveButton(android.R.string.ok,(dialog,which)->{
                 st.chartMask=mask[0];
                 SpectrogramChartsView charts=findViewById(R.id.viewSpectrogramCharts);
+                if ((st.chartMask & 1) == 0) charts.releasePage();
                 charts.setVisibility(st.chartMask==0?View.GONE:View.VISIBLE);
                 charts.invalidate();
                 if((st.chartMask & 1)!=0) chooseBand();
@@ -623,9 +663,18 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
+        int inset = (int) (16 * getResources().getDisplayMetrics().density);
+        box.setPadding(inset, inset / 2, inset, 0);
         CheckBox energy = new CheckBox(this);
         energy.setText(R.string.spg_energy);
-        energy.setChecked(state.chartEnergy);
+        SpectrogramBand band = state.band;
+        energy.setChecked(band.energy);
+        int channels = renderedSnapshot() == null ? 0 : renderedSnapshot().originalChannels();
+        if (channels > 0) {
+            android.widget.TextView units = new android.widget.TextView(this);
+            units.setText(getString(R.string.spg_channel_range, channels - 1));
+            box.addView(units);
+        }
         box.addView(energy);
         EditText lo = new EditText(this), hi = new EditText(this);
         lo.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL
@@ -634,8 +683,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         java.text.NumberFormat numbers = java.text.NumberFormat.getNumberInstance();
         numbers.setGroupingUsed(false);
         numbers.setMaximumFractionDigits(12);
-        lo.setText(numbers.format(state.chartMin));
-        hi.setText(numbers.format(state.chartMax));
+        lo.setText(numbers.format(band.low));
+        hi.setText(numbers.format(!band.energy && channels > 0 ? Math.min(channels - 1, band.high) : band.high));
         box.addView(lo);
         box.addView(hi);
         AlertDialog dlg = new AlertDialog.Builder(this).setTitle(R.string.spg_band).setView(box)
@@ -646,10 +695,12 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 double a = Double.parseDouble(lo.getText().toString().replace(',', '.'));
                 double b = Double.parseDouble(hi.getText().toString().replace(',', '.'));
                 if (!Double.isFinite(a) || !Double.isFinite(b) || a > b) throw new NumberFormatException();
-                state.chartMin = a;
-                state.chartMax = b;
-                state.chartEnergy = energy.isChecked();
-                findViewById(R.id.viewSpectrogramCharts).invalidate();
+                if (!energy.isChecked() && (a < 0 || a != Math.rint(a) || b != Math.rint(b)
+                        || (channels > 0 && b >= channels))) throw new NumberFormatException();
+                if (a != band.low || b != band.high || energy.isChecked() != band.energy) {
+                    state.band = new SpectrogramBand(energy.isChecked(), a, b);
+                    findViewById(R.id.viewSpectrogramCharts).invalidate();
+                }
                 dlg.dismiss();
             } catch (NumberFormatException e) {
                 hi.setError(getString(R.string.spg_invalid));
@@ -659,6 +710,75 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     }
 
     private SpectrogramNavigator navigator;
+    private final SpectrogramSelectionPreview rangePreview = new SpectrogramSelectionPreview();
+    private SpectrogramOverviewDialog overview;
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level != TRIM_MEMORY_UI_HIDDEN && level >= TRIM_MEMORY_RUNNING_LOW) {
+            SpectrogramMemory.trim();
+            if (navigator != null && isActive) navigator.trim();
+        }
+    }
+
+    @SuppressLint("SetTextI18n") // Editable row numbers must round-trip through Long.parseLong.
+    private void selectRows() {
+        AtomSpectraSpectrogramData.Snapshot snapshot = renderedSnapshot();
+        if (snapshot == null || snapshot.source == null || snapshot.totalRows() == 0) return;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int padding = (int) (18 * getResources().getDisplayMetrics().density);
+        form.setPadding(padding, 0, padding, 0);
+        EditText first = new EditText(this), last = new EditText(this);
+        CheckBox background = new CheckBox(this);
+        background.setText(R.string.spg_as_background);
+        background.setVisibility(state.backgroundVisible ? View.VISIBLE : View.GONE);
+        first.setInputType(InputType.TYPE_CLASS_NUMBER);
+        last.setInputType(InputType.TYPE_CLASS_NUMBER);
+        form.addView(first);
+        form.addView(last);
+        form.addView(background);
+        Runnable all = () -> {
+            first.setText("1");
+            last.setText(Long.toString(snapshot.totalRows()));
+        };
+        Runnable fill = () -> {
+            boolean bg = background.isChecked();
+            if (bg ? state.bgSelected : state.fgSelected) {
+                first.setText(Long.toString(1 + snapshot.globalRow(bg ? state.bgLeftBound : state.fgLeftBound)));
+                last.setText(Long.toString(1 + snapshot.globalRow(bg ? state.bgRightBound : state.fgRightBound)));
+            } else all.run();
+        };
+        background.setOnCheckedChangeListener((v, checked) -> fill.run());
+        fill.run();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(R.string.spg_range)
+                .setMessage(getString(R.string.spg_range_limits, snapshot.totalRows())).setView(form)
+                .setPositiveButton(android.R.string.ok, null).setNegativeButton(android.R.string.cancel, null)
+                .setNeutralButton(R.string.spg_select_all, null).show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> all.run());
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            try {
+                long lo = Long.parseLong(first.getText().toString()) - 1;
+                long hi = Long.parseLong(last.getText().toString()) - 1;
+                AtomSpectraSpectrogramData.Snapshot current = renderedSnapshot();
+                if (current == null || current.source != snapshot.source || lo < 0 || hi < 0
+                        || Math.max(lo, hi) >= snapshot.totalRows()) throw new NumberFormatException();
+                state.selectRegion(background.isChecked());
+                if (background.isChecked()) {
+                    state.bgLeftBound = current.project(lo);
+                    state.bgRightBound = current.project(hi);
+                } else {
+                    state.fgLeftBound = current.project(lo);
+                    state.fgRightBound = current.project(hi);
+                }
+                dialog.dismiss();
+                updateSpectrogram(false);
+            } catch (NumberFormatException e) {
+                last.setError(getString(R.string.spg_bad_range));
+            }
+        });
+    }
 
     private void updateSpectrogram(boolean scrollToBottom) {
         if (isActive) {
@@ -671,7 +791,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 state.sbin = 1;
                 updateControlPanel();
             }
-            if (state.applySelectionShifts(snapshot.getSelectionShifts()))
+            if (snapshot.source != null) state.project(snapshot);
+            else if (state.applySelectionShifts(snapshot.getSelectionShifts()))
                 ToastHelper.showToastOnly(this, getString(R.string.spg_selection_outside));
             if (snapshot.rowCount() == 0) {
                 state.clearSelection();
@@ -687,7 +808,11 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 updateRecordingState();
                 spgView.renderSpectrogram(snapshot, state, scrollToBottom);
                 SpectrogramChartsView charts = findViewById(R.id.viewSpectrogramCharts);
-                if (charts != null) charts.invalidate();
+                if (charts != null) {
+                    if (snapshot.rowCount() == 0) charts.releasePage();
+                    charts.invalidate();
+                }
+                navigator.viewportChanged();
             }
             updateExportButton();
 
@@ -843,6 +968,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     private void showSpectrumExportNameDialog() {
         String basePrefix = "";
         AtomSpectraSpectrogramData.Snapshot snapshot = renderedSnapshot();
+        if (snapshot != null && snapshot.source != null && snapshot.source.failure != null) {
+            ToastHelper.showToastOnly(this, getString(R.string.spectrogram_load_error, snapshot.source.failure.getMessage()));
+            return;
+        }
         if (snapshot != null && !snapshot.firstSuffix().isEmpty()) {
             basePrefix = snapshot.firstSuffix() + "-";
         }
@@ -944,6 +1073,13 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                         return;
                     }
 
+                    if (exportSnapshot.source != null && exportSnapshot.source.failure != null) {
+                        ToastHelper.showToastOnly(this, getString(R.string.spectrogram_load_error,
+                                exportSnapshot.source.failure.getMessage()));
+                        return;
+                    }
+                    List<AtomSpectraSpectrogramData.SegmentExportRange> foreground = exportSnapshot.freeze(fgLeft, fgRight);
+                    List<AtomSpectraSpectrogramData.SegmentExportRange> baseline = exportSnapshot.freeze(bgLeft, bgRight);
                     boolean together = exportBg && exportFg && combined.isChecked();
                     exportSpectrumCancellationToken = new CancellationToken();
                     showSpectrumExportingDialog();
@@ -960,11 +1096,13 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                         appContext.sendBroadcast(exportStateChanged);
                         try {
                             CancellationToken token = exportSpectrumCancellationToken;
-                            Selection background = exportBg ? readSelection(exportSnapshot, bgLeft, bgRight, bgName, token) : null;
-                            if (exportBg && !together) saveSelection(background, null);
+                            SpectrogramArchive source = exportSnapshot.source;
+                            if (source != null) source.awaitVerified(token);
+                            Selection background = exportBg ? readSelection(baseline, bgName, token) : null;
+                            if (exportBg && !together) saveSelection(source, background, null);
                             if (exportFg) {
-                                Selection signal = readSelection(exportSnapshot, fgLeft, fgRight, fgName, token);
-                                saveSelection(signal, together ? background : null);
+                                Selection signal = readSelection(foreground, fgName, token);
+                                saveSelection(source, signal, together ? background : null);
                             }
                         } catch (Exception e) {
                             if (!exportSpectrumCancellationToken.isCancelled()) {
@@ -1017,24 +1155,22 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         return spgView != null ? spgView.getSnapshot() : null;
     }
 
-    private Selection readSelection(AtomSpectraSpectrogramData.Snapshot snapshot,
-                                   AtomSpectraSpectrogramView.SelectionBound left,
-                                   AtomSpectraSpectrogramView.SelectionBound right, String name,
-                                   CancellationToken token) throws java.io.IOException {
-        return SpectrogramRangeExporter.read(this, snapshot.resolveExportRanges(
-                left.segmentIndex, left.rowIndex, right.segmentIndex, right.rowIndex), name, token,
+    private Selection readSelection(List<AtomSpectraSpectrogramData.SegmentExportRange> ranges,
+                                    String name, CancellationToken token) throws java.io.IOException {
+        return SpectrogramRangeExporter.read(this, ranges, name, token,
                 progress -> runOnUiThread(() -> {
                     if (isActive && spectrumExportingDialog != null) spectrumExportingDialog.setMessage(progress);
                 }));
     }
 
-    private void saveSelection(Selection signal, Selection background) throws java.io.IOException {
+    private void saveSelection(SpectrogramArchive source, Selection signal, Selection background) throws java.io.IOException {
         exportSpectrumCancellationToken.check();
         runOnUiThread(() -> {
             if (isActive && spectrumExportingDialog != null)
                 spectrumExportingDialog.setMessage(getString(
                         R.string.spectrogram_spectrum_export_progress_saving_spectrum, signal.spectrum.getSuffix()));
         });
+        if (source != null) source.awaitVerified(exportSpectrumCancellationToken);
         String path = SpectrogramRangeExporter.save(this, signal, background);
         ToastHelper.showActionAndLog(this, LogTag.SPECTROGRAM_ACT,
                 getString(R.string.spectrogram_spectrum_export_save_success, path));

@@ -52,6 +52,8 @@ public class AtomSpectraMap extends Activity {
     private WebView webView;
     private int mapMode = MODE_SPECTRUM;
     private boolean pageReady;
+    private MapArchivePayload archivePayload;
+    private boolean emptyArchiveNotified;
     private boolean receiverRegistered;
     private boolean trackRefreshScheduled;
     private boolean trackRefreshRunning;
@@ -132,6 +134,15 @@ public class AtomSpectraMap extends Activity {
         }
 
         mapMode = getIntent().getIntExtra(EXTRA_MAP_MODE, MODE_SPECTRUM);
+        if (mapMode == MODE_SPECTROGRAM) {
+            SpectrogramArchive.Range range = AtomSpectraSpectrogramData.instance.takeMapRange();
+            SpectrogramArchive source = AtomSpectraSpectrogramData.instance.archive();
+            if (range != null) {
+                boolean follow = source != null && source.live && range.recordingId.equals(source.id)
+                        && !SpectrogramUIViewState.instance.fgSelected;
+                archivePayload = new MapArchivePayload(range, follow ? source : null);
+            }
+        }
         webView = findViewById(R.id.map_webview);
         setupWebView();
         loadMapPage();
@@ -315,6 +326,7 @@ public class AtomSpectraMap extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (archivePayload != null) archivePayload.cancel();
         mainHandler.removeCallbacks(trackRefreshRunnable);
         mainHandler.removeCallbacks(locationRefreshRunnable);
         if (webView != null) {
@@ -347,10 +359,48 @@ public class AtomSpectraMap extends Activity {
         @Nullable
         @Override
         public WebResourceResponse handle(@NonNull String path) {
+            if (archivePayload != null && path.startsWith("track-page/") && path.endsWith(".json")) {
+                try {
+                    int page = Integer.parseInt(path.substring(11, path.length() - 5));
+                    return jsonResponse(archivePayload.page(page));
+                } catch (IOException | RuntimeException e) {
+                    Log.e(TAG, "Failed to read map page", e);
+                    return jsonResponse(null);
+                }
+            }
+            if (archivePayload != null && path.startsWith("row/") && path.endsWith(".json")) {
+                try {
+                    long row = Long.parseLong(path.substring(4, path.length() - 5));
+                    return jsonResponse(archivePayload.detail(row));
+                } catch (IOException | RuntimeException e) {
+                    Log.e(TAG, "Failed to read map row", e);
+                    return jsonResponse(null);
+                }
+            }
             if ("tiles.json".equals(path)) {
                 return jsonResponse(buildTilesJson());
             }
             if ("track.json".equals(path)) {
+                if (archivePayload != null) {
+                    try {
+                        byte[] page = archivePayload.page(0);
+                        if (archivePayload.isEmpty()) runOnUiThread(() -> {
+                            if (!emptyArchiveNotified && !isFinishing()) {
+                                emptyArchiveNotified = true;
+                                android.widget.Toast.makeText(AtomSpectraMap.this, R.string.spg_map_no_gps, android.widget.Toast.LENGTH_LONG).show();
+                            }
+                        });
+                        return jsonResponse(page);
+                    }
+                    catch (IOException | RuntimeException e) {
+                        Log.e(TAG, "Failed to read map range", e);
+                        if (!isDestroyed() && !isFinishing()) runOnUiThread(() ->
+                                ToastHelper.showToastOnly(AtomSpectraMap.this, e instanceof MapArchivePayload.TooManyGaps
+                                        ? getString(R.string.spg_many_gaps)
+                                        : getString(R.string.spectrogram_load_error, e.getMessage())));
+                        return jsonResponse(null);
+                    }
+                }
                 return jsonResponse(buildTrackJson());
             }
             if ("location.json".equals(path)) {

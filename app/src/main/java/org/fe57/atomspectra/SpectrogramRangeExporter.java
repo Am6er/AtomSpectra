@@ -34,6 +34,11 @@ final class SpectrogramRangeExporter {
 
         void add(long[] values, long duration, long timestamp, double[] coefficients, String detector)
                 throws IOException {
+            add(values, duration, timestamp, coefficients, detector, null, values.length);
+        }
+
+        private void add(long[] values, long duration, long timestamp, double[] coefficients, String detector,
+                         int[] nonzero, int size) throws IOException {
             if (duration == 0) return;
             if (counts == null) {
                 counts = new long[values.length];
@@ -48,7 +53,8 @@ final class SpectrogramRangeExporter {
                 throw new IOException("Duration overflow");
             micros = updated;
             end = timestamp;
-            for (int i = 0; i < values.length; i++) {
+            for (int k = 0; k < size; k++) {
+                int i = nonzero == null ? k : nonzero[k];
                 if (values[i] < 0 || values[i] > Long.MAX_VALUE - total) throw new IOException("Counts overflow");
                 total += values[i];
                 counts[i] += values[i];
@@ -71,12 +77,14 @@ final class SpectrogramRangeExporter {
     static void sumAswf(SpectrogramReader reader, long from, long to, Sum sum,
                         CancellationToken token, Runnable progress) throws IOException {
         String device = reader.detector();
+        if (reader.indexed && to - from > Runtime.getRuntime().maxMemory() / 480)
+            throw new IOException("Insufficient memory for the ASWF identity table");
         HashSet<Long> seen = new HashSet<>();
-        reader.readRange(from, to, row -> {
+        reader.scanRange(from, to, row -> {
             token.check();
             if (row.micros != 0 && (!reader.indexed || seen.add(row.identity))) {
                 if (sum.counts == null && row.hasStart) sum.startMillis = row.startMillis;
-                sum.add(row.counts, row.micros, row.millis, row.calibration, device);
+                sum.add(row.counts, row.micros, row.millis, row.calibration, device, row.nonzero, row.size);
             }
             progress.run();
         });
@@ -85,14 +93,14 @@ final class SpectrogramRangeExporter {
     static Selection read(Context c, List<SegmentExportRange> ranges, String name,
                          CancellationToken token, ProgressCallback<String> progress) throws IOException {
         Sum sum = new Sum();
-        int n = 0;
-        for (SegmentExportRange r : ranges) n += (int) (r.fileToDelta - r.fileFromDelta + 1);
-        final int total = n;
-        int[] processed = {0};
+        long n = 0;
+        for (SegmentExportRange r : ranges) n += r.fileToDelta - r.fileFromDelta + 1;
+        final long total = n;
+        long[] processed = {0};
         Runnable tick = () -> {
-            if (++processed[0] % 100 == 0) progress.accept(c.getString(
+            if (++processed[0] % Math.max(100, total / 200) == 0) progress.accept(c.getString(
                     R.string.spectrogram_spectrum_export_progress_combining_deltas_percent,
-                    name, processed[0] * 100 / total));
+                    name, (int) (processed[0] * 100.0 / total)));
         };
         try {
             for (SegmentExportRange r : ranges) {

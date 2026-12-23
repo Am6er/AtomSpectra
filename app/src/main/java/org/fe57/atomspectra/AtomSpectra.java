@@ -161,6 +161,20 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
         registerDataUpdateReceiver();
         updateDestinationDirectory();
         requestStartupPermissions();
+        Object retained = getLastCustomNonConfigurationInstance();
+        if (retained instanceof SpectrogramLoader) {
+            loader = (SpectrogramLoader) retained;
+            loader.attach(this, this::showSpectrogramView, this::spectrogramLoaded);
+        }
+    }
+
+    @Override public Object onRetainCustomNonConfigurationInstance() {
+        return loader;
+    }
+
+    private void spectrogramLoaded() {
+        loader = null;
+        if (!isDestroyed()) updateSpectrogramMenu();
     }
 
     /**
@@ -925,10 +939,109 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
         applyDisplayDoseButton(UIViewState.instance.displayDose);
         updateDisplayModeViews();
         checkRecordingSuspended();
+        checkSpectrogramRecovery();
 
         refreshDisplay();
     }
 
+    private static boolean recoveryPromptShown;
+    private static final java.util.Set<String> reviewedRecoveryFiles = new java.util.HashSet<>();
+    private void checkSpectrogramRecovery() {
+        if (recoveryPromptShown || AtomSpectraService.isRecording()) return;
+        recoveryPromptShown = true;
+        SpectrogramStorage.checkPending(this, () -> {
+            List<File> files;
+            try { files = SpectrogramStorage.interrupted(this); }
+            catch (Exception e) { runOnUiThread(() -> recoveryPromptShown = false); return; }
+            runOnUiThread(() -> {
+                recoveryPromptShown = false;
+                if (isFinishing() || isDestroyed() || AtomSpectraService.isRecording()) return;
+                for (File file : files) {
+                    if (!reviewedRecoveryFiles.contains(file.getAbsolutePath())) {
+                        inspectSpectrogramRecovery(file);
+                        return;
+                    }
+                }
+            });
+        });
+    }
+
+    private void inspectSpectrogramRecovery(File file) {
+        recoveryPromptShown = true;
+        new Thread(() -> {
+            SpectrogramRecovery.Info info;
+            try {
+                info = SpectrogramRecovery.inspect(file);
+                if (info.complete) {
+                    SpectrogramStorage.publishLater(getApplicationContext(), file, info.visibleRows);
+                    runOnUiThread(() -> {
+                        recoveryPromptShown = false;
+                        if (!isFinishing() && !isDestroyed()) checkSpectrogramRecovery();
+                    });
+                    return;
+                }
+            }
+            catch (Exception e) {
+                runOnUiThread(() -> {
+                    recoveryPromptShown = false;
+                    if (!isFinishing() && !isDestroyed()) {
+                        reviewedRecoveryFiles.add(file.getAbsolutePath());
+                        new AlertDialog.Builder(this).setMessage(getString(R.string.spg_recovery_error, e.getMessage()))
+                                .setPositiveButton(android.R.string.ok, null)
+                                .setOnDismissListener(d -> checkSpectrogramRecovery()).show();
+                    }
+                });
+                return;
+            }
+            runOnUiThread(() -> {
+                recoveryPromptShown = false;
+                if (isFinishing() || isDestroyed() || AtomSpectraService.isRecording()) return;
+                reviewedRecoveryFiles.add(file.getAbsolutePath());
+                AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                        .setTitle(R.string.spg_recovery_title)
+                        .setMessage(getString(R.string.spg_recovery_details, file.getName(), info.visibleRows,
+                                info.confirmedRows, info.incompleteBytes))
+                        .setNegativeButton(android.R.string.cancel, null);
+                if (!info.repairOnly) dialog.setNeutralButton(R.string.spg_recovery_view, (d, w) ->
+                                openLocalSpectrogram(file));
+                if (!info.ambiguous) dialog.setPositiveButton(R.string.spg_recovery_copy, (d, w) -> recoverSpectrogramCopy(file));
+                dialog.setOnDismissListener(d -> getWindow().getDecorView().postDelayed(() -> {
+                    if (!isFinishing() && !isDestroyed() && hasWindowFocus()) checkSpectrogramRecovery();
+                }, 500)).show();
+            });
+        }).start();
+    }
+
+    private void recoverSpectrogramCopy(File original) {
+        new Thread(() -> {
+            File copy = null;
+            try {
+                copy = SpectrogramRecovery.recoverCopy(this, original);
+                copy = SpectrogramCatalog.replace(this, original, copy);
+                SpectrogramStorage.recovered(this, original, copy);
+                File recovered = copy;
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) openLocalSpectrogram(recovered);
+                });
+            } catch (Exception e) {
+                if (copy != null && !SpectrogramCatalog.retained(copy)) SpectrogramStorage.discard(copy);
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed())
+                        new AlertDialog.Builder(this).setMessage(getString(R.string.spg_recovery_error, e.getMessage()))
+                                .setPositiveButton(android.R.string.ok, null).show();
+                });
+            }
+        }).start();
+    }
+
+    private void openLocalSpectrogram(File file) {
+        if (loader != null || AtomSpectraService.isRecording()) return;
+        loader = new SpectrogramLoader(this);
+        updateSpectrogramMenu();
+        String id = SpectrogramCatalog.id(this, file);
+        List<File> series = id == null ? java.util.Collections.singletonList(file) : SpectrogramCatalog.files(this, id);
+        loader.openLocal(series, this::showSpectrogramView, this::spectrogramLoaded);
+    }
     @Override
     protected void onPause() {
         super.onPause();
@@ -969,7 +1082,10 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
         mCursorView = null;
         mSuffixLayoutView = null;
         dismissRecordingSuspendedDialog();
-        if (loader != null) loader.cancel();
+        if (loader != null) {
+            if (isChangingConfigurations()) loader.detach();
+            else loader.cancel();
+        }
         Log.d(TAG, "-XxX-");
     }
 
@@ -1728,6 +1844,9 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
         } else if (item.getItemId() == R.id.action_app_version) {
             Intent intent_log = new Intent(this, AtomSpectraLog.class);
             startActivity(intent_log);
+            return true;
+        } else if (item.getItemId() == R.id.action_spectrogram_catalog) {
+            SpectrogramCatalog.show(this, this::openLocalSpectrogram);
             return true;
         } else if (item.getItemId() == R.id.action_spectrogram_load
                 || item.getItemId() == R.id.action_spectrogram_import) {
@@ -3016,10 +3135,7 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
         if (loader != null || histFiles.isEmpty()) return;
         loader = new SpectrogramLoader(this);
         updateSpectrogramMenu();
-        loader.open(histFiles, importTxt, this::showSpectrogramView, () -> {
-            loader = null;
-            if (!isDestroyed()) updateSpectrogramMenu();
-        });
+        loader.open(histFiles, importTxt, this::showSpectrogramView, this::spectrogramLoaded);
     }
 
     private void saveSpectrumAS(String suffix) {
@@ -3556,6 +3672,7 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
     private void updateSpectrogramMenu() {
         if (app_menu != null) {
             app_menu.findItem(R.id.action_spectrogram_import).setEnabled(!AtomSpectraService.isRecording() && loader == null);
+            app_menu.findItem(R.id.action_spectrogram_catalog).setEnabled(!AtomSpectraService.isRecording() && loader == null);
             app_menu.findItem(R.id.action_spectrogram_load).setEnabled(!AtomSpectraService.isRecording() && loader == null);
             updateMapMenu();
         }

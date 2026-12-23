@@ -1,0 +1,39 @@
+<resources>
+    <string-array name="spg_memory_profiles">
+        <item>Automatic</item>
+        <item>Economy</item>
+        <item>Minimum</item>
+    </string-array>
+    <string name="spg_catalog">Local recordings</string>
+    <string name="spg_catalog_empty">No local recordings yet</string>
+    <string name="spg_series">%1$s · files %2$d</string>
+    <string name="spg_view_local">View</string>
+    <string name="spg_delete_local">Delete locally</string>
+    <string name="spg_delete_confirm">Delete all local files of this series, including any unsaved data? Copies in the working folder will remain.</string>
+    <string name="spg_delete_failed">Could not remove all files</string>
+    <string name="spg_continue_local">Continue recording</string>
+    <string name="spg_in_use">Close the recording and wait for saving to finish.</string>
+    <string name="spg_overview">Full recording</string>
+    <string name="spg_follow">Go to latest row</string>
+    <string name="spg_range">Select rows…</string>
+    <string name="spg_memory">Memory · %1$s</string>
+    <string name="spg_memory_title">Spectrogram memory usage</string>
+    <string name="spg_remove_cache">Clear overview cache</string>
+    <string name="spg_cache_removed">Overview cache cleared. Recordings are unchanged.</string>
+    <string name="spg_order">Confirm file order</string>
+    <string name="spg_order_message">Some timestamps are unknown. Use this order? To change it, cancel and select files in the required order.\n\n%1$s</string>
+    <string name="spg_range_limits">First and last row (1–%1$d)</string>
+    <string name="spg_bad_range">Row outside recording</string>
+    <string name="spg_select_all">Select all</string>
+    <string name="spg_as_background">Use as background</string>
+    <string name="spg_overview_hint">Mean · blue   Peak · orange   Gaps · white\nTap a peak to see the original row</string>
+    <string name="spg_overview_progress">Building overview · %1$d%%</string>
+    <string name="spg_check_progress">Checking ASWF · %1$d%%</string>
+    <string name="spg_close_view">Close spectrogram</string>
+    <string name="spg_overview_axis">Rows %1$d · peak %2$.2f cps · row %3$d</string>
+    <string name="spg_preview_progress">Calculating spectrum · %1$d%%</string>
+    <string name="spg_preview_unavailable">Selected rows cannot be combined</string>
+    <string name="spg_early_sync">Save checkpoints more often (may increase battery use)</string>
+    <string name="spg_many_gaps">Too many separate tracks. Select a shorter interval.</string>
+    <string name="spg_peak_row">Row %1$d · %2$s\nTotal %3$d · channel %4$d → %5$d</string>
+</resources>

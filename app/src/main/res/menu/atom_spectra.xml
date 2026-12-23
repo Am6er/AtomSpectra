@@ -149,6 +149,9 @@
         android:orderInCategory="104"
         android:title="@string/spectrogram_menu">
         <menu>
+            <item android:id="@+id/action_spectrogram_catalog"
+                android:icon="@drawable/ic_menu_open" android:orderInCategory="399"
+                android:title="@string/spg_catalog" />
             <item
                 android:id="@+id/action_spectrogram_load"
                 android:icon="@drawable/ic_menu_open"

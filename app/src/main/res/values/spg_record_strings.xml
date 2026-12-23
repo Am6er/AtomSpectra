@@ -3,7 +3,6 @@
     <string name="spg_retry_publish">Retry saving</string>
     <string name="spg_network">Network</string>
     <string name="spg_other">Other</string>
-    <string name="spg_grouped">Grouped channels</string>
     <string name="spg_merged_frames">Recording is falling behind. Consecutive frames were combined into a longer interval.</string>
     <string name="spg_queue_full">Queue full. Recording stopped because frames could not be combined safely.</string>
 </resources>

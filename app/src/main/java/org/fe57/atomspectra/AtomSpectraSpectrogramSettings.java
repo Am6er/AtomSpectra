@@ -50,6 +50,26 @@ public class AtomSpectraSpectrogramSettings extends Activity {
         sp = PrefHelper.getASSharedPreferences(this);
 
         setupSpgRecordingLocation();
+        String[] profiles = getResources().getStringArray(R.array.spg_memory_profiles);
+        android.widget.Button memory = findViewById(R.id.spgMemory);
+        Runnable label = () -> memory.setText(getString(R.string.spg_memory,
+                profiles[Math.max(0, Math.min(2, sp.getInt(SpectrogramMemory.KEY, 0)))]));
+        label.run();
+        memory.setOnClickListener(v -> new android.app.AlertDialog.Builder(this).setTitle(R.string.spg_memory_title)
+                .setSingleChoiceItems(profiles, sp.getInt(SpectrogramMemory.KEY, 0), (d, which) -> {
+                    sp.edit().putInt(SpectrogramMemory.KEY, which).apply();
+                    SpectrogramMemory.reset();
+                    SpectrogramMemory.configure(this);
+                    label.run();
+                    d.dismiss();
+                }).show());
+        findViewById(R.id.spgRemoveCache).setOnClickListener(v -> {
+            SpectrogramOverview.clear(this);
+            ToastHelper.showToastOnly(this, getString(R.string.spg_cache_removed));
+        });
+        CheckBox sync = findViewById(R.id.spgEarlySync);
+        sync.setChecked(sp.getBoolean(SpectrogramRecorder.EARLY_SYNC, false));
+        sync.setOnCheckedChangeListener((v, checked) -> sp.edit().putBoolean(SpectrogramRecorder.EARLY_SYNC, checked).apply());
         setupSpgMidnightResetCheckbox();
         updateSpgDeltaDurationText();
 

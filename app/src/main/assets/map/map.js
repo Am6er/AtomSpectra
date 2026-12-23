@@ -936,6 +936,16 @@
         "<br>" +
         formatCpsWithError(pt.cps, counts);
       showPopup(pt.latlng, html);
+      if (pt.row != null) {
+        fetch("/map-data/row/" + encodeURIComponent(pt.row) + ".json", { cache: "no-store" })
+          .then(function (r) { if (!r.ok) throw new Error("Map row unavailable"); return r.json(); })
+          .then(function (r) {
+            if (popupLatLng !== pt.latlng || popupEl.hidden) return;
+            showPopup(pt.latlng, formatCoords(pt.lat, pt.lon) + "<br>" +
+              formatTimestamp(r.timestamp) + "<br>" + formatDuration(r.duration) + "<br>" +
+              formatCpsWithError(cpsFromSample(r.counts, r.duration), r.counts));
+          }).catch(function (err) { console.error(err); });
+      }
     },
 
     /**
@@ -999,6 +1009,7 @@
             counts: counts,
             cps: cpsFromSample(counts, duration),
             ts: pt[3],
+            row: pt.length > 5 ? pt[5] : null,
             duration: duration,
             x: 0,
             y: 0,
@@ -1563,6 +1574,24 @@
           throw new Error("track.json HTTP " + response.status);
         }
         return response.json();
+      })
+      .then(function (payload) {
+        if (payload.next == null || payload.next < 0) return payload;
+        function appendPage(page) {
+          return fetch("/map-data/track-page/" + page + ".json", { cache: "no-store" })
+            .then(function (r) { if (!r.ok) throw new Error("Map page unavailable"); return r.json(); })
+            .then(function (part) {
+              if (part.recordingId !== payload.recordingId) throw new Error("Map changed");
+              part.tracks.forEach(function (track) {
+                var last = payload.tracks[payload.tracks.length - 1];
+                if (last && last.length && track.length && last[0][6] === track[0][6]) {
+                  Array.prototype.push.apply(last, track);
+                } else payload.tracks.push(track);
+              });
+              return part.next >= 0 ? appendPage(part.next) : payload;
+            });
+        }
+        return appendPage(payload.next);
       })
       .then(applyPayload)
       .catch(function (err) {

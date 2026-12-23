@@ -199,10 +199,15 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
     private volatile UsbDevice permissionRequestedDevice = null;
     private volatile boolean recoveryConnectPending;
     private boolean recoveryHandshakeStarted;
+    private String recoverySerial;
+    private boolean watchdogRecovery;
     // the port is open but the connect sequence has not reached READY or collecting confirmation yet;
     // the status stays CONNECTING (or RECOVERING) instead of EXECUTING_COMMAND while it runs
     private boolean handshakePending;
     private boolean stopOnReturn;
+    // deviceId changes during -cal, before the service has accepted the returning source.
+    private String readySerial;
+
     private long recoveryDeadline;
     private long recoveryStartedAt;
     private String lastSerialError;
@@ -297,6 +302,10 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
             return;
         }
 
+        this.beginHandshake();
+    }
+
+    private void beginHandshake() {
         this.handshakePending = true;
         this.enqueueTextCommand("-inf", OP_ID_CHECK_FIRMWARE, SpectrumSource.OP_CONNECT);
         this.enqueueTextCommand("-mode 0", OP_ID_ENABLE_SPECTROMETER_MODE, SpectrumSource.OP_CONNECT);
@@ -328,6 +337,14 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
         if (this.deferToSourceThread(this::requestStart)) return;
         this.stopOnReturn = false;
         this.requestStart(false);
+    }
+
+    private boolean shouldStopReturnedInstrument() {
+        if (stopOnReturn && (readySerial == null ||
+                !readySerial.equals(SpectrogramRecovery.usbIdentity(identity, deviceId)))) {
+            stopOnReturn = false;
+        }
+        return stopOnReturn;
     }
 
     @Override
@@ -755,6 +772,7 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
     }
 
     private void emitReady() {
+        readySerial = SpectrogramRecovery.usbIdentity(identity, deviceId);
         this.lastError = null;
         this.broadcastReply(new Intent(SpectrumSource.ACTION_SOURCE_READY)
                 .putExtra(SpectrumSource.EXTRA_SOURCE_CALIBRATION_COEFFS, this.calibrationCoeffs)
@@ -844,7 +862,7 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
                 this.readDeviceCalibrationAndId(answer);
                 break;
             case OP_ID_CHECK_STATUS:
-                if (this.stopOnReturn) {
+                if (this.shouldStopReturnedInstrument()) {
                     if (COMMAND_RESULT_OK_COLLECTING.equals(answer)) {
                         this.enqueueTextCommand("-sto", OP_ID_STOP_COLLECTING, SpectrumSource.OP_CONNECT);
                     } else {
@@ -854,8 +872,16 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
                     break;
                 }
                 if (COMMAND_RESULT_OK_COLLECTING.equals(answer)) {
-                    if (this.recoveryConnectPending) {
-                        this.completeRecoveryWhileCollecting();
+                    if (this.recoveryConnectPending && recoverySerial != null
+                            && recoverySerial.equals(SpectrogramRecovery.usbIdentity(identity, deviceId))) {
+                        if (watchdogRecovery) {
+                            this.armUnreliableDataWindow();
+                            this.enqueueTextCommand("-sta", OP_ID_WATCHDOG_RESTART_COLLECTING, SpectrumSource.OP_CONNECT);
+                        } else this.completeRecoveryWhileCollecting();
+                    } else if (this.recoveryConnectPending) {
+                        this.finishRecoveryWithDisconnect("USB instrument identity changed or unavailable");
+                        this.setAndEmitStatus(SpectrumSource.STATUS_CONNECTING);
+                        this.requestStart(true);
                     } else {
                         this.requestStart(true);
                     }
@@ -870,15 +896,17 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
                     }
                 }
                 break;
+            case OP_ID_WATCHDOG_RESTART_COLLECTING:
+                this.completeRecoveryWhileCollecting();
+                break;
             case OP_ID_INITIAL_START_COLLECTING:
                 // a Stop that arrived after -stt was answered: stop again before reporting ready
-                if (this.stopOnReturn) {
+                if (this.shouldStopReturnedInstrument()) {
                     this.enqueueTextCommand("-sto", OP_ID_STOP_COLLECTING, SpectrumSource.OP_CONNECT);
                     break;
                 }
                 // fall through
             case OP_ID_START_COLLECTING:
-            case OP_ID_WATCHDOG_RESTART_COLLECTING:
                 if (cmd.id == OP_ID_INITIAL_START_COLLECTING) {
                     this.handshakePending = false;
                 }
@@ -1157,14 +1185,23 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
             return;
         }
 
+        this.setAndEmitStatus(SpectrumSource.STATUS_RECOVERING);
         String openError = this.reopenLocked(device);
         if (openError != null) {
             ToastHelper.showErrorAndLog(ctx, LogTag.SPECTRA_PRO, ctx.getString(R.string.log_spectra_pro_watchdog_reconnect_failed, openError));
+            this.teardownConnection();
             this.emitDisconnected("Watchdog reconnect failed: " + openError);
             return;
         }
-        this.armUnreliableDataWindow();
-        this.enqueueTextCommand("-sta", OP_ID_WATCHDOG_RESTART_COLLECTING, SpectrumSource.OP_START);
+        // The bus may now contain a different instrument with the same VID/PID.
+        this.watchdogRecovery = true;
+        this.recoverySerial = readySerial;
+        this.recoveryStartedAt = SystemClock.elapsedRealtime();
+        this.recoveryConnectPending = this.recoveryHandshakeStarted = true;
+        this.recoveryWakeLock.acquire(USB_RECOVERY_WAKE_LOCK_MS);
+        this.setConnectionPhase(ConnectionPhase.CONNECTING);
+        this.armRecoveryTimeout(USB_RECOVERY_HANDSHAKE_WINDOW_MS);
+        this.beginHandshake();
     }
 
     /**
@@ -1282,6 +1319,8 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
             log(ctx, "USB device detached while collecting"
                     + (this.lastSerialError == null ? "" : " (last serial error: " + this.lastSerialError + ")")
                     + ", waiting up to " + USB_RECOVERY_INITIAL_WINDOW_MS / 1000 + " s for it to return");
+            this.watchdogRecovery = false;
+            this.recoverySerial = readySerial;
             this.recoveryStartedAt = SystemClock.elapsedRealtime();
             this.recoveryConnectPending = true;
             this.recoveryWakeLock.acquire(USB_RECOVERY_WAKE_LOCK_MS);

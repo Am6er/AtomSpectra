@@ -46,7 +46,7 @@ final class SpectrogramStorage {
     }
 
     static synchronized void release(File file) {
-        if (file == null) return;
+        if (file == null || SpectrogramCatalog.retained(file)) return;
         if (exports > 0) {
             retired.add(file);
             return;
@@ -66,6 +66,7 @@ final class SpectrogramStorage {
 
     private static synchronized void initialize(Context c) throws IOException {
         if (initialized) return;
+        SpectrogramCatalog.initialize(c);
         File[] copies = directory(c, "spectrogram-import").listFiles();
         if (copies != null) {
             for (File copy : copies) {
@@ -76,7 +77,7 @@ final class SpectrogramStorage {
         for (String name : saved(c).getAll().keySet()) {
             if ((name.startsWith("Spectrogram-") || name.startsWith("Converted-")) && name.endsWith(".aswf")
                     && name.equals(new File(name).getName()) && !pending(c).contains(name)) {
-                discard(new File(dir, name));
+                if (!SpectrogramCatalog.retained(new File(dir, name))) discard(new File(dir, name));
             }
         }
         // The last preference update can be lost when a process dies or
@@ -85,12 +86,16 @@ final class SpectrogramStorage {
         if (recordings != null) {
             for (File file : recordings) {
                 String name = file.getName();
+                if (name.startsWith("Converted-") && name.endsWith(".aswf.converting")) discard(file);
                 if (name.startsWith("Spectrogram-") && name.endsWith(".aswf") && file.isFile()
                         && !pending(c).contains(name) && !saved(c).contains(name))
                     pending(c).edit().putLong(name, INTERRUPTED).apply();
             }
         }
-        saved(c).edit().clear().apply();
+        SharedPreferences.Editor cleanup = saved(c).edit();
+        for (String name : saved(c).getAll().keySet())
+            if (!SpectrogramCatalog.retained(new File(dir, name))) cleanup.remove(name);
+        cleanup.apply();
         initialized = true;
     }
 
@@ -104,6 +109,8 @@ final class SpectrogramStorage {
 
     private static File newArchive(Context context, String prefix) throws IOException {
         initialize(context);
+        if (new android.os.StatFs(context.getFilesDir().getPath()).getAvailableBytes() < RESERVE)
+            throw new IOException(context.getString(R.string.spg_disk));
         String stamp = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(new Date());
         return new File(directory(context, "spectrograms"),
                 prefix + stamp + "-" + UUID.randomUUID().toString().substring(0, 8) + ".aswf");
@@ -152,7 +159,44 @@ final class SpectrogramStorage {
         return c.getSharedPreferences("pending-aswf", Context.MODE_PRIVATE);
     }
 
-    static boolean hasPending(Context c) { return !pending(c).getAll().isEmpty(); }
+    static boolean hasPending(Context c) {
+        for (Object value : pending(c).getAll().values())
+            if (value instanceof Long && (Long) value != INTERRUPTED && (Long) value != -3) return true;
+        return false;
+    }
+
+    static synchronized boolean busy() {
+        return exports > 0;
+    }
+
+    static synchronized void forget(Context c, File file) {
+        pending(c).edit().remove(file.getName()).apply();
+        saved(c).edit().remove(file.getName()).apply();
+        published.remove(file);
+        retired.remove(file);
+    }
+
+    static synchronized java.util.List<File> interrupted(Context c) throws IOException {
+        initialize(c);
+        java.util.List<File> result = new ArrayList<>();
+        File dir = directory(c, "spectrograms");
+        for (String name : pending(c).getAll().keySet()) {
+            if (name.equals(new File(name).getName()) && pending(c).getLong(name, INTERRUPTED) == INTERRUPTED) {
+                File file = new File(dir, name);
+                if (file.isFile()) {
+                    if (SpectrogramCatalog.alreadyRecovered(c, file)) pending(c).edit().putLong(name, -3).apply();
+                    else result.add(file);
+                }
+            }
+        }
+        return result;
+    }
+
+    static void recovered(Context c, File original, File copy) {
+        pending(c).edit().putLong(original.getName(), -3).apply();
+        publishLater(c, copy, -1);
+        // Keep the original as evidence until the catalog explicitly removes it.
+    }
 
     static void checkPending(Context c, Runnable finished) {
         Context app = c.getApplicationContext();
@@ -167,6 +211,8 @@ final class SpectrogramStorage {
         Context app = c.getApplicationContext();
         publisher.execute(() -> {
             for (String name : pending(app).getAll().keySet()) {
+                long state = pending(app).getLong(name, INTERRUPTED);
+                if (state == -3 || state == INTERRUPTED) continue;
                 try {
                     File file = new File(directory(app, "spectrograms"), name);
                     publishChecked(app, file, true);
@@ -213,6 +259,12 @@ final class SpectrogramStorage {
     }
 
     private static void publishChecked(Context c, File file, boolean retry) {
+        beginExport();
+        try { publishActive(c, file, retry); }
+        finally { endExport(); }
+    }
+
+    private static void publishActive(Context c, File file, boolean retry) {
         Object expected = pending(c).getAll().get(file.getName());
         if (expected == null) return;
         try {

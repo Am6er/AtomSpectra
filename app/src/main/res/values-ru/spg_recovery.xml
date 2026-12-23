@@ -1,0 +1,11 @@
+<resources>
+    <string name="spg_space_stop">Запись остановлена для сохранения места под завершение. До резерва примерно %1$.0f с.</string>
+    <string name="spg_recovery_title">Незакрытая спектрограмма</string>
+    <string name="spg_recovery_details">%1$s\nВидимых строк: %2$d\nПодтверждённых строк: %3$d\nНеполный хвост: %4$d байт</string>
+    <string name="spg_recovery_view">Открыть для просмотра</string>
+    <string name="spg_recovery_copy">Восстановить копию</string>
+    <string name="spg_recovery_error">Ошибка восстановления: %1$s</string>
+    <string name="spg_resume_unavailable">Перед продолжением включите запись спектрограмм в настройках, выберите тот же прибор и остановите сбор.</string>
+    <string name="spg_resume_gap">Непрерывность счётчиков не подтверждена. Будет начата новая часть.</string>
+    <string name="spg_last_confirmed">Последняя подтверждённая строка: %1$s</string>
+</resources>

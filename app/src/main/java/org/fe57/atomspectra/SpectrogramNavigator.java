@@ -6,10 +6,6 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import org.fe57.atomspectra.AtomSpectraSpectrogramData.Snapshot;
-import org.fe57.atomspectra.AtomSpectraSpectrogramView.SelectionBound;
-
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /** Navigates an imported archive in file order. Only the UI thread swaps complete pages. */
 final class SpectrogramNavigator implements SeekBar.OnSeekBarChangeListener {
@@ -20,7 +16,7 @@ final class SpectrogramNavigator implements SeekBar.OnSeekBarChangeListener {
     private final View panel, progress;
     private final TextView label;
     private final SeekBar position;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final SpectrogramWindowLoader worker = new SpectrogramWindowLoader();
     private CancellationToken pending;
     private boolean tracking;
     private SpectrogramArchive archive;
@@ -38,22 +34,25 @@ final class SpectrogramNavigator implements SeekBar.OnSeekBarChangeListener {
 
     void bind(Snapshot snapshot) {
         boolean partial = snapshot.totalRows() > snapshot.rowCount();
-        SpectrogramArchive next = partial ? model.archive() : null;
-        if (archive != next) cancel();
+        SpectrogramArchive next = snapshot.source;
+        if (archive != next) { cancel(); worker.clear(); }
         archive = next;
         panel.setVisibility(partial ? View.VISIBLE : View.GONE);
         position.setVisibility(archive != null ? View.VISIBLE : View.GONE);
         if (!partial) return;
         if (archive != null) position.setMax((int) Math.min(1_000_000L, archive.total - 1));
-        showRows(snapshot.firstRow(), snapshot.firstRow() + snapshot.rowCount() - 1, snapshot.totalRows());
+        if (!tracking && pending == null && plot.getSnapshot() != snapshot)
+            showRows(snapshot.firstRow(), snapshot.firstRow() + snapshot.rowCount() - 1, snapshot.totalRows());
     }
 
     private void showRows(long first, long last, long total) {
-        label.setText(activity.getString(R.string.spg_window_rows, first + 1, last + 1, total));
+        String text = activity.getString(R.string.spg_window_rows, first + 1, last + 1, total);
+        if (archive != null && archive.progress >= 0) text += "\n" + activity.getString(R.string.spg_check_progress, archive.progress);
+        label.setText(text);
     }
 
     void viewportChanged() {
-        if (archive == null || tracking || pending != null) return;
+        if (archive == null || archive.total < 2 || tracking || pending != null) return;
         Snapshot s = plot.getSnapshot();
         long first = s.globalRow(plot.getVisibleStartRow());
         long last = s.globalRow(plot.getVisibleEndRow());
@@ -84,20 +83,75 @@ final class SpectrogramNavigator implements SeekBar.OnSeekBarChangeListener {
         return Math.min(archive.total - 1, Math.round((double) value / position.getMax() * (archive.total - 1)));
     }
 
-    private void seek(long row) {
+    void follow() {
+        if (archive == null || archive.total == 0) return;
+        cancel();
+        if (!archive.live) { seek(archive.total - 1); return; }
+        model.followTail();
+        SpectrogramUIViewState.instance.resetVerticalScroll(true);
+        refresh.run();
+        plot.centerOn(plot.getSnapshot().atRow(plot.getSnapshot().totalRows() - 1));
+    }
+
+    void seek(long row) {
+        if (archive == null || row < 0 || row >= archive.total) return;
         cancel();
         Snapshot s = plot.getSnapshot();
         long start = pageStart(s, row);
-        if (start == s.firstRow()) plot.centerOn(s.atRow(row));
+        SpectrogramUIViewState.instance.autoScroll = false;
+        model.hold(s);
+        if (start == s.firstRow() && s.atRow(row) != null) {
+            refresh.run();
+            plot.centerOn(plot.getSnapshot().atRow(row));
+        }
         else load(s, start, row, false);
     }
 
+    void inspectPeak(long row) {
+        SpectrogramArchive source = archive;
+        if (source == null || row < 0 || row >= source.total) return;
+        seek(row);
+        AtomSpectraSpectrogramData.SegmentExportRange range = source.range(row, row).ranges.get(0);
+        worker.execute(() -> {
+            try (SpectrogramReader reader = new SpectrogramReader(
+                    new java.io.File(range.spectrogramFileName.getPath()), range.version)) {
+                reader.readRange(range.fileFromDelta, range.fileToDelta + 1, raw -> {
+                    int highest = 0;
+                    long total = 0;
+                    for (int i = 0; i < raw.counts.length; i++) {
+                        if (raw.counts[i] > raw.counts[highest]) highest = i;
+                        total += raw.counts[i];
+                    }
+                    String time = raw.millis == 0 ? "" : java.text.DateFormat.getDateTimeInstance()
+                            .format(new java.util.Date(raw.millis));
+                    String message = activity.getString(R.string.spg_peak_row, row + 1, time,
+                            total, highest, raw.counts[highest]);
+                    activity.runOnUiThread(() -> {
+                        if (archive == source && !activity.isDestroyed() && !activity.isFinishing())
+                            ToastHelper.showToastOnly(activity, message);
+                    });
+                });
+            } catch (java.io.IOException e) {
+                AtomSpectraLog.error(activity, LogTag.SPECTROGRAM_ACT, "Cannot read peak", e);
+            }
+        });
+    }
+
     private long pageStart(Snapshot s, long row) {
-        return Math.max(0, Math.min(archive.total - s.rowCount(), row - s.rowCount() / 2));
+        int size = windowSize();
+        return Math.max(0, Math.min(archive.total - size, row - size / 2));
+    }
+
+    private int windowSize() {
+        return SpectrogramMemory.window(plot.getWidth(), plot.getHeight(), SpectrogramUIViewState.instance.sbin);
     }
 
     void pan(int dy) {
         if (archive == null || pending != null || tracking) return;
+        if (dy < 0) {
+            SpectrogramUIViewState.instance.autoScroll = false;
+            model.hold(plot.getSnapshot());
+        }
         Snapshot s = plot.getSnapshot();
         long first = s.globalRow(plot.getVisibleStartRow());
         long last = s.globalRow(plot.getVisibleEndRow());
@@ -112,7 +166,8 @@ final class SpectrogramNavigator implements SeekBar.OnSeekBarChangeListener {
         // With coarse time bins a complete page can fit on screen.
         if (dy > 0 ? start <= s.firstRow() : start >= s.firstRow()) {
             center = dy > 0 ? end : s.firstRow() - 1;
-            load(s, pageStart(s, center), center, false);
+            long next = pageStart(s, center);
+            if (next != s.firstRow()) load(s, next, center, false);
         } else {
             load(s, start, center, true);
         }
@@ -120,17 +175,25 @@ final class SpectrogramNavigator implements SeekBar.OnSeekBarChangeListener {
 
     private void load(Snapshot s, long start, long target, boolean followPan) {
         SpectrogramArchive source = archive;
+        int limit = windowSize();
+        int scale = SpectrogramUIViewState.instance.sbin;
+        int channels = SpectrogramUIViewState.instance.getCbin(activity.getResources().getConfiguration().orientation);
+        int width = plot.getWidth(), height = plot.getHeight();
         CancellationToken token = new CancellationToken();
         pending = token;
         progress.setVisibility(View.VISIBLE);
         worker.execute(() -> {
             if (token.isCancelled()) return;
             try {
-                AtomSpectraSpectrogramData page = source.window(start, s.rowCount(), token, ignored -> {});
+                AtomSpectraSpectrogramData page = source.window(start, limit, token, ignored -> {}, worker);
+                token.check();
+                page.prepare(channels, scale);
                 activity.runOnUiThread(() -> {
                     if (pending != token) return;
                     cancel();
                     if (activity.isFinishing() || activity.isDestroyed() || model.archive() != source) return;
+                    if (scale != SpectrogramUIViewState.instance.sbin || width != plot.getWidth()
+                            || height != plot.getHeight()) { seek(target); return; }
                     long row = followPan ? s.globalRow(plot.captureViewportCenterAnchor()) : target;
                     if (row < start || row - start >= page.rowCount()) {
                         if (followPan) { viewportChanged(); return; }
@@ -138,7 +201,8 @@ final class SpectrogramNavigator implements SeekBar.OnSeekBarChangeListener {
                     }
                     if (!model.moveWindow(page, source, start)) return;
                     SpectrogramUIViewState state = SpectrogramUIViewState.instance;
-                    remap(s, model.takeSnapshot(), state, row);
+                    state.pin(s);
+                    state.project(model.takeSnapshot());
                     state.resetVerticalScroll(false);
                     refresh.run();
                     plot.centerOn(plot.getSnapshot().atRow(row));
@@ -156,22 +220,16 @@ final class SpectrogramNavigator implements SeekBar.OnSeekBarChangeListener {
         });
     }
 
-    private void remap(Snapshot old, Snapshot next, SpectrogramUIViewState state, long row) {
-        SelectionBound bgLeft = next.atRow(old.globalRow(state.bgLeftBound));
-        SelectionBound bgRight = next.atRow(old.globalRow(state.bgRightBound));
-        SelectionBound fgLeft = next.atRow(old.globalRow(state.fgLeftBound));
-        SelectionBound fgRight = next.atRow(old.globalRow(state.fgRightBound));
-        boolean lost = false;
-        if (bgLeft == null || bgRight == null) {
-            lost = state.loseRegion(true);
-            bgLeft = bgRight = next.atRow(row);
-        }
-        if (fgLeft == null || fgRight == null) {
-            lost |= state.loseRegion(false);
-            fgLeft = fgRight = next.atRow(row);
-        }
-        state.setSelection(bgLeft, bgRight, fgLeft, fgRight);
-        if (lost) ToastHelper.showToastOnly(activity, activity.getString(R.string.spg_selection_outside));
+    void trim() {
+        cancel();
+        worker.clear();
+        Snapshot s = plot.getSnapshot();
+        if (s == null || archive == null || s.rowCount() <= SpectrogramMemory.rows()) return;
+        long center = s.globalRow(plot.captureViewportCenterAnchor());
+        if (archive.live && model.followsTail()) {
+            model.trimTail();
+            refresh.run();
+        } else if (center >= 0) load(s, pageStart(s, center), center, false);
     }
 
     void cancel() {
@@ -183,6 +241,6 @@ final class SpectrogramNavigator implements SeekBar.OnSeekBarChangeListener {
 
     void close() {
         cancel();
-        worker.shutdownNow();
+        worker.close();
     }
 }

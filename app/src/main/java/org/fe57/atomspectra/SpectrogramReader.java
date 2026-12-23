@@ -18,20 +18,40 @@ final class SpectrogramReader implements Closeable {
 
     static final class Row {
         final long[] counts;
+        final int[] nonzero;
+        final int size;
         final double[] calibration;
-        final long micros, millis, identity, startMillis;
+        final long micros, millis, identity, startMillis, startTicks, endTicks;
         final boolean hasStart;
+        final int startToleranceMillis;
+
+        boolean gapAfter(long previousEnd) {
+            return previousEnd != 0 && hasStart && startMillis > previousEnd + startToleranceMillis;
+        }
         final RowTelemetry telemetry;
 
         Row(long[] counts, double[] calibration, long micros, long ticks, long session,
             long sequence, Map<Integer, byte[]> fields, boolean v8) throws IOException {
+            this(counts, calibration, micros, ticks, session, sequence, fields, v8, null, counts.length);
+        }
+
+        private Row(long[] counts, double[] calibration, long micros, long ticks, long session,
+                    long sequence, Map<Integer, byte[]> fields, boolean v8, int[] nonzero, int size) {
             this.counts = counts;
+            this.nonzero = nonzero;
+            this.size = size;
             this.calibration = calibration;
             this.micros = micros;
             this.millis = ticks == Long.MIN_VALUE ? 0 : ticks / 10000;
             long start = Bounds.begin(ticks, micros, fields);
+            startTicks = start;
+            endTicks = ticks;
             this.hasStart = start != Long.MIN_VALUE && (ticks == Long.MIN_VALUE || start <= ticks);
             this.startMillis = hasStart ? start / 10000 : 0;
+            // Live acquisition time alone is only an estimate of wall time. Small
+            // scheduling offsets between consecutive frames are not lost measurements.
+            startToleranceMillis = fields.containsKey(5) || fields.containsKey(7) ? 1
+                    : (int) Math.max(1, Math.min(250, seconds(micros) * 100));
             this.identity = session << 32 | sequence;
             this.telemetry = RowTelemetry.decode(fields, v8);
         }
@@ -82,6 +102,8 @@ final class SpectrogramReader implements Closeable {
     final long rows;
     final JSONObject metadata;
     final boolean complete, indexed;
+    final int mask, channels;
+    final long generation, confirmed;
 
     static int version(File file) throws IOException {
         byte[] b = new byte[6];
@@ -108,7 +130,11 @@ final class SpectrogramReader implements Closeable {
             rows = seven != null ? seven.rowCount() : eight.rowCount();
             metadata = seven != null ? seven.metadata() : eight.metadata();
             complete = seven != null ? seven.isComplete() : eight.isComplete();
-            indexed = (seven != null ? seven.mask() : eight.mask()) <= 1;
+            mask = seven != null ? seven.mask() : eight.mask();
+            indexed = mask <= 1;
+            channels = seven != null ? seven.channels() : eight.channels();
+            confirmed = seven != null ? seven.confirmedRowCount() : eight.confirmedRowCount();
+            generation = seven != null ? seven.liveGeneration() : eight.liveGeneration();
         } catch (RuntimeException e) {
             close();
             throw e;
@@ -141,6 +167,11 @@ final class SpectrogramReader implements Closeable {
         }
     }
 
+    boolean gapBefore() {
+        JSONObject original = metadata.optJSONObject("original");
+        return original != null && original.optBoolean("gap_before", false);
+    }
+
     String detector() {
         String detector = metadata.optString("serial", metadata.optString("model", ""));
         JSONObject original = metadata.optJSONObject("original");
@@ -165,12 +196,49 @@ final class SpectrogramReader implements Closeable {
         else eight.readSlice(from, to, r -> sink.accept(row(r)));
     }
 
+    /** Reduction only. The channel and index arrays are borrowed until the callback returns. */
+    void scanRange(long from, long to, Consumer sink) throws IOException {
+        if (seven != null) seven.scan(from, to, false, (r, indices, size) ->
+                sink.accept(new Row(r.counts, r.calibration, r.durationUs, r.endTicks, r.session, r.sequence,
+                        r.fields, false, indices, size)));
+        else eight.scan(from, to, false, (r, indices, size) ->
+                sink.accept(new Row(r.counts, r.calibration, r.durationUs, r.endTicks, r.session, r.sequence,
+                        r.fields, true, indices, size)));
+    }
+
+    Bounds edges(CancellationToken token) throws IOException {
+        Bounds bounds = new Bounds();
+        if (rows > 0) {
+            Consumer edge = row -> {
+                token.check();
+                if (row.hasStart && !bounds.hasStart) {
+                    bounds.start = row.startTicks;
+                    bounds.hasStart = true;
+                }
+                bounds.hasEnd = row.endTicks != Long.MIN_VALUE;
+                bounds.end = row.endTicks;
+            };
+            readRange(0, 1, edge);
+            if (rows > 1) {
+                boolean known = bounds.hasStart;
+                readRange(rows - 1, rows, edge);
+                bounds.hasStart = known;
+            }
+        }
+        return bounds;
+    }
+
     // Only the indexed export profile needs a per-identity table in the SDK.
     void validate(CancellationToken token, long available) throws IOException {
         validate(token, available, ignored -> {});
     }
 
     Bounds validate(CancellationToken token, long available, ProgressCallback<Long> progress) throws IOException {
+        return validate(token, available, progress, null);
+    }
+
+    Bounds validate(CancellationToken token, long available, ProgressCallback<Long> progress,
+                    Consumer visitor) throws IOException {
         // openLive can expose the prefix of a mask-31 stream stopped by an
         // invalid complete row. A truncated row is different and is viewable.
         if (seven != null ? seven.ambiguousTail() : eight.ambiguousTail())
@@ -179,15 +247,19 @@ final class SpectrogramReader implements Closeable {
             throw new IOException("Insufficient memory for the ASWF identity table");
         Bounds bounds = new Bounds();
         if (seven != null) {
-            seven.readAll(r -> {
+            seven.scan(0, rows, true, (r, indices, size) -> {
                 checked(r.index, token, progress);
+                if (visitor != null) visitor.accept(new Row(r.counts, r.calibration, r.durationUs, r.endTicks,
+                        r.session, r.sequence, r.fields, false, indices, size));
                 bounds.include(r.endTicks, r.durationUs, r.fields);
             });
             bounds.duplicates = seven.hasDuplicates();
             bounds.gaps = seven.hasSequenceGaps();
         } else {
-            eight.readAll(r -> {
+            eight.scan(0, rows, true, (r, indices, size) -> {
                 checked(r.index, token, progress);
+                if (visitor != null) visitor.accept(new Row(r.counts, r.calibration, r.durationUs, r.endTicks,
+                        r.session, r.sequence, r.fields, true, indices, size));
                 bounds.include(r.endTicks, r.durationUs, r.fields);
             });
             bounds.duplicates = eight.hasDuplicates();

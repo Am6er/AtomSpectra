@@ -479,6 +479,14 @@ public final class AswfWriter {
             }
         }
 
+        /** Optional early publication for the two-slot fast-resume profile only. */
+        public void syncCheckpoint() throws IOException {
+            if (closed || finished || !live || header.mask != 15)
+                throw new IllegalStateException("Expected an active mask-15 writer");
+            if (faulted) throw new IOException("Cannot publish after an uncertain write");
+            if (dirty && !resumeNoChange && confirmedRows < liveRows) publish(false);
+        }
+
         /** Number of rows accepted by this writer session. */
         public long rowCount() { return live ? liveRows : offsets.size(); }
         /** Bytes excluded from the visible prefix and pending explicit recovery. */

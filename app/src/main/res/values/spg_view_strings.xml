@@ -20,4 +20,11 @@
     <string name="spg_comp_error">Compensated dose rate error (%)</string>
     <string name="spg_speed_accuracy">Speed accuracy (m/s)</string>
     <string name="spg_dose_error">Dose rate error (%)</string>
+    <string name="spg_cps">cps</string>
+    <string name="spg_channel">ch</string>
+    <string name="spg_kev">keV</string>
+    <string name="spg_channel_range">Original channels 0–%1$d</string>
+    <string name="spg_search">Search by name</string>
+    <string name="spg_no_matches">No matches</string>
+    <string name="spg_import_close">Closing the app cancels the import.</string>
 </resources>

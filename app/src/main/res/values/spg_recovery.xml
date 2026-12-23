@@ -1,0 +1,11 @@
+<resources>
+    <string name="spg_space_stop">Recording stopped to reserve closing space. Estimated time until reserve: %1$.0f s.</string>
+    <string name="spg_recovery_title">Interrupted spectrogram</string>
+    <string name="spg_recovery_details">%1$s\nVisible rows: %2$d\nConfirmed rows: %3$d\nIncomplete tail (bytes): %4$d</string>
+    <string name="spg_recovery_view">Open for viewing</string>
+    <string name="spg_recovery_copy">Recover a copy</string>
+    <string name="spg_recovery_error">Recovery failed: %1$s</string>
+    <string name="spg_resume_unavailable">Enable spectrogram recording, select the same device and stop acquisition before continuing.</string>
+    <string name="spg_resume_gap">Counter continuity could not be verified. A new part will be started.</string>
+    <string name="spg_last_confirmed">Last confirmed row: %1$s</string>
+</resources>

@@ -113,5 +113,8 @@
         android:showAsAction="never"
         android:title="@string/spectrogram_settings" />
 
-    <item android:id="@+id/action_spg_charts" android:title="@string/spg_charts" />
+    <item android:id="@+id/action_spg_charts" android:icon="@drawable/ic_menu_charts" android:title="@string/spg_charts" />
+    <item android:id="@+id/action_spg_overview" android:orderInCategory="80" android:title="@string/spg_overview" />
+    <item android:id="@+id/action_spg_follow" android:orderInCategory="81" android:title="@string/spg_follow" />
+    <item android:id="@+id/action_spg_range" android:orderInCategory="82" android:title="@string/spg_range" />
 </menu>

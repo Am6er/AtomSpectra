@@ -287,6 +287,11 @@ Before reusing buffer indices, teardown joins the old parser.
 
 ## 7. Silent USB recovery and near-expiration reconnect
 
+The source handler remembers the serial at READY and snapshots it on detach. Retries keep
+that original serial. A collecting return needs a matching known serial
+from the new handshake for silent recovery. Deferred Stop also requires a matching serial. Otherwise the source emits
+DISCONNECTED and takes the ordinary collecting handshake through READY.
+
 Detach while collecting is eligible for silent recovery. Detach while idle or
 busy takes the regular disconnect path. The status stays `STATUS_RECOVERING`
 during the recovery handshake; `recoveryConnectPending` and `handshakePending`
@@ -408,10 +413,16 @@ sequenceDiagram
     Owner->>Owner: Locate matching USB device and verify permission
     alt Device and permission available
         Owner->>USB: Settle and reopen transport
-        Owner->>USB: Queue watchdog -sta command
-        USB-->>Owner: Command reply through parser and handler
-        Owner-->>Service: STATUS_CONNECTED_COLLECTING
-        Owner->>Queue: Rearm watchdog
+        Owner-->>Service: STATUS_RECOVERING
+        Owner->>USB: Repeat handshake including serial and status
+        alt Same instrument still collecting
+            Owner->>USB: Queue watchdog -sta command
+            USB-->>Owner: Command reply through parser and handler
+            Owner-->>Service: STATUS_CONNECTED_COLLECTING
+            Owner->>Queue: Rearm watchdog
+        else Changed identity or idle
+            Owner-->>Service: DISCONNECTED then normal handshake through READY
+        end
     else Cannot reopen
         Owner-->>Service: DISCONNECTED with reason
     end

@@ -3,7 +3,6 @@
     <string name="spg_retry_publish">Повторить сохранение</string>
     <string name="spg_network">Сеть</string>
     <string name="spg_other">Другой</string>
-    <string name="spg_grouped">По группам каналов</string>
     <string name="spg_merged_frames">Запись не успевает за прибором. Непрерывные кадры объединены в более длинный интервал.</string>
     <string name="spg_queue_full">Очередь заполнена. Запись спектрограммы остановлена, так как кадры нельзя безопасно объединить.</string>
 </resources>

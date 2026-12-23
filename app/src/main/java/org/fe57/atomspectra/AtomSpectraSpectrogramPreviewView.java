@@ -44,6 +44,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     private String scale = AtomSpectraSpectrogramView.SCALE_SQRT;
     private int visibleStartChannel = -1;
     private int visibleEndChannel = -1;
+    private String status;
 
     private final Paint paintLine = new Paint();
     private final Paint paintGrid = new Paint();
@@ -84,11 +85,17 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     }
 
     public void setSpectra(double[] background, double[] foreground, double[] energies, int[] channels) {
+        status = null;
         this.channels = channels;
         this.background = background;
         this.foreground = foreground;
         this.energies = energies;
         invalidate();
+    }
+
+    void showStatus(String message) {
+        setSpectra(null, null, null, null);
+        status = message;
     }
 
     public void setScale(String scale) {
@@ -115,8 +122,16 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         if (viewWidth <= 0 || viewHeight <= 0) {
             return;
         }
+        if (status != null) {
+            paintText.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText(status, viewWidth / 2f,
+                    (viewHeight - paintText.ascent() - paintText.descent()) / 2f, paintText);
+            return;
+        }
 
-        int marginLeft = dpToPx(MARGIN_LEFT_DP);
+        String cpsUnit = getResources().getString(R.string.spg_cps);
+        int marginLeft = Math.max(dpToPx(MARGIN_LEFT_DP),
+                (int) Math.ceil(paintText.measureText(cpsUnit)) + dpToPx(4));
         int marginRight = dpToPx(MARGIN_RIGHT_DP);
         int marginTop = dpToPx(MARGIN_TOP_DP);
         int marginBottom = dpToPx(MARGIN_BOTTOM_DP);
@@ -202,7 +217,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         // Y label - max CPS
         paintText.setTextAlign(Paint.Align.RIGHT);
         canvas.drawText(formatCps(maxCpsValue), plotLeft - dpToPx(2), plotTop + paintText.getTextSize(), paintText);
-        canvas.drawText("cps", plotLeft - dpToPx(2), plotTop + paintText.getTextSize() * 2, paintText);
+        canvas.drawText(cpsUnit, plotLeft - dpToPx(2), plotTop + paintText.getTextSize() * 2, paintText);
         canvas.drawText("0", plotLeft - dpToPx(2), plotBottom, paintText);
 
         if (background != null) {
@@ -219,9 +234,9 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         paintText.setTextAlign(align);
         String label;
         if (energies != null && channel >= 0 && channel < energies.length && Double.isFinite(energies[channel])) {
-            label = String.format(Locale.US, "%.0f keV", energies[channel]);
+            label = Math.round(energies[channel]) + " " + getResources().getString(R.string.spg_kev);
         } else {
-            label = String.format(Locale.US, "ch %d", channels == null ? channel : channels[channel]);
+            label = (channels == null ? channel : channels[channel]) + " " + getResources().getString(R.string.spg_channel);
         }
         canvas.drawText(label, x, y, paintText);
     }

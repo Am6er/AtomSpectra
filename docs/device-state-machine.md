@@ -554,3 +554,43 @@ The screen cannot be left (Cancel hidden, back disabled) while the session is `U
 - Audio devices that re-enumerate with a different product name are a different identity and are not recognised as "the same device returning".
 - The source recovery state and UI have only been compile-checked; their timing
     and indicator behaviour have not been verified on a physical device.
+
+## Spectrogram recording and recovery
+
+USB VID/PID identifies a driver, so Spectra Pro also compares the serial
+from the calibration response with the serial captured at detach. A different
+or missing serial takes the disconnect and fresh READY path. The service
+ends the prior recording intent and applies the usual unsaved-data decision
+before adopting the returned instrument and its calibration. Silent recovery
+of the same instrument keeps the existing screen and emits no READY.
+
+The service keeps the device choice and source instance checks on
+`AtomSpectraInput`. File writes and recovery boundaries are serialized on the
+spectrogram worker. A silent transport return retains the screen and does not
+emit READY. A return to idle follows DISCONNECTED then READY. Neither event
+alone proves counter continuity.
+
+After a connection interruption the recorder compares the first returned
+snapshot with the last accepted snapshot. An identical counter, time,
+calibration and device identity permits continuation. Otherwise the old part
+is closed and a linked part starts with a new baseline. No delta spans the
+unverified interval. A failed file write stops the file recorder independently
+of device acquisition.
+
+On startup, interrupted local files can be viewed or explicitly recovered
+to a new file. Recovery takes the SDK's exclusive lock range, copies the
+source, validates the visible prefix and uses the SDK recovery operation on
+the copy. It compares the final row identity before completing the copy.
+Ambiguous tails or invalid rows prevent automatic repair. The original is
+preserved. A closed native part can be resumed on a copy after the device,
+calibration, cumulative counters and acquisition time match. A mismatch starts
+a linked part. The catalog retains local files and prevents duplicate
+publication through unique file names.
+
+The live writer publishes its checkpoint every 256 rows and on normal close.
+With the optional early sync setting enabled, a new row after five minutes
+without a checkpoint triggers another two-slot publication for mask 15.
+The notification shows the time of the last confirmed row. Visible rows may
+not yet be durable. The recorder reserves space for closing and estimates
+write rate from actual file growth. Physical power-loss and battery tests
+remain necessary before claiming a five-minute durability target.
