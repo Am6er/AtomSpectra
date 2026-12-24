@@ -65,6 +65,8 @@ final class SpectrogramReader implements Closeable {
     static final class Bounds {
         long start = Long.MAX_VALUE, end = Long.MIN_VALUE;
         boolean hasStart, hasEnd, inconsistent, duplicates, gaps, rounded;
+        private long previousStart = Long.MIN_VALUE, previousEnd = Long.MIN_VALUE;
+        boolean orderedTimes = true;
 
         void include(long ticks, long micros, Map<Integer, byte[]> fields) {
             if (ticks != Long.MIN_VALUE) {
@@ -72,6 +74,10 @@ final class SpectrogramReader implements Closeable {
                 hasEnd = true;
             }
             long begin = begin(ticks, micros, fields);
+            if (begin == Long.MIN_VALUE || ticks == Long.MIN_VALUE || begin > ticks
+                    || begin < previousStart || ticks < previousEnd) orderedTimes = false;
+            previousStart = begin;
+            previousEnd = ticks;
             if (begin == Long.MIN_VALUE && ticks == Long.MIN_VALUE) return;
             if (begin == Long.MIN_VALUE || (ticks != Long.MIN_VALUE && begin > ticks)) {
                 inconsistent = true;

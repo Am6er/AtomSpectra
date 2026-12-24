@@ -124,27 +124,18 @@ final class SpectrogramRangeExporter {
 
     static String save(Context c, Selection selected, Selection background) throws IOException {
         Spectrum signal = selected.spectrum;
-        boolean xml = background != null;
-        if (!xml && !Constants.isValidChannelCount(signal.getDataArray().length)) {
-            // The native reader pads non-standard channel counts. Its polynomial
-            // must stay valid across that full array too.
-            Calibration padded = new Calibration(SpectrumFileAS.nextSupportedChannelCount(signal.getDataArray().length));
-            padded.Calculate(signal.getSpectrumCalibration().getCoeffArray());
-            if (!padded.isCorrect()) throw new IOException(c.getString(R.string.spg_uncalibrated));
-        }
         Pair<OutputStreamWriter, Uri> dest = SpectrumFile.prepareOutputFileStream(c,
-                xml ? "Bq" : c.getString(R.string.file_atomspectra_spectrum_prefix),
-                0, signal.getSuffix(), xml ? ".xml" : ".txt", xml ? "text/xml" : "text/plain", false);
-        if (xml) {
-            SpectrumFileBqMoni writer = new SpectrumFileBqMoni();
-            writer.setSelectionStart(selected.startMillis);
-            writer.forSpectrogram().addSpectrum(signal).setBackgroundSpectrum(background.spectrum);
-            writer.saveSpectrumAndCloseStream(dest.first, c);
-        } else {
-            SpectrumFileAS writer = new SpectrumFileAS();
-            writer.forSpectrogram().addSpectrum(signal);
-            writer.saveSpectrumAndCloseStream(dest.first, c);
-        }
+                "Bq", 0, signal.getSuffix(), ".xml", "text/xml", false, false, false, false);
+        writeXml(c, dest.first, selected, background);
         return dest.second.getPath();
+    }
+
+    static void writeXml(Context context, OutputStreamWriter stream, Selection selected, Selection background)
+            throws IOException {
+        SpectrumFileBqMoni writer = new SpectrumFileBqMoni();
+        writer.setSelectionStart(selected.startMillis);
+        writer.forSpectrogram().addSpectrum(selected.spectrum);
+        if (background != null) writer.setBackgroundSpectrum(background.spectrum);
+        writer.saveSpectrumAndCloseStream(stream, context);
     }
 }

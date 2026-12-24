@@ -1,0 +1,8 @@
+<resources>
+    <string name="spv_difference">Subtract</string>
+    <string name="spv_rate_unit">Count rate, %1$s</string>
+    <string name="spv_both">Both</string>
+    <string name="spv_expand">Expand spectrum</string>
+    <string name="spv_fit">Full spectrum</string>
+    <string name="spv_updating">Updating…</string>
+</resources>

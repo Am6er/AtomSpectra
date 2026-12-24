@@ -1,8 +1,29 @@
 <resources>
+    <string name="spg_ui_clear">Очистить поиск</string>
+    <string name="spg_ui_reading_folder">Чтение папки…</string>
+    <string name="spg_ui_details">Посмотреть имена файлов</string>
+    <string name="spg_ui_sort">Сортировка</string>
+    <string name="spg_ui_selected_state">Выбрано</string>
     <string name="spg_on_device">На устройстве · %1$s</string>
     <string name="spg_picker_up">На уровень выше</string>
     <string name="spg_picker_empty">В этой папке нет подходящих файлов.</string>
     <string name="spg_picker_open">Открыть (%1$d)</string>
     <string name="spg_picker_folder">Выбрать папку…</string>
     <string name="spg_picker_unavailable">Нет доступа к папке.</string>
+    <string name="spg_ui_sort_date">Дата записи</string>
+    <string name="spg_ui_sort_name">Имя файла</string>
+    <string name="spg_ui_untitled">Без названия</string>
+    <string name="spg_ui_date_new">Сначала новые</string>
+    <string name="spg_ui_date_old">Сначала старые</string>
+    <string name="spg_ui_name_asc">По имени А–Я</string>
+    <string name="spg_ui_name_desc">По имени Я–А</string>
+    <string name="spg_ui_copy">Копия ASWF · исходный TXT сохранится</string>
+    <string name="spg_ui_filename">Имя файла</string>
+    <string name="spg_ui_selected">Выбранные файлы (%1$d)</string>
+    <string name="spg_ui_source">Исходный файл</string>
+    <string name="spg_ui_copy_name">Имя копии ASWF</string>
+    <string name="spg_ui_preview_error">Не удалось определить имя файла</string>
+    <string name="spg_ui_preview_loading">Определение имени файла…</string>
+    <string name="spg_ui_device">На устройстве</string>
+    <string name="spg_ui_unknown_date">Дата неизвестна</string>
 </resources>

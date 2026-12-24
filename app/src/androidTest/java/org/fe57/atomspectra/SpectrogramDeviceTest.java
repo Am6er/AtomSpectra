@@ -52,6 +52,10 @@ public class SpectrogramDeviceTest {
         assertTrue(stop.await(15, TimeUnit.SECONDS));
         if (error.get() != null) throw error.get();
         assertEquals(2, files.size());
+        String configured = PrefHelper.getASSharedPreferences(app).getString(SpectrogramName.PREFERENCE, "");
+        String title = configured.isEmpty() ? "Test" : configured;
+        assertTrue(new File(files.get(0)).getName().startsWith(title + "-2026-01-03_23-59-52"));
+        assertTrue(new File(files.get(1)).getName().startsWith(title + "-2026-01-04_00-00-00"));
         try (aswf8.AswfReader first = aswf8.AswfReader.open(files.get(0));
              aswf8.AswfReader second = aswf8.AswfReader.open(files.get(1))) {
             assertEquals(15, first.mask());
@@ -181,6 +185,7 @@ public class SpectrogramDeviceTest {
         try (FileOutputStream stream = new FileOutputStream(txt)) {
             stream.write(text.toString().getBytes(StandardCharsets.UTF_8));
         }
+        int oldCharts = SpectrogramUIViewState.instance.chartMask;
         data.clear();
         try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
             CountDownLatch loaded = new CountDownLatch(1);
@@ -193,14 +198,17 @@ public class SpectrogramDeviceTest {
             screen.recreate();
             screen.onActivity(a -> {
                 SpectrogramUIViewState.instance.sbin = 2;
-                SpectrogramUIViewState.instance.chartMask = 15;
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                plot.rates().charts.select(SpectrogramChartsView.RATES);
                 AtomSpectraSpectrogramData.notifyUpdated(a);
             });
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             screen.recreate();
-            assertEquals(15, SpectrogramUIViewState.instance.chartMask);
+            assertEquals(SpectrogramChartsView.RATES, SpectrogramUIViewState.instance.chartMask);
             assertEquals(3, data.rowCount());
         } finally {
+            SpectrogramUIViewState.instance.chartMask = oldCharts;
+            PrefHelper.getASSharedPreferences(app).edit().putInt(SpectrogramUIViewState.CHARTS, oldCharts).apply();
             txt.delete();
         }
     }

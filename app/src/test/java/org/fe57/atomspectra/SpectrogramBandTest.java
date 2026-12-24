@@ -34,11 +34,24 @@ public class SpectrogramBandTest {
     @Test public void nonMonotoneGridAndDisplayTransforms() {
         SpectrogramBand band = new SpectrogramBand(true, 1, 1);
         assertEquals(8, band.rate(new long[]{3, 10, 5}, 1, new double[]{1, -2, 1}), 0);
-        assertEquals(4, SpectrogramChartsView.scaled(0, 4, AtomSpectraSpectrogramView.SCALE_LIN), 0);
-        assertEquals(2, SpectrogramChartsView.scaled(1, 4, AtomSpectraSpectrogramView.SCALE_SQRT), 0);
-        assertEquals(Math.log(5), SpectrogramChartsView.scaled(0, 4, AtomSpectraSpectrogramView.SCALE_LOG), 1e-12);
-        assertEquals(0, SpectrogramChartsView.scaled(1, 0, AtomSpectraSpectrogramView.SCALE_LOG), 0);
-        assertEquals(-8, SpectrogramChartsView.scaled(SpectrogramChartsView.ALT, -8, AtomSpectraSpectrogramView.SCALE_LOG), 0);
+    }
+
+    @Test public void chartScaleDependsOnFractionOfAxisNotPhysicalUnits() {
+        for (int type : new int[]{SpectrogramChartsView.ALL, SpectrogramChartsView.PEAK,
+                SpectrogramChartsView.BAND, SpectrogramChartsView.DOSE, SpectrogramChartsView.COMP}) {
+            for (double high : new double[]{.08, .5, 200, 3000}) {
+                double v = high / 4;
+                assertEquals(.25, SpectrogramChartsView.fraction(type, v, 0, high, "lin"), 1e-12);
+                assertEquals(.5, SpectrogramChartsView.fraction(type, v, 0, high, "sqrt"), 1e-12);
+                assertEquals(Math.log(64.75) / Math.log(256),
+                        SpectrogramChartsView.fraction(type, v, 0, high, "log"), 1e-12);
+                assertEquals(0, SpectrogramChartsView.fraction(type, 0, 0, high, "log"), 0);
+                assertEquals(1, SpectrogramChartsView.fraction(type, high, 0, high, "log"), 1e-12);
+            }
+        }
+        assertEquals(0, SpectrogramChartsView.fraction(SpectrogramChartsView.DOSE, 0, 0, 0, "log"), 0);
+        assertEquals(.25, SpectrogramChartsView.fraction(SpectrogramChartsView.ALT, -8, -10, -2, "log"), 0);
+        assertEquals(.5, SpectrogramChartsView.fraction(SpectrogramChartsView.ALL, 15, 10, 30, "sqrt"), 0);
     }
 
     @Test public void usbDriverCannotIdentifyASpecificInstrument() {

@@ -3,7 +3,6 @@
     <string name="spg_saved">ASWF saved to %1$s</string>
     <string name="spg_pending">ASWF retained at %1$s. Retry saving in spectrogram settings.</string>
     <string name="spg_copying">Copied %1$,d KiB</string>
-    <string name="spg_converting">Converting and verifying TXT · row %1$,d</string>
     <string name="spg_checking">Checking file %1$d…</string>
     <string name="spg_heap">Not enough memory to display the spectrogram.</string>
     <string name="spg_partial">Unfinished recording. Showing intact rows only.</string>
@@ -11,7 +10,6 @@
     <string name="spg_incompatible">Different detectors or calibrations. Export separate ranges.</string>
     <string name="spg_no_time">No rows with positive duration.</string>
     <string name="spg_uncalibrated">No compatible energy calibration for spectrum export.</string>
-    <string name="spg_combined">Save both in one BecqMoni XML file</string>
     <string name="spg_checking_row">Verifying ASWF · row %1$,d</string>
     <string name="spg_duplicates">Duplicate rows are shown and counted once per selection.</string>
     <string name="spg_gaps">Missing row numbers in ASWF.</string>

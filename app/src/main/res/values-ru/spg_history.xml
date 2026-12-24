@@ -15,10 +15,7 @@
     <string name="spg_cache_removed">Кэш обзора удалён. Записи сохранены.</string>
     <string name="spg_order">Подтвердите порядок файлов</string>
     <string name="spg_order_message">Часть отметок времени неизвестна. Использовать этот порядок? Чтобы изменить его, отмените открытие и выберите файлы по порядку.\n\n%1$s</string>
-    <string name="spg_range_limits">Первая и последняя строки (1–%1$d)</string>
     <string name="spg_bad_range">Строка вне записи</string>
-    <string name="spg_select_all">Выделить всё</string>
-    <string name="spg_as_background">Выделить фон</string>
     <string name="spg_check_progress">Проверка ASWF · %1$d%%</string>
     <string name="spg_close_view">Закрыть просмотр</string>
     <string name="spg_preview_progress">Расчёт спектра · %1$d%%</string>

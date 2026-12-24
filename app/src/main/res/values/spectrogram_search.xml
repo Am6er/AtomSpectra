@@ -3,14 +3,10 @@
     <string name="spg_rate_mean">Mean</string>
     <string name="spg_rate_peak">Peak</string>
     <string name="spg_rate_value">%1$.2f cps</string>
-    <string name="spg_expand">Expand spectrum to full screen</string>
     <string name="spg_rates_show">Show rate chart on the right</string>
     <string name="spg_rates_hide">Hide rate chart on the right</string>
     <string name="spg_visible_peak">Peak on screen</string>
-    <string name="spg_mode_scale">%1$s\n%2$s cps</string>
-    <string name="spg_compact_scale">%1$s–%2$s cps</string>
     <string name="spg_clear_bg">Clear background selection</string>
-    <string name="spg_loading_bg">BG…</string>
     <string name="spg_window_limit">Recording too large for one screen. Select a range by row number.</string>
     <string name="search_title">Find events</string>
     <string name="search_result">Events · %1$d</string>

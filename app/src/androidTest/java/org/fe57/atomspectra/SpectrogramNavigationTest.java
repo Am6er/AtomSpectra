@@ -50,6 +50,41 @@ public class SpectrogramNavigationTest {
         assertEquals(0, AtomSpectraSpectrogramView.channelGroup(128, 174, .5f));
     }
 
+    @Test public void autoRangeCanIncludeOffscreenChannels() {
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        boolean oldCrop = state.visibleChannelsOnly;
+        int portrait = state.cbinPortrait, landscape = state.cbinLandscape;
+        try {
+            AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+            data.addWindowSegment(Uri.EMPTY, 8, 0);
+            long[] counts = new long[1024];
+            counts[1] = 5;
+            counts[1010] = 19;
+            data.addDelta(counts, 1, 1000, new double[]{0,1}, RowTelemetry.EMPTY);
+            data.addDelta(counts, 0, 1000, new double[]{0,1}, RowTelemetry.EMPTY);
+            state.onNewRecording("");
+            AtomSpectraSpectrogramView.SelectionBound zero = AtomSpectraSpectrogramView.SelectionBound.zeroIndex();
+            state.setSelection(zero, zero, zero, zero);
+            state.fitChannels = false;
+            state.cbinPortrait = state.cbinLandscape = 1;
+            instrumentation.runOnMainSync(() -> {
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                plot.layout(0, 0, 640, 750);
+                plot.renderSpectrogram(data.takeSnapshot(), state, false);
+                assertTrue(plot.getVisibleEndChannel() < 1010);
+                state.visibleChannelsOnly = false;
+                assertEquals(19, plot.visibleMaximum(), .001);
+                state.visibleChannelsOnly = true;
+                assertEquals(5, plot.visibleMaximum(), .001);
+            });
+        } finally {
+            state.visibleChannelsOnly = oldCrop;
+            state.cbinPortrait = portrait;
+            state.cbinLandscape = landscape;
+            state.onNewRecording("");
+        }
+    }
+
     @Test public void coarseChannelGroupsFillPlotAndMatchTouchesAfterResize() throws Exception {
         File file = new File(app.getCacheDir(), "width-" + System.nanoTime() + ".aswf");
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
@@ -83,7 +118,7 @@ public class SpectrogramNavigationTest {
                     assertEquals(0, state.horizontalOffsetPx);
                     assertEquals(0, plot.getVisibleStartChannel());
                     assertEquals(31, plot.getVisibleEndChannel());
-                    int x = width * 9 / 10;
+                    int x = (width - plot.rates().width) * 9 / 10;
                     assertEquals(3, plot.channelBinAt(x));
                     assertNotEquals(android.graphics.Color.BLACK, image.getPixel(x, 300));
                     image.recycle();
@@ -167,8 +202,13 @@ public class SpectrogramNavigationTest {
             }
             SpectrogramMemory.reset();
             SpectrogramLevels levels = new SpectrogramLevels();
+            levels.window(source, 0, 586, 66, token, ignored -> {}, true);
+            assertEquals(33, levels.pinchBin(source.snapshot().get(0), 29, Integer.MAX_VALUE));
+            assertEquals(11, levels.pinchBin(source.snapshot().get(0), 13, Integer.MAX_VALUE));
+            assertEquals(3, levels.pinchBin(source.snapshot().get(0), 3, Integer.MAX_VALUE));
+            assertEquals(29, levels.pinchBin(source.snapshot().get(0), 29, 0));
             levels.window(source, 0, 586, 28, token, ignored -> {}, true);
-            for (int[] query : new int[][]{{0, 586, 28}, {0, 586, 14}, {70, 324, 7},
+            for (int[] query : new int[][]{{0, 586, 66}, {0, 586, 33}, {0, 586, 11}, {0, 586, 28}, {0, 586, 14}, {70, 324, 7},
                     {24, 126, 6}, {0, 222, 6}, {60, 419, 6}, {293, 293, 6},
                     {87, 198, 1}, {183, 210, 1}, {182, 212, 2}, {76, 254, 1},
                     {267, 319, 1}, {294, 180, 1}, {0, 586, 1}}) {
@@ -192,6 +232,8 @@ public class SpectrogramNavigationTest {
                         assertArrayEquals(before.getSpectrogram().get(j), after.getSpectrogram().get(j), 0);
                         assertEquals(before.chart.get(j).total, after.chart.get(j).total, 0);
                         assertEquals(before.chart.get(j).gap, after.chart.get(j).gap);
+                        assertArrayEquals(before.chart.get(j).peaks, after.chart.get(j).peaks, 0);
+                        assertEquals(before.chart.get(j).peakOffset, after.chart.get(j).peakOffset);
                     }
                 }
                 if (bin == 1 && start == 76) {
@@ -269,6 +311,10 @@ public class SpectrogramNavigationTest {
     }
 
     @Test public void openFittedZoomAndReachPartialLastGroup() throws Exception {
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        boolean previousAuto = prefs.getBoolean(SpectrogramUIViewState.AUTO_RANGE, false);
+        // This scenario checks that the fixed scale survives both zoom and paging.
+        prefs.edit().putBoolean(SpectrogramUIViewState.AUTO_RANGE, false).apply();
         model.clear();
         int count = 263699;
         File file = new File(app.getCacheDir(), "fit-" + System.nanoTime() + ".aswf");
@@ -299,7 +345,7 @@ public class SpectrogramNavigationTest {
                 screen.onActivity(a -> {
                     assertEquals(4, state.sbin);
                     assertEquals(ceiling, state.colorCeiling, 0);
-                    a.findViewById(R.id.spgLast).performClick();
+                    a.findViewById(R.id.spgNext).performLongClick();
                 });
                 waitForPage(4, count);
                 screen.onActivity(a -> {
@@ -316,6 +362,8 @@ public class SpectrogramNavigationTest {
                 });
             }
         } finally {
+            prefs.edit().putBoolean(SpectrogramUIViewState.AUTO_RANGE, previousAuto).apply();
+            SpectrogramUIViewState.instance.autoRange = previousAuto;
             model.clear();
             file.delete();
         }
@@ -369,7 +417,7 @@ public class SpectrogramNavigationTest {
                     a.onBackPressed();
                     assertFalse(plot.sliceArmed());
                     assertFalse(a.isFinishing());
-                    assertFalse(a.findViewById(R.id.spgPeaks).isLongClickable());
+                    assertFalse(a.findViewById(R.id.spgMore).isLongClickable());
                     plot.armSlice(false);
                     touch(plot, MotionEvent.ACTION_DOWN, x, y);
                     touch(plot, MotionEvent.ACTION_CANCEL, x, y);
@@ -386,7 +434,7 @@ public class SpectrogramNavigationTest {
                     assertTrue(restored.getSnapshot().globalRow(restored.getVisibleStartRow()) <= restored.sliceFirst());
                     assertTrue(restored.getSnapshot().globalRow(restored.getVisibleEndRow()) >= restored.sliceLast());
                     a.findViewById(R.id.buttonPreviewToggle).performClick();
-                    a.findViewById(R.id.sliceClear).performClick();
+                    a.clearRegion(false);
                     assertFalse(state.fgSelected);
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
                     plot.centerOn(plot.getSnapshot().atRow(0));
@@ -500,9 +548,9 @@ public class SpectrogramNavigationTest {
                 assertEquals(anchor, moved.globalRow(plot.getFgLeftHandleRow()));
                 state.setSbin(1, PrefHelper.getASSharedPreferences(a));
                 state.fgRightBound = state.fgLeftBound;
-                android.view.View latest = a.findViewById(R.id.spgLast);
+                android.view.View latest = a.findViewById(R.id.spgNext);
                 assertTrue(latest.isShown());
-                latest.performClick();
+                latest.performLongClick();
             });
             waitForMove(middle);
             screen.recreate();

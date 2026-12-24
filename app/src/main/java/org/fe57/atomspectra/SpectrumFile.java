@@ -31,17 +31,21 @@ public abstract class SpectrumFile {
     protected final ArrayList<Spectrum> spectrumList = new ArrayList<>();
     protected Spectrum backgroundSpectrum = null;
     protected int channelCompression = 1;
-    private boolean exactCalibration;
+    private boolean spectrogramExport;
 
     // Spectrogram selections keep the full binary64 scale. The standard
     // file workflow retains its existing device-equivalence formatter.
     final SpectrumFile forSpectrogram() {
-        exactCalibration = true;
+        spectrogramExport = true;
         return this;
     }
 
+    protected final boolean isSpectrogramExport() {
+        return spectrogramExport;
+    }
+
     protected final String coefficient(double value) {
-        return exactCalibration ? Double.toString(value) : Calibration.serializeCoefficient(value);
+        return spectrogramExport ? Double.toString(value) : Calibration.serializeCoefficient(value);
     }
     private static final String TAG = SpectrumFile.class.getSimpleName();
 

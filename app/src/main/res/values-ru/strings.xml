@@ -404,7 +404,7 @@
     <string name="file_atomspectra_spectrogram_prefix">Spectrogram</string>
 
     <string name="ask_select_histogram">Выбрать спектр</string>
-    <string name="ask_select_spectrogram">Спектрограммы ASWF и TXT</string>
+    <string name="ask_select_spectrogram">Спектрограммы</string>
     <string name="ask_select_calibration">Выбрать файл калибровки</string>
     <string name="ask_spectrum_suffix">Выберите суффикс для спектра</string>
     <string name="ask_export_bqmoni">Суффикс для экспорта в Becquerel Monitor</string>
@@ -624,8 +624,8 @@
     <string name="map_tile_provider_osm">OpenStreetMap</string>
     <string name="map_tile_provider_custom">Свой URL</string>
     <string name="spectrogram_row_count">Строк: %1$d</string>
-    <string name="spectrogram_delta_off">Дельта: выкл</string>
-    <string name="spectrogram_delta_interval">Дельта: %1$d с</string>
+    <string name="spectrogram_delta_off">Δ выкл.</string>
+    <string name="spectrogram_delta_interval">Δ %1$d с</string>
     <string name="spectrogram_gap_label">пропуск: %1$s</string>
     <string name="spectrogram_compact_gaps">Компактные пропуски</string>
     <string name="spectrogram_gap_duration_days_hours">%1$dд %2$dч</string>
@@ -641,14 +641,7 @@
     <string name="spectrogram_preview_toggle">Показать или скрыть предпросмотр спектра</string>
     <string name="spectrogram_spectrum_exporting_dialog_title">Экспорт спектра…</string>
     <string name="spectrogram_spectrum_exporting_dialog_default_message">Экспорт…</string>
-    <string name="spectrogram_spectrum_export_dialog_title">Сохранить спектр</string>
-    <string name="spectrogram_spectrum_export_dialog_message">Выберите спектры и укажите имена файлов.</string>
-    <string name="spectrogram_spectrum_export_bg_name_hint">Имя фонового спектра</string>
-    <string name="spectrogram_spectrum_export_fg_name_hint">Имя основного спектра</string>
-    <string name="spectrogram_spectrum_export_bg_name_default">фон</string>
-    <string name="spectrogram_spectrum_export_fg_name_default">объект</string>
     <string name="spectrogram_spectrum_export_name_empty_error">Имя спектра не может быть пустым</string>
-    <string name="spectrogram_spectrum_export_nothing_selected_error">Выберите хотя бы один спектр для экспорта</string>
     <string name="spectrogram_spectrum_export_name_invalid_char">Символ недопустим в именах файлов</string>
     <string name="spectrogram_spectrum_export_save_success">Файл %1$s сохранен</string>
     <string name="spectrogram_spectrum_export_save_error">ОШИБКА: %1$s не сохранен. %2$s</string>
@@ -843,7 +836,7 @@
     </string>
     <string name="help_text_part8"><big><annotation foreground="caption">8. Сохранение и отображение спектрограмм:</annotation></big>\n
         \tДельта - разница между двумя последовательными состояниями набираемого спектра. Спектрограмма - список, состоящий из последовательности дельт набираемого спектра. Таким образом, спектрограмма позволяет изучать динамику изменения спектра во времени.\n
-        \t- Для сохранения спектрограммы с заданным интервалом времени (длительностью дельты) необходимо установить интервал записи более нуля в параметре <annotation foreground="parameter">Сохр. дельту кажд. N с</annotation> в <annotation foreground="parameter">Спектрограмма</annotation> → <annotation foreground="parameter">Настройки</annotation>. Запись новой спектрограммы начинается каждый раз при начале записи спектра. Имя файла спектрограммы имеет шаблон Spectrogram-«описание-спектра»-«дата_время-начала-записи».txt\n
+        \t- Для сохранения спектрограммы с заданным интервалом времени (длительностью дельты) необходимо установить интервал записи более нуля в параметре <annotation foreground="parameter">Сохр. дельту кажд. N с</annotation> в <annotation foreground="parameter">Спектрограмма</annotation> → <annotation foreground="parameter">Настройки</annotation>. Запись новой спектрограммы начинается каждый раз при начале записи спектра. Имя файла ASWF содержит название и дату начала записи. В настройках спектрограммы можно задать своё название. По умолчанию используется суффикс спектра, а если он стандартный — имя прибора.\n
         \t- Просмотреть записываемую в данный момент спектрограмму можно командой <annotation foreground="parameter">Просмотр</annotation> в подменю <annotation foreground="parameter">Спектрограмма</annotation>. Первая строка спектрограммы отображается по истечении первого интервала записи.\n
         \t- В меню <annotation foreground="parameter">Спектрограмма</annotation> выберите <annotation foreground="parameter">Открыть спектрограмму…</annotation>. Можно выбрать вместе файлы ASWF и TXT. Приложение преобразует TXT в ASWF и сохранит исходный файл. Если подключён тот же прибор и сбор остановлен, для совместимых записей доступна команда <annotation foreground="parameter">Продолжить запись…</annotation>.\n
         \t- В окне спектрограммы в меню можно выбрать цветовую палитру, шкалу значений (цвета) и показ фонового спектра. Эти настройки сохраняются при перезапуске программы.\n

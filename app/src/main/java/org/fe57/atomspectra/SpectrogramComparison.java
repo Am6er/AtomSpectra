@@ -5,6 +5,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.util.AttributeSet;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.widget.AppCompatTextView;
@@ -13,38 +14,43 @@ import androidx.core.widget.TextViewCompat;
 /** Same modes for the full-screen comparison and the inline slice preview. */
 public final class SpectrogramComparison extends LinearLayout {
     enum Mode {
-        OVERLAY(R.string.spg_overlay), DIFFERENCE(R.string.spg_difference), SLICE(R.string.event_sliced);
+        OVERLAY(R.string.spv_both), DIFFERENCE(R.string.spv_difference),
+        SLICE(R.string.event_sliced), BACKGROUND(R.string.event_bg);
         final int label;
         Mode(int label) { this.label = label; }
     }
 
     private final float density = getResources().getDisplayMetrics().density;
     private Mode selected;
+    private static final Mode[] ORDER = {Mode.OVERLAY, Mode.SLICE, Mode.BACKGROUND, Mode.DIFFERENCE};
+
+    View button(Mode mode) {
+        for (int i = 0; i < ORDER.length; i++) if (ORDER[i] == mode) return getChildAt(i);
+        throw new IllegalArgumentException("Unknown comparison mode");
+    }
 
     public SpectrogramComparison(Context context, AttributeSet attrs) {
         super(context, attrs);
         setOrientation(HORIZONTAL);
         setBaselineAligned(false);
-        for (Mode mode : Mode.values()) {
+        for (Mode mode : ORDER) {
             AppCompatTextView button = new AppCompatTextView(context);
             button.setText(mode.label);
             button.setGravity(Gravity.CENTER);
             button.setFocusable(true);
-            // In landscape the preview shares the width with both the chart and the waterfall.
-            button.setMaxLines(getResources().getConfiguration().orientation
-                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE ? 2 : 1);
+            button.setMaxLines(1);
+            button.setEllipsize(android.text.TextUtils.TruncateAt.END);
             button.setIncludeFontPadding(false);
-            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(button, 10, 14, 1, TypedValue.COMPLEX_UNIT_SP);
-            LayoutParams params = new LayoutParams(0, Math.round(44 * density), mode == Mode.SLICE ? .72f : 1);
-            int gap = Math.round(2 * density);
-            params.setMargins(gap, gap, gap, gap);
+            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(button, 10, 13, 1, TypedValue.COMPLEX_UNIT_SP);
+            LayoutParams params = new LayoutParams(0, Math.round(44 * density), 1);
             addView(button, params);
         }
     }
 
     void bind(Mode initial, ProgressCallback<Mode> listener) {
-        for (Mode mode : Mode.values()) {
-            getChildAt(mode.ordinal()).setOnClickListener(v -> {
+        for (int i = 0; i < ORDER.length; i++) {
+            Mode mode = ORDER[i];
+            getChildAt(i).setOnClickListener(v -> {
                 select(mode);
                 listener.accept(mode);
             });
@@ -57,12 +63,18 @@ public final class SpectrogramComparison extends LinearLayout {
         selected = mode;
         for (int i = 0; i < getChildCount(); i++) {
             TextView button = (TextView) getChildAt(i);
-            boolean active = i == mode.ordinal();
+            boolean active = ORDER[i] == mode;
             button.setSelected(active);
             GradientDrawable shape = new GradientDrawable();
-            shape.setCornerRadius(9 * density);
-            shape.setColor(active ? 0xff195157 : 0xff22292c);
+            shape.setColor(active ? 0xff19262c : 0xff101416);
             button.setBackground(shape);
+            if (active && android.os.Build.VERSION.SDK_INT >= 23) {
+                android.graphics.drawable.LayerDrawable underline = new android.graphics.drawable.LayerDrawable(
+                        new android.graphics.drawable.Drawable[]{shape, new android.graphics.drawable.ColorDrawable(0xff33b5e5)});
+                underline.setLayerHeight(1, Math.max(1, Math.round(2 * density)));
+                underline.setLayerGravity(1, Gravity.BOTTOM | Gravity.FILL_HORIZONTAL);
+                button.setBackground(underline);
+            }
             button.setTextColor(active ? 0xff68e0ea : 0xffb5c3c9);
         }
     }

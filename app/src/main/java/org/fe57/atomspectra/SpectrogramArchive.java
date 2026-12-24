@@ -15,6 +15,7 @@ import java.util.List;
 final class SpectrogramArchive {
     static final class Part {
         final File file;
+        String displayName;
         final int version;
         volatile long count;
         long first;

@@ -24,14 +24,14 @@ final class SpectrogramDisplay {
     private CancellationToken pending, detail;
     private SpectrogramArchive source;
     private long loadingFirst, loadingLast;
-    private final TextView button;
+
     private final int[] modes = {R.string.event_signal, R.string.event_change, R.string.event_maxima};
 
     SpectrogramDisplay(AtomSpectraSpectrogram activity, AtomSpectraSpectrogramView plot, Runnable refresh) {
         this.activity = activity;
         this.plot = plot;
         this.refresh = refresh;
-        button = activity.findViewById(R.id.spgPeaks);
+
     }
 
     private String str(int id, Object... args) {
@@ -45,7 +45,7 @@ final class SpectrogramDisplay {
         plot.stopMotion();
         plot.cancelSlice();
         String[] actions = {str(modes[0]), str(modes[1]), str(modes[2]),
-                str(state.showRates ? R.string.spg_rates_hide : R.string.spg_rates_show),
+                str(state.chartMask == SpectrogramChartsView.RATES ? R.string.spg_rates_hide : R.string.spg_rates_show),
                 str(R.string.spg_visible_peak)};
         actions[state.projection.mode] += "   ✓";
         double peak = plot.visiblePeakRate();
@@ -61,7 +61,10 @@ final class SpectrogramDisplay {
                             else { showBackground(); refresh.run(); }
                             break;
                         case 2: change(SpectrogramProjection.PEAKS); break;
-                        case 3: state.showRates = !state.showRates; refresh.run(); break;
+                        case 3:
+                            plot.rates().charts.select(state.chartMask == SpectrogramChartsView.RATES
+                                    ? 0 : SpectrogramChartsView.RATES);
+                            break;
                         case 4:
                             long row = plot.visiblePeak();
                             if (row >= 0) activity.openPeak(row);
@@ -244,9 +247,6 @@ final class SpectrogramDisplay {
                     loadReference(page.source, bg);
             }
         }
-        int label = pending != null ? R.string.spg_loading_bg : R.string.spg_mode;
-        if (!button.getText().toString().equals(str(label))) button.setText(label);
-        button.setContentDescription(str(R.string.spg_mode) + " · " + str(modes[state.projection.mode]));
     }
 
     private void loadReference(SpectrogramArchive archive, Interval range) {
@@ -297,7 +297,7 @@ final class SpectrogramDisplay {
     }
 
     SpectrogramCompareDialog.State retain() {
-        return comparison != null && comparison.visible() ? comparison.state : null;
+        return comparison != null && comparison.visible() ? comparison.retain() : null;
     }
 
     void close() {

@@ -3,6 +3,8 @@ package org.fe57.atomspectra;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.net.Uri;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 
 import java.io.File;
 import java.io.IOException;
@@ -22,6 +24,11 @@ final class SpectrogramLoader {
     private final List<File> staged = new ArrayList<>();
     private final List<File> converted = new ArrayList<>();
     private AlertDialog dialog;
+    private SpectrogramSheet importSheet;
+    private ProgressBar importBar;
+    private TextView importNote;
+    private boolean importPhase, verifying;
+    private long importRows, importTotal, lastImportUpdate;
     private Runnable done;
     private Runnable success;
     private SpectrogramArchive archive;
@@ -58,7 +65,8 @@ final class SpectrogramLoader {
             if (lease != null) lease.restore(activity, token);
             List<String> names = new ArrayList<>();
             for (Uri uri : uris) {
-                names.add(uri.getLastPathSegment());
+                String rawName = SpectrogramStorage.displayName(activity, uri);
+                names.add(rawName);
                 token.check();
                 boolean direct = "file".equals(uri.getScheme());
                 File local = direct ? new File(uri.getPath()) : SpectrogramStorage.copy(activity, uri, token,
@@ -70,12 +78,15 @@ final class SpectrogramLoader {
                 if (legacy) {
                     if (localSeries) throw new IOException("Expected an ASWF recording");
                     importing = true;
-                    File dest = SpectrogramStorage.newConversion(activity);
-                    progress(R.string.spg_converting, 0);
-                    File temporary = new File(dest.getPath() + ".converting");
+                    importProgress(false, 0, 0);
+                    File temporary = SpectrogramStorage.conversionStage(activity);
                     staged.add(temporary);
-                    verified = AtomTxtConverter.convert(local, temporary, token, n -> progress(R.string.spg_converting, n));
+                    verified = AtomTxtConverter.convert(local, temporary, token, new AtomTxtConverter.ConversionProgress() {
+                        @Override public void converting(long rows) { importProgress(false, rows, 0); }
+                        @Override public void verifying(long rows, long total) { importProgress(true, rows, total); }
+                    });
                     token.check();
+                    File dest = SpectrogramStorage.newConversion(activity, uri, rawName, local);
                     if (dest.exists() || !temporary.renameTo(dest)) throw new IOException("Cannot publish conversion");
                     staged.remove(temporary);
                     converted.add(dest);
@@ -83,10 +94,20 @@ final class SpectrogramLoader {
                     if (!direct && staged.remove(local)) SpectrogramStorage.discard(local);
                     local = dest;
                     version = 8;
+                    activity.runOnUiThread(() -> {
+                        if (token.isCancelled() || !running || !importPhase) return;
+                        importPhase = false;
+                        message = activity.getString(R.string.spectrogram_loading_dialog_title);
+                        if (!detached) {
+                            dismissDialogs();
+                            showProgress();
+                        }
+                    });
                 }
                 progress(R.string.spg_checking, archive.parts.size() + 1);
                 SpectrogramArchive.Part part = new SpectrogramArchive.Part(local, version, token,
                         n -> progress(R.string.spg_checking_row, n), verified, uris.size() == 1 || localSeries);
+                part.displayName = rawName;
                 part.owned = !direct && !legacy;
                 archive.parts.add(part);
             }
@@ -162,7 +183,7 @@ final class SpectrogramLoader {
 
     void detach() {
         detached = true;
-        if (dialog != null) dialog.dismiss();
+        dismissDialogs();
         dialog = null;
         success = done = null;
     }
@@ -194,10 +215,65 @@ final class SpectrogramLoader {
     }
 
     private void showProgress() {
+        if (importPhase) {
+            showImportProgress();
+            return;
+        }
         dialog = new AlertDialog.Builder(activity).setTitle(R.string.spectrogram_loading_dialog_title)
                 .setMessage(message)
                 .setNegativeButton(android.R.string.cancel, (d, w) -> cancel())
                 .setOnCancelListener(d -> cancel()).show();
+    }
+
+    private void dismissDialogs() {
+        if (dialog != null) dialog.dismiss();
+        if (importSheet != null) importSheet.dismiss();
+        dialog = null;
+        importSheet = null;
+        importBar = null;
+        importNote = null;
+    }
+
+    private void showImportProgress() {
+        dismissDialogs();
+        importSheet = new SpectrogramSheet(activity, R.string.water_import);
+        importNote = importSheet.note("");
+        importNote.setTextSize(14);
+        importBar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        importBar.setMax(1000);
+        importSheet.add(importBar);
+        importSheet.cancelButton();
+        importSheet.setOnCancelListener(d -> cancel());
+        updateImportProgress();
+        importSheet.show();
+    }
+
+    private void updateImportProgress() {
+        if (importNote == null || importBar == null) return;
+        importNote.setText(verifying ? activity.getString(R.string.water_verify, importRows, importTotal)
+                : activity.getString(R.string.water_convert, importRows));
+        // The TXT row count is unknown until conversion completes.
+        importBar.setIndeterminate(!verifying || importTotal <= 0);
+        if (verifying && importTotal > 0) {
+            importBar.setProgress(500 + (int)(500.0 * Math.min(importRows, importTotal) / importTotal));
+        }
+    }
+
+    private void importProgress(boolean verify, long rows, long total) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (rows != 0 && rows != total && now - lastImportUpdate < 150) return;
+        lastImportUpdate = now;
+        activity.runOnUiThread(() -> {
+            if (token.isCancelled() || !running) return;
+            boolean first = !importPhase;
+            importPhase = true;
+            verifying = verify;
+            importRows = rows;
+            importTotal = total;
+            if (detached) return;
+            if (first || importSheet == null || !importSheet.isShowing()) showImportProgress();
+            else updateImportProgress();
+        });
     }
 
     private void run(Job job) {
@@ -215,7 +291,8 @@ final class SpectrogramLoader {
         activity.runOnUiThread(() -> {
             if (detached) { deferred = action; return; }
             running = false;
-            if (dialog != null) dialog.dismiss();
+            dismissDialogs();
+            importPhase = false;
             if (token.isCancelled() || activity.isFinishing() || activity.isDestroyed()) finish();
             else action.run();
         });
@@ -227,6 +304,7 @@ final class SpectrogramLoader {
         lastUpdate = now;
         activity.runOnUiThread(() -> {
             if (token.isCancelled() || !running) return;
+            if (importPhase) return;
             message = progressMessage(id, value);
             if (dialog != null && dialog.isShowing()) dialog.setMessage(message);
         });
@@ -234,7 +312,7 @@ final class SpectrogramLoader {
 
     void cancel() {
         token.cancel();
-        if (dialog != null) dialog.dismiss();
+        dismissDialogs();
         if (!running) finish();
     }
 
@@ -246,7 +324,10 @@ final class SpectrogramLoader {
 
     private void finish() {
         if (lease != null) lease.close();
-        for (File file : staged) SpectrogramStorage.discard(file);
+        for (File file : staged) {
+            if (converted.contains(file)) SpectrogramStorage.abandonConversion(activity, file);
+            else SpectrogramStorage.discard(file);
+        }
         staged.clear();
         if (done != null) done.run();
         done = null;

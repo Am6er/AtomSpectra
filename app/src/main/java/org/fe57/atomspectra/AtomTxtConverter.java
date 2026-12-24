@@ -183,7 +183,21 @@ final class AtomTxtConverter implements Closeable {
     /** The caller owns a fresh staging directory. Never remove an existing destination. */
     static SpectrogramReader.Bounds convert(File txt, File destination, CancellationToken token,
                         ProgressCallback<Long> progress) throws IOException {
+        return convert(txt, destination, token, new ConversionProgress() {
+            @Override public void converting(long rows) { progress.accept(rows); }
+            @Override public void verifying(long rows, long total) { progress.accept(rows); }
+        });
+    }
+
+    interface ConversionProgress {
+        void converting(long rows);
+        void verifying(long rows, long total);
+    }
+
+    static SpectrogramReader.Bounds convert(File txt, File destination, CancellationToken token,
+                                             ConversionProgress progress) throws IOException {
         boolean created = false, verified = false;
+        long total;
         SpectrogramReader.Bounds bounds = new SpectrogramReader.Bounds();
         try {
             try (AtomTxtConverter source = new AtomTxtConverter(new FileInputStream(txt));
@@ -199,11 +213,13 @@ final class AtomTxtConverter implements Closeable {
                     } catch (IOException | RuntimeException e) {
                         throw new IOException("FORMAT 3 #" + source.index + ": " + e.getMessage(), e);
                     }
-                    if (source.index % 100 == 0) progress.accept(source.index);
+                    if (source.index % 100 == 0) progress.converting(source.index);
                 }
                 token.check();
                 writer.complete();
+                total = source.index;
             }
+            progress.verifying(0, total);
             try (AtomTxtConverter source = new AtomTxtConverter(new FileInputStream(txt));
                  aswf8.AswfReader reader = aswf8.AswfReader.open(destination.getAbsolutePath())) {
                 if (!Arrays.equals(reader.baseline(), source.baseline) || !reader.isComplete())
@@ -217,12 +233,13 @@ final class AtomTxtConverter implements Closeable {
                             || !Arrays.equals(row.calibration, source.calibration)
                             || !Arrays.equals(row.fields.get(1), expected.fields.get(1)))
                         throw new IOException("FORMAT 3 #" + (row.index + 1) + ": verification failed");
-                    if (source.index % 100 == 0) progress.accept(source.index);
+                    if (source.index % 100 == 0) progress.verifying(source.index, total);
                 });
                 if (source.next() != null) throw new IOException("Missing converted rows");
                 bounds.rounded = source.rounded;
                 token.check();
             }
+            progress.verifying(total, total);
             verified = true;
             return bounds;
         } finally {

@@ -1,0 +1,27 @@
+<resources>
+    <string name="smenu_energy">Energy range</string>
+    <string name="smenu_search">Search events</string>
+    <string name="smenu_rows">Row grouping</string>
+    <string name="smenu_background">Show background</string>
+    <string name="smenu_gaps">Compact gaps</string>
+    <string name="smenu_map">Map</string>
+    <string name="smenu_close">Close recording</string>
+    <string name="smenu_follow">Go to end of recording</string>
+    <string name="smenu_slice">Select slice</string>
+    <string name="smenu_auto">Auto</string>
+    <string name="smenu_manual">Manual</string>
+    <string name="smenu_energy_value">%1$s–%2$s keV</string>
+    <string name="smenu_iron">Iron</string>
+    <string name="smenu_lime">Lime</string>
+    <string name="smenu_yellow">Yellow</string>
+    <string name="smenu_glow">Glow</string>
+    <string name="smenu_gray">Gray</string>
+    <string name="smenu_linear">Linear</string>
+    <string name="smenu_sqrt">Square root</string>
+    <string name="smenu_log">Logarithmic</string>
+    <string name="smenu_scale">Scale</string>
+    <string name="smenu_mean">Mean</string>
+    <string name="smenu_close_question">Close recording?</string>
+    <string name="smenu_close_note">The original file will remain in its folder.</string>
+    <string name="smenu_confirm">Close</string>
+</resources>

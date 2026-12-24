@@ -54,9 +54,9 @@ public class SpectrogramMaximaTest {
             List<Result> coarse = new ArrayList<>();
             SpectrogramBins.scanLevels(reader, 0, 4, new int[]{4, 2}, new CancellationToken(),
                     new SpectrogramBins.Sink[]{
-                            (c, s, g, a, b, t, gap, n, peaks, tail, total, offset) ->
+                            (c, s, g, a, b, t, dose, compensated, gap, n, peaks, tail, total, offset) ->
                                     coarse.add(new Result(peaks, tail, total, offset)),
-                            (c, s, g, a, b, t, gap, n, peaks, tail, total, offset) ->
+                            (c, s, g, a, b, t, dose, compensated, gap, n, peaks, tail, total, offset) ->
                                     fine.add(new Result(peaks, tail, total, offset))
                     });
             assertEquals(2, fine.size());
@@ -81,7 +81,7 @@ public class SpectrogramMaximaTest {
         try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
             Result[] result = {null};
             SpectrogramBins.scan(reader, 0, 4, 4, new CancellationToken(),
-                    (c, s, g, a, b, t, gap, n, peaks, tail, total, offset) ->
+                    (c, s, g, a, b, t, dose, compensated, gap, n, peaks, tail, total, offset) ->
                             result[0] = new Result(peaks, tail, total, offset));
             assertEquals(1006, result[0].total, 0);
             assertEquals(0, result[0].offset);
@@ -94,14 +94,14 @@ public class SpectrogramMaximaTest {
 
     @Test public void singleSourceRowsUseTheirOrdinaryRatesWithoutPeakArrays() throws Exception {
         SpectrogramBand.Rates sample = new SpectrogramBand.Rates(17, 1, row(7, 2, 4, 4),
-                new double[0], false, 4, null, 0, 0, 0);
+                new double[0], false, 4);
         assertEquals(4, sample.lastPeakWithoutTail, 0);
         assertEquals(17, sample.peakCps, 0);
         File file = recording(false);
         try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
             List<Result> result = new ArrayList<>();
             SpectrogramBins.scan(reader, 0, 4, 1, new CancellationToken(),
-                    (c, s, g, a, b, t, gap, n, peaks, tail, total, offset) ->
+                    (c, s, g, a, b, t, dose, compensated, gap, n, peaks, tail, total, offset) ->
                             result.add(new Result(peaks, tail, total, offset)));
             assertEquals(4, result.size());
             assertEquals(null, result.get(0).peaks);
@@ -125,7 +125,7 @@ public class SpectrogramMaximaTest {
         }
         try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
             SpectrogramBins.scan(reader, 0, 1, 2, new CancellationToken(),
-                    (c, s, g, a, b, t, gap, n, peaks, tail, total, offset) -> {
+                    (c, s, g, a, b, t, dose, compensated, gap, n, peaks, tail, total, offset) -> {
                         assertEquals(9, peaks[1], 0);
                         assertEquals(603, peaks[1023], 0);
                         assertEquals(3, tail, 0);

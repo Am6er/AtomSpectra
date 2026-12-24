@@ -11,7 +11,7 @@ final class SpectrogramBins {
 
     interface Sink {
         void add(long[] counts, double seconds, double[] calibration, long start, long end,
-                 RowTelemetry last, boolean gap, int rows, float[] peaks,
+                 RowTelemetry last, double dose, double compensated, boolean gap, int rows, float[] peaks,
                  float lastPeakWithoutTail, double peakCps, int peakOffset);
     }
 
@@ -26,6 +26,7 @@ final class SpectrogramBins {
     private int peakOffset;
     private double[] grid;
     private double duration;
+    private final SpectrogramDose doses = new SpectrogramDose();
     private int size;
     private long start, previous;
     private boolean gap, mixed;
@@ -72,7 +73,9 @@ final class SpectrogramBins {
             fine.begin(row.counts.length, row.calibration, row.startMillis);
             if (retainChannelPeaks && !fine.mixed) fine.addRawPeaks(row, fine.size);
             fine.size++;
-            fine.duration += SpectrogramReader.seconds(row.micros);
+            double seconds = SpectrogramReader.seconds(row.micros);
+            fine.duration += seconds;
+            if (collectPeaks) fine.doses.add(row.telemetry, seconds);
             fine.gap |= row.gapAfter(fine.previous);
             fine.previous = row.millis;
             double singleCounts = 0;
@@ -91,6 +94,7 @@ final class SpectrogramBins {
                     parent.begin(b.sums.length, b.grid, b.start);
                     int parentOffset = parent.size;
                     parent.duration += b.duration;
+                    parent.doses.merge(b.doses);
                     parent.size += b.size;
                     parent.gap |= b.gap;
                     parent.mixed |= b.mixed;
@@ -103,7 +107,7 @@ final class SpectrogramBins {
                 // Zooming in re-reads the original rows on either side of the change.
                 if (b.mixed) Arrays.fill(b.sums, 0);
                 sinks[i].add(b.sums, b.mixed ? 0 : b.duration, b.grid, b.start, row.millis, row.telemetry,
-                        b.gap || b.mixed, b.size,
+                        b.doses.dose(), b.doses.compensated(), b.gap || b.mixed, b.size,
                         i == levels.length - 1 && bins[i] == 1 ? null : b.peaks,
                         b.lastPeakWithoutTail, b.peakCps, b.peakOffset);
                 b.size = 0;
@@ -176,6 +180,7 @@ final class SpectrogramBins {
             grid = calibration.clone();
             start = first;
             duration = 0;
+            doses.clear();
             gap = false;
             mixed = false;
             peakCps = 0;
@@ -214,9 +219,9 @@ final class SpectrogramBins {
             page.addWindowSegment(Uri.fromFile(part.file), part.version, from, part.detector);
             try (SpectrogramReader reader = new SpectrogramReader(part.file, part.version)) {
                 if (reader.rows < to) throw new IOException("ASWF history changed");
-                scan(reader, from, to, bin, token, (counts, seconds, grid, first, last, telemetry, gap, n,
-                                                       peaks, lastPeakWithoutTail, peakCps, peakOffset) -> {
-                    page.addBin(bin, counts, seconds, grid, first, last, telemetry, gap, n,
+                scan(reader, from, to, bin, token, (counts, seconds, grid, first, last, telemetry,
+                        dose, compensated, gap, n, peaks, lastPeakWithoutTail, peakCps, peakOffset) -> {
+                    page.addBin(bin, counts, seconds, grid, first, last, telemetry, dose, compensated, gap, n,
                             peaks, lastPeakWithoutTail, peakCps, peakOffset);
                     processed[0] += n;
                     int percent = (int) Math.min(100, processed[0] * 100 / (stop - start));

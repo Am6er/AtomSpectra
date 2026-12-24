@@ -58,6 +58,8 @@ final class SpectrogramBand {
     /** One scalar per row, shared with snapshots while the live window moves. */
     static final class Rates {
         final double total;
+        // Already reduced by the file scanner for stride > 1. Keep last-row telemetry intact.
+        final double dose, compensated;
         final float lastGroupWithoutTail;
         /** Maximum per displayed channel group among the original rows in this time bin. */
         final float[] peaks;
@@ -71,12 +73,14 @@ final class SpectrogramBand {
         Rates(long total, double duration, long[] counts, double[] calibration, boolean gap,
               float lastGroupWithoutTail) {
             this(total, duration, counts, calibration, gap, lastGroupWithoutTail,
-                    null, lastGroupWithoutTail, duration > 0 ? total / duration : Double.NaN, 0);
+                    null, lastGroupWithoutTail, duration > 0 ? total / duration : Double.NaN, 0, Double.NaN, Double.NaN);
         }
 
         Rates(long total, double duration, long[] counts, double[] calibration, boolean gap,
               float lastGroupWithoutTail, float[] peaks, float lastPeakWithoutTail,
-              double peakCps, int peakOffset) {
+              double peakCps, int peakOffset, double dose, double compensated) {
+            this.dose = dose;
+            this.compensated = compensated;
             this.lastGroupWithoutTail = lastGroupWithoutTail;
             this.peaks = peaks == null ? null : peaks.clone();
             this.lastPeakWithoutTail = peaks == null ? lastGroupWithoutTail : lastPeakWithoutTail;
@@ -91,6 +95,8 @@ final class SpectrogramBand {
 
         private Rates(Rates original) {
             total = original.total;
+            dose = original.dose;
+            compensated = original.compensated;
             lastGroupWithoutTail = original.lastGroupWithoutTail;
             peaks = original.peaks;
             lastPeakWithoutTail = original.lastPeakWithoutTail;

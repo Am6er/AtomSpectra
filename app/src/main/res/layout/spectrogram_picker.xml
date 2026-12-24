@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/pickerContainer" android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical" android:focusableInTouchMode="true">
+    <LinearLayout android:id="@+id/pickerHeader" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:minHeight="58dp" android:gravity="center_vertical"
+        android:paddingStart="16dp" android:paddingEnd="8dp">
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:orientation="vertical">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="@string/ask_select_spectrogram" android:textSize="18sp" android:textColor="#ffffff" />
+            <TextView android:id="@+id/pickerLocation" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end"
+                android:textSize="13sp" android:textColor="#bcbcbc" />
+        </LinearLayout>
+        <Button android:id="@+id/pickerSort" style="@style/SpgPickerAction"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:paddingStart="6dp" android:paddingEnd="6dp" />
+    </LinearLayout>
+    <View android:layout_width="match_parent" android:layout_height="2dp" android:background="#33b5e5" />
+    <FrameLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginStart="12dp" android:layout_marginEnd="12dp">
+        <EditText android:id="@+id/pickerSearch" android:layout_width="match_parent"
+            android:layout_height="48dp" android:hint="@string/spg_search" android:singleLine="true"
+            android:inputType="textFilter" android:imeOptions="actionSearch" android:paddingStart="12dp" android:paddingEnd="44dp"
+            android:textSize="18sp" android:importantForAutofill="no" />
+        <ImageButton android:id="@+id/pickerClear" android:layout_width="44dp" android:layout_height="44dp"
+            android:layout_gravity="end" android:visibility="gone" android:src="@android:drawable/ic_menu_close_clear_cancel"
+            android:background="?android:attr/selectableItemBackground" android:contentDescription="@string/spg_ui_clear" />
+    </FrameLayout>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <ListView android:id="@+id/pickerList" android:layout_width="match_parent"
+            android:layout_height="match_parent" android:divider="#484848" android:dividerHeight="1dp" />
+        <TextView android:id="@+id/pickerEmpty" android:layout_width="match_parent"
+            android:layout_height="match_parent" android:gravity="center" android:textColor="#bcbcbc"
+            android:textSize="16sp" android:text="@string/spg_no_matches" />
+    </FrameLayout>
+    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#484848" />
+    <LinearLayout android:id="@+id/pickerPreview" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:focusable="true" android:visibility="gone"
+        android:background="?android:attr/selectableItemBackground">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:paddingStart="12dp" android:paddingEnd="12dp" android:gravity="center_vertical"
+            android:paddingTop="6dp" android:paddingBottom="6dp" android:minHeight="57dp">
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+                android:layout_weight="1" android:orientation="vertical">
+                <TextView android:id="@+id/pickerCaption" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:textSize="13sp" android:textColor="#bcbcbc" />
+                <TextView android:id="@+id/pickerName" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:textSize="14sp" android:textColor="#ffffff"
+                    android:maxLines="2" android:ellipsize="end" />
+            </LinearLayout>
+            <TextView android:layout_width="16dp" android:layout_height="wrap_content" android:gravity="end"
+                android:text="@string/spg_ui_arrow" android:textSize="22sp" android:textColor="#bcbcbc" android:importantForAccessibility="no" />
+        </LinearLayout>
+        <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#484848" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+        <Button android:id="@+id/pickerCancel" style="@style/SpgPickerAction" android:layout_weight="1"
+            android:text="@android:string/cancel" />
+        <View android:layout_width="1dp" android:layout_height="match_parent" android:background="#484848" />
+        <Button android:id="@+id/pickerFolder" style="@style/SpgPickerAction" android:layout_weight="1.4"
+            android:text="@string/spg_picker_folder" />
+        <View android:layout_width="1dp" android:layout_height="match_parent" android:background="#484848" />
+        <Button android:id="@+id/pickerOpen" style="@style/SpgPickerAction" android:layout_weight="1.15" />
+    </LinearLayout>
+</LinearLayout>

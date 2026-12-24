@@ -11,11 +11,12 @@ final class SpectrogramFrame {
     final ArrayList<List<Rate>> traces = new ArrayList<>();
 
     static final class Rate {
-        final double mean, peak;
+        final double mean, peak, dose, compensated;
         final int peakRow;
         final boolean gap;
 
-        Rate(AtomSpectraSpectrogramData.SegmentData s, int start, int end) {
+        Rate(AtomSpectraSpectrogramData.SegmentData s, int start, int end, SpectrogramDose doses) {
+            doses.clear();
             double counts = 0, duration = 0, best = -1;
             int row = start * s.stride;
             boolean broken = false;
@@ -24,6 +25,7 @@ final class SpectrogramFrame {
                 broken |= sample.gap;
                 double seconds = s.getDurations().get(i);
                 if (seconds <= 0) continue;
+                if (s.stride == 1) doses.add(s.getTelemetry(i), seconds);
                 counts += sample.total * seconds;
                 duration += seconds;
                 if (sample.peakCps > best) {
@@ -31,6 +33,9 @@ final class SpectrogramFrame {
                     row = i * s.stride + sample.peakOffset;
                 }
             }
+            // A pre-binned row already has separate valid exposure times for both dose rates.
+            dose = s.stride > 1 ? s.chart.get(start).dose : doses.dose();
+            compensated = s.stride > 1 ? s.chart.get(start).compensated : doses.compensated();
             mean = duration > 0 ? counts / duration : Double.NaN;
             peak = best;
             peakRow = row;
@@ -46,6 +51,7 @@ final class SpectrogramFrame {
         this.timeBin = timeBin;
         int width = (snapshot.channelCount() + channelBin - 1) / channelBin;
         float[] bg = projection.difference() ? projection.baseline(channelBin, hideLast) : null;
+        SpectrogramDose doses = new SpectrogramDose();
         for (AtomSpectraSpectrogramData.SegmentData s : snapshot.getSegments()) {
             List<Rate> trace = new ArrayList<>();
             traces.add(trace);
@@ -54,7 +60,7 @@ final class SpectrogramFrame {
             List<float[]> original = s.getSpectrogram();
             for (int i = 0; i < original.size();) {
                 int end = s.stride > 1 ? i : s.binEnd(rows.size(), timeBin);
-                trace.add(new Rate(s, i, end));
+                trace.add(new Rate(s, i, end, doses));
                 int start = i;
                 float[] first = original.get(i);
                 float[] rates;

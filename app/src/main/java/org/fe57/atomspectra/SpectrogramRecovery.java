@@ -122,7 +122,7 @@ final class SpectrogramRecovery {
     }
 
     static File recoverCopy(android.content.Context context, File original) throws IOException {
-        File copy = new File(SpectrogramStorage.newRecording(context).getPath() + ".recovering");
+        File copy = new File(SpectrogramStorage.recoveryTarget(context, original).getPath() + ".recovering");
         if (!copy.createNewFile()) throw new IOException("Recovery target already exists");
         boolean success = false;
         try {

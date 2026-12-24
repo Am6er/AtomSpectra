@@ -48,6 +48,8 @@ public class AtomSpectraSpectrogramSettings extends Activity {
 
         sp = PrefHelper.getASSharedPreferences(this);
 
+        android.widget.EditText name = findViewById(R.id.spgRecordingName);
+        name.setText(sp.getString(SpectrogramName.PREFERENCE, ""));
         setupSpgRecordingLocation();
         String[] profiles = getResources().getStringArray(R.array.spg_memory_profiles);
         android.widget.Button memory = findViewById(R.id.spgMemory);
@@ -105,6 +107,8 @@ public class AtomSpectraSpectrogramSettings extends Activity {
 
     @Override
     protected void onPause() {
+        TextView name = findViewById(R.id.spgRecordingName);
+        sp.edit().putString(SpectrogramName.PREFERENCE, name.getText().toString().trim()).apply();
         super.onPause();
         active = false;
     }

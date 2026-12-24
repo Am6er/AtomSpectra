@@ -8,6 +8,14 @@
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
             android:text="@string/spg_ui_recording" android:textColor="@color/colorDivider"
             android:textSize="18sp" android:paddingBottom="8dp" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/spg_recording_name"
+            android:textColor="#FFFFFFFF" android:textSize="16sp" />
+        <EditText android:id="@+id/spgRecordingName" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="48dp" android:singleLine="true"
+            android:imeOptions="actionDone" android:inputType="textCapSentences"
+            android:hint="@string/spg_name_hint" android:textColor="#FFFFFFFF"
+            android:importantForAutofill="no" android:layout_marginBottom="8dp" />
         <TextView android:id="@+id/spgRecordLocation" android:layout_width="match_parent"
             android:layout_height="wrap_content" android:text="@string/spg_record_location"
             android:textColor="#FFFFFFFF" android:textSize="14sp" android:paddingBottom="8dp" />

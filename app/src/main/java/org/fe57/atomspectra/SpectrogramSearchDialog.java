@@ -174,6 +174,14 @@ final class SpectrogramSearchDialog {
         if (state.comparisonShowing && state.comparison != null) showComparison();
     }
 
+    State retain() {
+        if (comparison != null && comparison.visible()) {
+            state.comparison = comparison.retain();
+            state.comparisonShowing = true;
+        }
+        return state;
+    }
+
     boolean visible() { return dialog.isShowing(); }
 
     void close(boolean rotating) {

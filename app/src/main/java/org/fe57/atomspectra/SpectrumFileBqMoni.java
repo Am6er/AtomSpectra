@@ -91,7 +91,7 @@ public class SpectrumFileBqMoni extends SpectrumFile {
                 fw.append("        <Name>Atomspectra 2.0</Name>\n");
                 fw.append("        <Guid>379b5443-f07f-4ddb-afcc-59d95222d295</Guid>\n");
                 fw.append("      </DeviceConfigReference>\n");
-                if (backgroundSpectrum != null && (!backgroundSpectrum.isEmpty())) {
+                if (!isSpectrogramExport() && backgroundSpectrum != null && !backgroundSpectrum.isEmpty()) {
                     fw.append("      <BackgroundSpectrumFile>Background.xml</BackgroundSpectrumFile>\n");
                 }
                 fw.append("      <StartTime>").append(dateBegin).append("</StartTime>\n");

@@ -1,22 +1,15 @@
 <resources>
-    <string name="spg_ui_first">Первые строки</string>
     <string name="spg_ui_previous">Предыдущие строки</string>
     <string name="spg_ui_next">Следующие строки</string>
-    <string name="spg_ui_last">Последние строки</string>
-    <string name="spg_ui_jump">Выбрать строку</string>
-    <string name="spg_ui_channels">Каналы</string>
     <string name="spg_ui_color">Цветовая шкала</string>
     <string name="spg_ui_recording">Запись</string>
     <string name="spg_ui_storage">Хранилище</string>
     <string name="spg_ui_preview">Спектр</string>
     <string name="spg_display">Отображение</string>
     <string name="spg_hide_last">Не отрисовывать последний канал</string>
-    <string name="spg_overlay">Срез + Фон</string>
-    <string name="spg_difference">Срез − Фон</string>
     <string name="spg_net_rate">Разность по всем каналам · %1$+.3f %2$s</string>
     <string name="spg_slice_rate">Срез по всем каналам · %1$.2f %2$s</string>
     <string name="spg_save">Сохранить</string>
-    <string name="spg_save_separate">Сейчас доступны только отдельные файлы среза и фона. Для объединения нужны два спектра с одинаковой шкалой.</string>
     <string name="spg_save_title">Сохранить спектр</string>
-    <string name="spg_save_difference">Разность показана только на экране. В файл сохраняются исходные спектры среза и фона.</string>
+    <string name="spg_save_difference">В файл войдут оба исходных спектра. Вычет доступен в предпросмотре.</string>
 </resources>

@@ -404,7 +404,7 @@
     <string name="file_atomspectra_spectrogram_prefix">Spectrogram</string>
 
     <string name="ask_select_histogram">Select a spectrum</string>
-    <string name="ask_select_spectrogram">ASWF and TXT spectrograms</string>
+    <string name="ask_select_spectrogram">Spectrograms</string>
     <string name="ask_select_calibration">Select a calibration file</string>
     <string name="ask_spectrum_suffix">File suffix for a spectrum</string>
     <string name="ask_export_bqmoni">File suffix to export data to Becquerel Monitor</string>
@@ -625,8 +625,8 @@
     <string name="map_tile_provider_osm">OpenStreetMap</string>
     <string name="map_tile_provider_custom">Custom URL</string>
     <string name="spectrogram_row_count">Rows: %1$d</string>
-    <string name="spectrogram_delta_off">Delta: off</string>
-    <string name="spectrogram_delta_interval">Delta: %1$d s</string>
+    <string name="spectrogram_delta_off">Δ off</string>
+    <string name="spectrogram_delta_interval">Δ %1$d s</string>
     <string name="spectrogram_gap_label">gap: %1$s</string>
     <string name="spectrogram_compact_gaps">Compact gaps</string>
     <string name="spectrogram_gap_duration_days_hours">%1$dd %2$dh</string>
@@ -642,14 +642,7 @@
     <string name="spectrogram_preview_toggle">Show or hide the spectrum preview</string>
     <string name="spectrogram_spectrum_exporting_dialog_title">Exporting spectrum…</string>
     <string name="spectrogram_spectrum_exporting_dialog_default_message">Exporting…</string>
-    <string name="spectrogram_spectrum_export_dialog_title">Save spectrum</string>
-    <string name="spectrogram_spectrum_export_dialog_message">Choose the spectra and enter file names.</string>
-    <string name="spectrogram_spectrum_export_bg_name_hint">Background spectrum name</string>
-    <string name="spectrogram_spectrum_export_fg_name_hint">Foreground spectrum name</string>
-    <string name="spectrogram_spectrum_export_bg_name_default">background</string>
-    <string name="spectrogram_spectrum_export_fg_name_default">foreground</string>
     <string name="spectrogram_spectrum_export_name_empty_error">Spectrum name cannot be empty</string>
-    <string name="spectrogram_spectrum_export_nothing_selected_error">Select at least one spectrum to export</string>
     <string name="spectrogram_spectrum_export_name_invalid_char">Character not allowed in file names</string>
     <string name="spectrogram_spectrum_export_save_success">File %1$s saved</string>
     <string name="spectrogram_spectrum_export_save_error">ERROR: %1$s was not saved. %2$s</string>
@@ -838,7 +831,7 @@
     </string>
     <string name="help_text_part8"><big><annotation foreground="caption">8. Storing and viewing spectrogram data:</annotation></big>\n
         \tA delta is the difference between two subsequent states of the collected spectrum. A spectrogram is a list consisting of a sequence of deltas of the collected spectrum. Thus, a spectrogram allows one to study the dynamics of spectrum change over time.\n
-        \t- To save a spectrogram with a specified time interval (delta duration), set the recording interval to a value greater than zero in the <annotation foreground="parameter">Save delta every N sec</annotation> parameter of <annotation foreground="parameter">Spectrogram</annotation> - <annotation foreground="parameter">Settings</annotation>. A new spectrogram is started each time a spectrum recording begins. The spectrogram file name has the template Spectrogram-"spectrum-description"-"date_time-of-recording-start".txt\n
+        \t- To save a spectrogram with a specified time interval (delta duration), set the recording interval to a value greater than zero in the <annotation foreground="parameter">Save delta every N sec</annotation> parameter of <annotation foreground="parameter">Spectrogram</annotation> - <annotation foreground="parameter">Settings</annotation>. A new spectrogram is started each time a spectrum recording begins. The ASWF file name includes the title and recording start date and time. Set the title in Spectrogram settings or leave it blank to use the spectrum suffix or, for a default suffix, the device name.\n
         \t- You can view the currently recording spectrogram using the <annotation foreground="parameter">View</annotation> command in the <annotation foreground="parameter">Spectrogram</annotation> submenu. The first line of the spectrogram appears once the first recording interval elapses.\n
         \t- Choose <annotation foreground="parameter">Open spectrogram…</annotation> in the <annotation foreground="parameter">Spectrogram</annotation> menu. You can select ASWF and TXT files together. The app converts TXT to ASWF and keeps the original file. When the same device is connected and acquisition is stopped, <annotation foreground="parameter">Continue recording…</annotation> appears for compatible recordings.\n
         \t- In the spectrogram window the menu lets you choose the color palette, the value (color) scale and whether to show the background spectrum. These settings are kept after the program restarts.\n

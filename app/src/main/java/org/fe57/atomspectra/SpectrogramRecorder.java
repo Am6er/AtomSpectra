@@ -365,10 +365,12 @@ final class SpectrogramRecorder {
         if (base == null) {
             detector = frame.source;
             day = day(now);
-            file = SpectrogramStorage.newRecording(context);
+            String title = SpectrogramName.title(PrefHelper.getASSharedPreferences(context)
+                    .getString(SpectrogramName.PREFERENCE, ""), next.getSuffix(), next.getDeviceInfo());
+            file = SpectrogramStorage.newRecording(context, title, now > 0 ? now : System.currentTimeMillis());
             JSONObject meta = new JSONObject().put("kind", "segment").put("source", "native")
                     .put("base_us", Long.toString(Math.round(next.getSpectrumTime() * 1000000)))
-                    .put("model", next.getDeviceInfo()).put("title", "Atom Spectra")
+                    .put("model", next.getDeviceInfo()).put("title", title)
                     .put("original", new JSONObject().put("device_id", detector)
                             .put("dose_source", "Atom Spectra non-compensated delta")
                             .put("gap_before", gapBefore));

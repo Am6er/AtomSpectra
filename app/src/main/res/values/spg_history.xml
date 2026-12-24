@@ -15,10 +15,7 @@
     <string name="spg_cache_removed">Overview cache cleared. Recordings are unchanged.</string>
     <string name="spg_order">Confirm file order</string>
     <string name="spg_order_message">Some timestamps are unknown. Use this order? To change it, cancel and select files in the required order.\n\n%1$s</string>
-    <string name="spg_range_limits">First and last row (1–%1$d)</string>
     <string name="spg_bad_range">Row outside recording</string>
-    <string name="spg_select_all">Select all</string>
-    <string name="spg_as_background">Use as background</string>
     <string name="spg_check_progress">Checking ASWF · %1$d%%</string>
     <string name="spg_close_view">Close spectrogram</string>
     <string name="spg_preview_progress">Calculating spectrum · %1$d%%</string>

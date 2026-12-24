@@ -18,6 +18,8 @@ final class SpectrogramSelectionPreview {
         previous = null;
     }
 
+    boolean loading() { return pending != null; }
+
     void close() { cancel(); worker.shutdownNow(); }
 
     static double[] rates(SpectrogramRangeExporter.Sum sum, boolean hideLast) {
@@ -42,7 +44,11 @@ final class SpectrogramSelectionPreview {
         previous = key;
         CancellationToken token = new CancellationToken();
         pending = token;
-        view.showStatus(a.getString(R.string.spg_preview_progress, 0));
+        if (a instanceof AtomSpectraSpectrogram) ((AtomSpectraSpectrogram)a).updateExportButton();
+        view.postDelayed(() -> {
+            if (token == pending && !a.isDestroyed())
+                view.showUpdating(a.getString(R.string.spv_updating));
+        }, 180);
         worker.execute(() -> {
             try {
                 token.check();
@@ -61,7 +67,7 @@ final class SpectrogramSelectionPreview {
                         nextUpdate = now + 100;
                         a.runOnUiThread(() -> {
                             if (token == pending && !a.isDestroyed())
-                                view.showStatus(a.getString(R.string.spg_preview_progress, percent));
+                                view.showUpdating(a.getString(R.string.spg_preview_progress, percent));
                         });
                     }
                 };
@@ -82,14 +88,19 @@ final class SpectrogramSelectionPreview {
                 boolean calibrated = grid.calibration.length >= 2;
                 a.runOnUiThread(() -> {
                     if (token == pending && !a.isDestroyed()) {
+                        pending = null;
+                        if (a instanceof AtomSpectraSpectrogram) ((AtomSpectraSpectrogram)a).updateExportButton();
                         view.setSpectra(back, front, calibrated ? energies : null, calibrated ? null : channels);
                         if (incompatible) view.setReferenceUnavailable();
                     }
                 });
             } catch (IOException | RuntimeException e) {
                 a.runOnUiThread(() -> {
-                    if (token == pending && !a.isDestroyed())
+                    if (token == pending && !a.isDestroyed()) {
+                        pending = null;
+                        if (a instanceof AtomSpectraSpectrogram) ((AtomSpectraSpectrogram)a).updateExportButton();
                         view.showStatus(a.getString(R.string.spg_preview_unavailable));
+                    }
                 });
             }
         });

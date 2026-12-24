@@ -3,7 +3,6 @@
     <string name="spg_saved">ASWF сохранён в %1$s</string>
     <string name="spg_pending">ASWF остался в %1$s. Повторите сохранение в настройках спектрограммы.</string>
     <string name="spg_copying">Скопировано %1$,d КиБ</string>
-    <string name="spg_converting">Перенос и проверка TXT · строка %1$,d</string>
     <string name="spg_checking">Проверка файла %1$d…</string>
     <string name="spg_heap">Недостаточно памяти для показа спектрограммы.</string>
     <string name="spg_partial">Незавершённая запись. Показаны только уцелевшие строки.</string>
@@ -11,7 +10,6 @@
     <string name="spg_incompatible">Разные приборы или шкалы. Экспортируйте участки по отдельности.</string>
     <string name="spg_no_time">Нет строк с положительной длительностью.</string>
     <string name="spg_uncalibrated">Нет подходящей энергетической калибровки для экспорта спектра.</string>
-    <string name="spg_combined">Сохранить оба спектра в одном XML BecqMoni</string>
     <string name="spg_checking_row">Проверка ASWF · строка %1$,d</string>
     <string name="spg_duplicates">Повторные строки показаны. В выделенном участке они учитываются один раз.</string>
     <string name="spg_gaps">В ASWF есть пропуски номеров строк.</string>

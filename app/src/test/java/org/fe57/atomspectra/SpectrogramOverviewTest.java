@@ -7,6 +7,13 @@ import org.fe57.atomspectra.SpectrogramEventFrame.Line;
 import static org.junit.Assert.*;
 
 public class SpectrogramOverviewTest {
+    @Test public void automaticOverviewRespectsTheLevelBudget() {
+        assertEquals(966, SpectrogramLevels.fitBin(963, 263699, 3276));
+        assertEquals(964, SpectrogramLevels.fitBin(963, 263699, 2000));
+        assertEquals(963, SpectrogramLevels.fitBin(963, 263699, 600));
+        assertEquals(17, SpectrogramLevels.fitBin(17, 1000, 3276));
+    }
+
     @Test public void focusSurvivesZoomAndBoundsClampToRecording() {
         SpectrogramViewport view = new SpectrogramViewport(263699, 8192);
         double focus = view.time.at(.72);

@@ -21,6 +21,42 @@ public class SpectrogramStorageTest {
     private final String device = UUID.randomUUID().toString();
     private final String id = UUID.randomUUID().toString();
 
+    @Test public void sameDocumentThroughParentAndChildTreesKeepsOneSelection() {
+        String base = "content://com.android.externalstorage.documents/tree/primary%3ADocuments";
+        String path = "/document/primary%3ADocuments%2FAtomSpectra%2Fb3-city.txt";
+        Uri parent = Uri.parse(base + path);
+        Uri child = Uri.parse(base + "%2FAtomSpectra" + path);
+        assertEquals(SpectrogramPicker.key(parent), SpectrogramPicker.key(child));
+        assertNotEquals(SpectrogramPicker.key(parent), SpectrogramPicker.key(Uri.parse(base + path + ".aswf")));
+    }
+
+    @Test public void previewAndConversionUseTheSameNamesAcrossFolders() throws Exception {
+        String title = "Река-" + id;
+        String stamp = "-2026-11-28_17-48-04";
+        String raw = "Spectrogram-" + title + stamp + ".txt";
+        String base = title + stamp + ".aswf";
+        File txt = new File(app.getCacheDir(), raw);
+        assertTrue(txt.createNewFile());
+        Uri uri = Uri.fromFile(txt);
+        try {
+            assertEquals(raw, SpectrogramStorage.displayName(app, uri));
+            assertEquals(Arrays.asList(base, title + stamp + " (2).aswf"),
+                    SpectrogramStorage.preview(app, Arrays.asList(uri, uri), Arrays.asList(raw, raw)));
+            File converted = SpectrogramStorage.newConversion(app, uri, raw, txt);
+            assertEquals(base, converted.getName());
+            assertFalse(SpectrogramStorage.nativeRecording(app, base));
+            File recording = SpectrogramStorage.newRecording(app, title,
+                    SpectrogramName.parse(raw, 0).time);
+            assertEquals(title + stamp + " (2).aswf", recording.getName());
+            assertTrue(SpectrogramStorage.nativeRecording(app, recording.getName()));
+            assertTrue(SpectrogramStorage.nativeRecording(app, "Spectrogram-2026-12-23_18-40-36-8618fd17.aswf"));
+            assertFalse(SpectrogramStorage.nativeRecording(app, "Converted-2026-12-23_18-40-36-8618fd17.aswf"));
+            SpectrogramStorage.abandonConversion(app, converted);
+            assertEquals(base, SpectrogramStorage.preview(app,
+                    Arrays.asList(uri), Arrays.asList(raw)).get(0));
+        } finally { assertTrue(txt.delete()); }
+    }
+
     private File part() throws Exception {
         File file = SpectrogramStorage.newRecording(app);
         JSONObject meta = new JSONObject().put("source", "native").put("kind", "segment")

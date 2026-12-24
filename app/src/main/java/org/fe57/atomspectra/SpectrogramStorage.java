@@ -2,8 +2,10 @@ package org.fe57.atomspectra;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.DocumentsContract;
 
 import androidx.documentfile.provider.DocumentFile;
 
@@ -15,10 +17,11 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.ArrayList;
-import java.util.Locale;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 
 final class SpectrogramStorage {
@@ -166,35 +169,181 @@ final class SpectrogramStorage {
         // storage fills up. Only native recordings qualify for salvage.
         File[] recordings = dir.listFiles();
         if (recordings != null) {
+            // A process may have exited after reserving a name but before creating the file.
+            SharedPreferences.Editor stale = origins(c).edit();
+            for (String name : origins(c).getAll().keySet()) {
+                File target = new File(dir, name);
+                if (!target.exists() && !SpectrogramCatalog.retained(target)
+                        && !pending(c).contains(name) && !saved(c).contains(name)
+                        && !destinations(c).contains(name)) stale.remove(name);
+            }
+            stale.apply();
             for (File file : recordings) {
                 String name = file.getName();
-                if (name.startsWith("Converted-") && name.endsWith(".aswf.converting")) discard(file);
+                if (name.endsWith(".aswf.converting")) discard(file);
                 if (!name.endsWith(".aswf") || !file.isFile() || pending(c).contains(name)) continue;
                 if (receipt(c, file) != null) release(file);
                 else if (!saved(c).contains(name)) {
-                    if (name.startsWith("Spectrogram-")) pending(c).edit().putLong(name, INTERRUPTED).apply();
-                    else if (name.startsWith("Converted-")) pending(c).edit().putLong(name, -1).apply();
+                    if (nativeRecording(c, name)) pending(c).edit().putLong(name, INTERRUPTED).apply();
+                    else if (origins(c).contains(name) || name.startsWith("Converted-"))
+                        pending(c).edit().putLong(name, -1).apply();
                 }
             }
         }
         initialized = true;
     }
 
-    static File newConversion(Context context) throws IOException {
-        return newArchive(context, "Converted-");
+    // The catalog and publication receipts refer to private names even after cache eviction.
+    // Never reassign one of these paths to an unrelated recording.
+    private static SharedPreferences origins(Context c) {
+        return c.getSharedPreferences("aswf-native", Context.MODE_PRIVATE);
+    }
+
+    static boolean nativeRecording(Context c, String name) {
+        return origins(c).getBoolean(name, name.startsWith("Spectrogram-") || name.startsWith("Recovered-"));
+    }
+
+    static File conversionStage(Context c) throws IOException {
+        initialize(c);
+        checkSpace(c);
+        return new File(directory(c, "spectrograms"), UUID.randomUUID() + ".aswf.converting");
     }
 
     static File newRecording(Context context) throws IOException {
-        return newArchive(context, "Spectrogram-");
+        return newRecording(context, "Atom Spectra", System.currentTimeMillis());
     }
 
-    private static File newArchive(Context context, String prefix) throws IOException {
-        initialize(context);
+    static File newRecording(Context context, String title, long start) throws IOException {
+        return reserve(context, SpectrogramName.recording(title, start), true, Collections.emptySet());
+    }
+
+    static File recoveryTarget(Context c, File original) throws IOException {
+        return reserve(c, SpectrogramName.recovery(original.getName(), original.lastModified()),
+                true, Collections.emptySet());
+    }
+
+    private static void checkSpace(Context context) throws IOException {
         if (new android.os.StatFs(context.getFilesDir().getPath()).getAvailableBytes() < RESERVE)
             throw new IOException(context.getString(R.string.spg_disk));
-        String stamp = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(new Date());
-        return new File(directory(context, "spectrograms"),
-                prefix + stamp + "-" + UUID.randomUUID().toString().substring(0, 8) + ".aswf");
+    }
+
+    private static Set<String> privateNames(Context c) throws IOException {
+        initialize(c);
+        Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        names.addAll(origins(c).getAll().keySet());
+        names.addAll(saved(c).getAll().keySet());
+        names.addAll(pending(c).getAll().keySet());
+        names.addAll(destinations(c).getAll().keySet());
+        SpectrogramCatalog.addNames(names);
+        return names;
+    }
+
+    private static synchronized File reserve(Context c, String requested, boolean recording,
+                                             Set<String> external) throws IOException {
+        checkSpace(c);
+        Set<String> used = privateNames(c);
+        used.addAll(external);
+        File folder = directory(c, "spectrograms");
+        String name = SpectrogramName.available(requested, used);
+        // The SDK requires an absent target. Persist its origin before creating any bytes.
+        while (new File(folder, name).exists()) {
+            used.add(name);
+            name = SpectrogramName.available(requested, used);
+        }
+        if (!origins(c).edit().putBoolean(name, recording).commit()) {
+            origins(c).edit().remove(name).apply();
+            throw new IOException("Cannot reserve ASWF file name");
+        }
+        return new File(folder, name);
+    }
+
+    static synchronized void abandonConversion(Context c, File file) {
+        if (SpectrogramCatalog.retained(file)) return;
+        discard(file);
+        if (!file.exists()) origins(c).edit().remove(file.getName()).apply();
+    }
+
+    static SpectrogramName describe(Context c, Uri uri, String name, long modifiedMillis) {
+        SpectrogramName parsed = SpectrogramName.parse(name, modifiedMillis);
+        if ("TXT".equals(parsed.type) && (!parsed.dated || parsed.title.isEmpty())) {
+            try (InputStream input = c.getContentResolver().openInputStream(uri)) {
+                if (input != null) return parsed.readHeader(input);
+            } catch (IOException | RuntimeException ignored) {
+                // A provider may expose a name before its content becomes available.
+            }
+        }
+        return parsed;
+    }
+
+    static String displayName(Context c, Uri uri) {
+        if ("file".equals(uri.getScheme())) return new File(uri.getPath()).getName();
+        DocumentFile doc = DocumentFile.fromSingleUri(c, uri);
+        String name = doc == null ? null : doc.getName();
+        return name != null ? name : "Atom Spectra.txt";
+    }
+
+    private static long modified(Context c, Uri uri) {
+        if ("file".equals(uri.getScheme())) return new File(uri.getPath()).lastModified();
+        DocumentFile doc = DocumentFile.fromSingleUri(c, uri);
+        return doc == null ? 0 : doc.lastModified();
+    }
+
+    static File newConversion(Context c, Uri uri, String raw, File local) throws IOException {
+        SpectrogramName name = SpectrogramName.parse(raw, 0);
+        if (!name.dated || name.title.isEmpty()) {
+            try (InputStream in = new FileInputStream(local)) {
+                name = SpectrogramName.parse(raw, modified(c, uri)).readHeader(in);
+            }
+        }
+        return reserve(c, name.output(), false, workingNames(c, workingDirectory(c)));
+    }
+
+    static List<String> preview(Context c, List<Uri> uris, List<String> rawNames) throws IOException {
+        List<String> result = new ArrayList<>();
+        Set<String> used = null;
+        for (int i = 0; i < uris.size(); i++) {
+            String raw = rawNames.get(i);
+            SpectrogramName name = SpectrogramName.parse(raw, 0);
+            if (!"TXT".equals(name.type)) {
+                result.add(raw);
+                continue;
+            }
+            if (used == null) {
+                used = privateNames(c);
+                used.addAll(workingNames(c, workingDirectory(c)));
+            }
+            if (!name.dated || name.title.isEmpty())
+                name = describe(c, uris.get(i), raw, modified(c, uris.get(i)));
+            String target = SpectrogramName.available(name.output(), used);
+            used.add(target);
+            result.add(target);
+        }
+        return result;
+    }
+
+    // Only query names, never file contents, and never on the recorder or under its locks.
+    private static Set<String> workingNames(Context c, String dir) {
+        Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        if (dir == null) return names;
+        if (dir.startsWith("/")) {
+            String[] files = new File(dir).list();
+            if (files != null) Collections.addAll(names, files);
+            return names;
+        }
+        try {
+            Uri tree = Uri.parse(dir);
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree,
+                    DocumentsContract.getTreeDocumentId(tree));
+            String[] columns = {DocumentsContract.Document.COLUMN_DISPLAY_NAME};
+            try (Cursor cursor = c.getContentResolver().query(children, columns, null, null, null)) {
+                if (cursor != null) while (cursor.moveToNext()) {
+                    if (!cursor.isNull(0)) names.add(cursor.getString(0));
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Offline provider: keep the verified private copy. Creation is exclusive.
+        }
+        return names;
     }
 
     static File copy(Context context, Uri uri, CancellationToken token, ProgressCallback<Long> progress)
@@ -419,7 +568,7 @@ final class SpectrogramStorage {
                 // Initial TXT conversion has just passed the full row-by-row check.
                 status = !retry && rows == -1 ? Status.COMPLETE : verify(file, rows);
             } catch (IOException | RuntimeException invalid) {
-                if (!retry || !file.getName().startsWith("Spectrogram-")) throw invalid;
+                if (!retry || !nativeRecording(c, file.getName())) throw invalid;
                 AtomSpectraLog.error(c, TAG, "ASWF validation failed, saving raw backup", invalid);
                 status = Status.DAMAGED;
             }
@@ -436,6 +585,7 @@ final class SpectrogramStorage {
 
     static Uri createTarget(Context c, String dir, String name) throws IOException {
         if (dir == null) throw new IOException(c.getString(R.string.error_working_dir_not_set));
+        name = SpectrogramName.available(name, workingNames(c, dir));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             DocumentFile folder = DocumentFile.fromTreeUri(c, Uri.parse(dir));
             DocumentFile doc = folder == null ? null : folder.createFile("application/octet-stream", name);

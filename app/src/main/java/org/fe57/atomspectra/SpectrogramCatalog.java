@@ -44,7 +44,7 @@ final class SpectrogramCatalog {
         File[] entries = folder(c).listFiles();
         if (entries != null) {
             for (File file : entries) {
-                if (file.getName().startsWith("Spectrogram-") && file.getName().endsWith(".aswf.recovering")) {
+                if (file.getName().endsWith(".aswf.recovering")) {
                     File target = new File(folder(c), file.getName().substring(0, file.getName().length() - STAGING.length()));
                     if (!retained.contains(target)) SpectrogramStorage.discard(file);
                     continue;
@@ -58,6 +58,10 @@ final class SpectrogramCatalog {
     }
 
     static synchronized boolean retained(File file) { return retained.contains(file); }
+
+    static synchronized void addNames(Set<String> names) {
+        for (File file : retained) names.add(file.getName());
+    }
 
     static List<File> files(Context c, String id) {
         List<File> result = new ArrayList<>();
@@ -151,10 +155,12 @@ final class SpectrogramCatalog {
             List<File> parts = files(c, id);
             if (parts.isEmpty()) continue;
             File last = parts.get(parts.size() - 1);
-            if (!last.getName().startsWith("Spectrogram-") && !last.getName().startsWith("Recovered-")) continue;
+            if (!SpectrogramStorage.nativeRecording(c, last.getName())) continue;
             if (SpectrogramStorage.canResume(c, parts, identity)) result.add(last);
         }
-        Collections.sort(result, Collections.reverseOrder());
+        Collections.sort(result, (a, b) -> Long.compare(
+                SpectrogramName.parse(b.getName(), b.lastModified()).time,
+                SpectrogramName.parse(a.getName(), a.lastModified()).time));
         return result;
     }
 

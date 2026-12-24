@@ -3,14 +3,10 @@
     <string name="spg_rate_mean">Сред.</string>
     <string name="spg_rate_peak">Пик</string>
     <string name="spg_rate_value">%1$.2f имп/с</string>
-    <string name="spg_expand">Развернуть спектр на весь экран</string>
     <string name="spg_rates_show">Показать график справа</string>
     <string name="spg_rates_hide">Скрыть график справа</string>
     <string name="spg_visible_peak">Пик на экране</string>
-    <string name="spg_mode_scale">%1$s\n%2$s имп/с</string>
-    <string name="spg_compact_scale">%1$s–%2$s имп/с</string>
     <string name="spg_clear_bg">Убрать фон</string>
-    <string name="spg_loading_bg">Фон…</string>
     <string name="spg_window_limit">Запись слишком велика для одного экрана. Выбери участок по номеру строки.</string>
     <string name="search_title">Найти события</string>
     <string name="search_result">События · %1$d</string>

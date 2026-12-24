@@ -279,20 +279,14 @@ public class AtomSpectraSpectrogramData {
     }
 
     void addBin(int stride, long[] counts, double seconds, double[] grid, long start, long end,
-                RowTelemetry last, boolean gap, int rows) {
-        addBin(stride, counts, seconds, grid, start, end, last, gap, rows,
-                null, 0, 0, 0);
-    }
-
-    void addBin(int stride, long[] counts, double seconds, double[] grid, long start, long end,
-                RowTelemetry last, boolean gap, int rows, float[] peaks,
-                float lastPeakWithoutTail, double peakCps, int peakOffset) {
+                RowTelemetry last, double dose, double compensated, boolean gap, int rows,
+                float[] peaks, float lastPeakWithoutTail, double peakCps, int peakOffset) {
         Segment s = lastSegment();
         if (s.rowCount() == 0) s.baseDate = start;
         limit = Integer.MAX_VALUE;
         s.stride = stride;
         s.rawRows += rows;
-        addDelta(counts, seconds, end, grid, last, null, gap, start,
+        addDelta(counts, seconds, end, grid, last, null, gap, start, dose, compensated,
                 peaks, lastPeakWithoutTail, peakCps, peakOffset);
     }
 
@@ -347,12 +341,13 @@ public class AtomSpectraSpectrogramData {
     private void addDelta(long[] channels, double duration, long timestamp,
                           double[] calibration, RowTelemetry telemetry, Long identity, boolean gap, long start) {
         addDelta(channels, duration, timestamp, calibration, telemetry, identity, gap, start,
-                null, 0, 0, 0);
+                Double.NaN, Double.NaN, null, 0, 0, 0);
     }
 
     private void addDelta(long[] channels, double duration, long timestamp,
                           double[] calibration, RowTelemetry telemetry, Long identity, boolean gap, long start,
-                          float[] peaks, float lastPeakWithoutTail, double peakCps, int peakOffset) {
+                          double dose, double compensated, float[] peaks, float lastPeakWithoutTail,
+                          double peakCps, int peakOffset) {
         int n = channels.length;
         int m = Math.min(CHANNEL_COUNT, n);
         if (m == 0 || duration < 0) throw new IllegalArgumentException("Invalid spectrum");
@@ -378,7 +373,7 @@ public class AtomSpectraSpectrogramData {
             if (grid == null || !grid.matches(n, calibration)) grid = new Grid(n, calibration);
             current.grids.add(grid);
             current.chart.add(new SpectrogramBand.Rates(total, duration, channels, calibration, gap,
-                    lastGroupWithoutTail, peaks, lastPeakWithoutTail, peakCps, peakOffset));
+                    lastGroupWithoutTail, peaks, lastPeakWithoutTail, peakCps, peakOffset, dose, compensated));
             current.identities.add(identity);
             current.telemetry.add(telemetry);
             current.spectrogram.add(rates);
@@ -599,8 +594,8 @@ public class AtomSpectraSpectrogramData {
                 int[] index = {from};
                 if (stride > 1) {
                     SpectrogramBins.scanBand(reader, offset + from * stride, offset + Math.min(rawRows, end * stride),
-                            stride, token, (counts, duration, calibration, start, last, telemetry, gap, n,
-                                            peaks, tail, peakCps, peakOffset) ->
+                            stride, token, (counts, duration, calibration, start, last, telemetry, dose, compensated,
+                                            gap, n, peaks, tail, peakCps, peakOffset) ->
                                     chart.get(index[0]++).update(band, counts, duration, calibration));
                     return;
                 }

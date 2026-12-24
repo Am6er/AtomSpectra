@@ -27,12 +27,19 @@ public final class SpectrogramUIViewState {
     public volatile int cbinLandscape = DEFAULT_CBIN_LANDSCAPE;
     public volatile boolean previewVisible;
     boolean fitTime, fitChannels = true;
+    // Explicit time windows can be shorter than a screen of ungrouped rows.
+    int intervalLines, intervalBin;
+
+    // A cached group can have a different pitch from the nominal pinch scale.
+    int pinchBin;
+
+    void clearIntervalZoom() { intervalLines = intervalBin = pinchBin = 0; }
     public volatile boolean backgroundVisible = true;
     static final String HIDE_LAST = "spg-hide-last-channel";
     volatile boolean hideLast = true;
     SpectrogramComparison.Mode comparison = SpectrogramComparison.Mode.OVERLAY;
     volatile SpectrogramProjection projection = SpectrogramProjection.ORIGINAL;
-    boolean showRates, wantDifference;
+    boolean wantDifference;
     SpectrogramProjection lastDifference;
     SpectrogramEventFrame.RateAxis meanAxis, peakAxis;
     private final double[] ceilings = new double[3];
@@ -68,7 +75,12 @@ public final class SpectrogramUIViewState {
         return true;
     }
     public volatile boolean compactGaps = false;
-    public volatile int chartMask = 0;
+    public volatile int chartMask = SpectrogramChartsView.DEFAULT;
+    static final String CHARTS = "spg-chart-types";
+    boolean chartsFromZero = true;
+    static final String CHARTS_FROM_ZERO = "spg-charts-from-zero";
+    static final String VISIBLE_CHANNELS = "spg-color-visible-channels";
+    boolean visibleChannelsOnly;
     volatile SpectrogramBand band = SpectrogramBand.FULL;
 
     /** Vertical pan in px (not persisted). */
@@ -82,6 +94,8 @@ public final class SpectrogramUIViewState {
     long colorFirst, colorLast;
     public volatile float colorBarMinFraction = 0f;
     public volatile float colorBarMaxFraction = 1f;
+    volatile boolean autoRange;
+    static final String AUTO_RANGE = "spg-auto-color-range";
 
     /** Recording id that selection / sbin reset are scoped to (not persisted). */
     public volatile String recordingId = "";
@@ -190,6 +204,7 @@ public final class SpectrogramUIViewState {
         recordingId = newRecordingId != null ? newRecordingId : "";
         sbin = 1;
         fitTime = fitChannels = true;
+        clearIntervalZoom();
         band = SpectrogramBand.FULL;
         comparison = SpectrogramComparison.Mode.OVERLAY;
         projection = SpectrogramProjection.ORIGINAL;
@@ -198,7 +213,7 @@ public final class SpectrogramUIViewState {
         java.util.Arrays.fill(lows, 0);
         java.util.Arrays.fill(highs, 1);
         meanAxis = peakAxis = null;
-        showRates = wantDifference = false;
+        wantDifference = false;
         clearSelection();
         verticalOffsetPx = 0;
         horizontalOffsetPx = 0;
@@ -287,6 +302,10 @@ public final class SpectrogramUIViewState {
 
     public void loadFromPreferences(SharedPreferences sp) {
         readChannelVisibility(sp);
+        autoRange = sp.getBoolean(AUTO_RANGE, false);
+        visibleChannelsOnly = sp.getBoolean(VISIBLE_CHANNELS, false);
+        chartMask = SpectrogramChartsView.limit(sp.getInt(CHARTS, SpectrogramChartsView.DEFAULT));
+        chartsFromZero = sp.getBoolean(CHARTS_FROM_ZERO, true);
         scale = sanitizeScale(sp.getString(Constants.CONFIG.CONF_SPG_SCALE, AtomSpectraSpectrogramView.SCALE_SQRT));
         palette = sanitizePalette(sp.getString(Constants.CONFIG.CONF_SPG_PALETTE, AtomSpectraSpectrogramView.PALETTE_IRON));
         sbin = clampSbin(sp.getInt(Constants.CONFIG.CONF_SPG_SBIN, 1));

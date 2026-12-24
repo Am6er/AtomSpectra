@@ -58,7 +58,7 @@ public class SpectrogramEventsTest {
                     ui.set(a);
                     a.findViewById(R.id.spgBackground).performClick();
                 });
-                click(ui.get().getString(R.string.event_bg_draw));
+                click(ui.get().getString(R.string.water_draw));
                 screen.onActivity(a -> {
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
                     assertTrue(plot.sliceArmed() && plot.pickingBackground());
@@ -198,8 +198,27 @@ public class SpectrogramEventsTest {
         return null;
     }
 
+    static void pinchHorizontally(View plot) {
+        long time = SystemClock.uptimeMillis();
+        int[] actions = {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN | 256, MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_UP | 256, MotionEvent.ACTION_UP};
+        for (int i=0; i<actions.length; i++) {
+            MotionEvent.PointerCoords a = new MotionEvent.PointerCoords(), b = new MotionEvent.PointerCoords();
+            a.x = plot.getWidth() * (i<2 ? .4f : i==2 ? .3f : .15f);
+            b.x = plot.getWidth()-a.x;
+            a.y = b.y = plot.getHeight()*.5f;
+            MotionEvent.PointerProperties p = new MotionEvent.PointerProperties(), q = new MotionEvent.PointerProperties();
+            p.id=0; q.id=1;
+            MotionEvent event = MotionEvent.obtain(time,time+i*16,actions[i],i==0 || i==5 ? 1 : 2,
+                    new MotionEvent.PointerProperties[]{p,q},new MotionEvent.PointerCoords[]{a,b},
+                    0,0,1,1,0,0,android.view.InputDevice.SOURCE_TOUCHSCREEN,0);
+            plot.dispatchTouchEvent(event);
+            event.recycle();
+        }
+    }
+
     @android.annotation.TargetApi(29)
-    private void checkComparison(String hint, boolean tap) {
+    private void checkComparison(String hint, boolean zoomed, boolean pinch) {
         long end = SystemClock.elapsedRealtime() + 10000;
         AtomicReference<View> plot = new AtomicReference<>();
         while (plot.get() == null && SystemClock.elapsedRealtime() < end) {
@@ -209,11 +228,17 @@ public class SpectrogramEventsTest {
                     if (find(root, hint) == null) continue;
                     View graph = findPlot(root);
                     assertNotNull(graph);
+                    AtomSpectraSpectrogramPreviewView curve = (AtomSpectraSpectrogramPreviewView) graph;
+                    if (curve.zoomWidth() == 0 || (curve.zoomFirst() >= 0) != zoomed) continue;
                     android.util.DisplayMetrics metrics = graph.getResources().getDisplayMetrics();
                     assertTrue(graph.getWidth() >= metrics.widthPixels * .94f);
                     assertTrue(graph.getHeight() >= metrics.heightPixels * .55f);
                     plot.set(graph);
-                    if (tap) graph.performClick();
+                    if (pinch) {
+                        pinchHorizontally(curve);
+                        assertTrue(curve.zoomFirst() > 0);
+                        assertTrue(curve.zoomWidth() < 1024);
+                    }
                     break;
                 }
             });
@@ -225,6 +250,8 @@ public class SpectrogramEventsTest {
     @SdkSuppress(minSdkVersion = 29)
     @Test public void comparisonFillsScreenAndRetainsZoom() throws Exception {
         AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        boolean oldPreview = PrefHelper.getASSharedPreferences(app)
+                .getBoolean(Constants.CONFIG.CONF_SPG_PREVIEW_VISIBLE, false);
         model.clear();
         File file = new File(app.getCacheDir(), "comparison-" + System.nanoTime() + ".aswf");
         try {
@@ -262,17 +289,17 @@ public class SpectrogramEventsTest {
                 AtomicReference<Context> localized = new AtomicReference<>();
                 screen.onActivity(a -> {
                     localized.set(a);
-                    a.findViewById(R.id.viewSpectrogramPreview).performClick();
+                    a.findViewById(R.id.spvExpand).performClick();
                 });
                 Context ui = localized.get();
-                String full = ui.getString(R.string.event_compare_help);
-                String zoomed = ui.getString(R.string.event_compare_reset, 448, 575);
-                checkComparison(full, true);
-                click(ui.getString(R.string.spg_difference));
-                checkComparison(zoomed, false);
+                String fit = ui.getString(R.string.spv_fit);
+                checkComparison(fit, false, true);
+                click(ui.getString(R.string.spv_difference));
+                checkComparison(fit, true, false);
                 screen.recreate();
-                checkComparison(zoomed, true);
-                checkComparison(full, false);
+                checkComparison(fit, true, false);
+                click(fit);
+                checkComparison(fit, false, false);
                 instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
                 instrumentation.waitForIdleSync();
                 screen.onActivity(a -> {
@@ -284,14 +311,15 @@ public class SpectrogramEventsTest {
                     assertTrue(plot.getSnapshot().globalRow(state.bgRightBound) < 200);
                     SpectrogramComparison modes = a.findViewById(R.id.spgComparison);
                     assertTrue(modes.isShown());
-                    assertTrue(modes.getChildAt(SpectrogramComparison.Mode.DIFFERENCE.ordinal()).isSelected());
-                    modes.getChildAt(SpectrogramComparison.Mode.SLICE.ordinal()).performClick();
+                    assertTrue(modes.button(SpectrogramComparison.Mode.DIFFERENCE).isSelected());
+                    modes.button(SpectrogramComparison.Mode.SLICE).performClick();
                     assertEquals(SpectrogramComparison.Mode.SLICE, state.comparison);
-                    modes.getChildAt(SpectrogramComparison.Mode.OVERLAY.ordinal()).performClick();
+                    modes.button(SpectrogramComparison.Mode.OVERLAY).performClick();
                     assertEquals(SpectrogramComparison.Mode.OVERLAY, state.comparison);
                 });
             }
         } finally {
+            SpectrogramUIViewState.instance.setPreviewVisible(oldPreview, PrefHelper.getASSharedPreferences(app));
             model.clear();
             file.delete();
         }
@@ -423,6 +451,8 @@ public class SpectrogramEventsTest {
         AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
         model.clear();
         File file = new File(app.getCacheDir(), "event-ui-" + System.nanoTime() + ".aswf");
+        int oldCharts = SpectrogramUIViewState.instance.chartMask;
+        PrefHelper.getASSharedPreferences(app).edit().putInt(SpectrogramUIViewState.CHARTS, 0).apply();
         try {
             CancellationToken token = new CancellationToken();
             SpectrogramArchive archive = recording(file, token);
@@ -435,7 +465,7 @@ public class SpectrogramEventsTest {
                 AtomicReference<Context> localized = new AtomicReference<>();
                 screen.onActivity(a -> {
                     localized.set(a);
-                    a.findViewById(R.id.spgPeaks).performClick();
+                    a.showDisplayOptions();
                 });
                 Context ui = localized.get();
                 click(ui.getString(R.string.event_maxima));
@@ -443,15 +473,15 @@ public class SpectrogramEventsTest {
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
                     assertSame(SpectrogramProjection.PEAKS, state.projection);
                     plot.centerOn(plot.getSnapshot().atRow(3333));
-                    a.findViewById(R.id.spgPeaks).performClick();
+                    a.showDisplayOptions();
                 });
                 click(ui.getString(R.string.spg_rates_show));
                 screen.recreate();
                 screen.onActivity(a -> {
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
-                    assertTrue(state.showRates);
+                    assertEquals(SpectrogramChartsView.RATES, state.chartMask);
                     assertEquals(3333, plot.visiblePeak());
-                    a.findViewById(R.id.spgPeaks).performClick();
+                    a.showDisplayOptions();
                 });
                 click(ui.getString(R.string.spg_visible_peak));
                 instrumentation.waitForIdleSync();
@@ -465,6 +495,8 @@ public class SpectrogramEventsTest {
         } finally {
             model.clear();
             file.delete();
+            SpectrogramUIViewState.instance.chartMask = oldCharts;
+            PrefHelper.getASSharedPreferences(app).edit().putInt(SpectrogramUIViewState.CHARTS,oldCharts).apply();
         }
     }
 }

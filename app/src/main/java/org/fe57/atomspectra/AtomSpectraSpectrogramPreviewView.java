@@ -6,9 +6,11 @@ import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.util.AttributeSet;
 import android.util.TypedValue;
 import android.view.View;
+import android.view.MotionEvent;
 
 import java.util.Locale;
 
@@ -44,16 +46,36 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         return clicked;
     }
 
-    int tappedChannel(int count) {
-        if (tapX < 0) return count / 2;
-        int left = axisMargin();
-        return Math.round((tapX-left)*(count-1)/Math.max(1, getWidth()-left-dpToPx(MARGIN_RIGHT_DP)));
+    void inspectPoint() {
+        int count = count();
+        if (count < 1 || status != null || missingReference && mode != SpectrogramComparison.Mode.SLICE) return;
+        int left = axisMargin(), width = Math.max(1, getWidth() - left - dpToPx(MARGIN_RIGHT_DP));
+        float fraction = tapX < 0 ? .5f : limit((tapX - left) / width, 0, 1);
+        int start = interactive ? (int)(zoomLeft * count) : Math.max(0, visibleStartChannel);
+        int stop = interactive ? (int)Math.ceil(zoomRight * count) - 1
+                : visibleEndChannel < 0 ? count - 1 : Math.min(count - 1, visibleEndChannel);
+        int i = start + Math.round(fraction * (stop - start));
+        if (i < 0 || i >= count || hideLast && i == count - 1) return;
+        String value;
+        if (foreground == null || mode == SpectrogramComparison.Mode.BACKGROUND) {
+            if (background == null) return;
+            value = formatTick(background[i]);
+        } else if (background == null || mode == SpectrogramComparison.Mode.SLICE) {
+            value = formatTick(foreground[i]);
+        } else if (mode == SpectrogramComparison.Mode.DIFFERENCE) {
+            value = formatTick(foreground[i] - background[i]);
+        } else {
+            value = getResources().getString(R.string.water_values, formatTick(foreground[i]), formatTick(background[i]));
+        }
+        String unit = getResources().getString(energies == null ? R.string.spg_channel : R.string.spg_kev);
+        ToastHelper.showToastOnly(getContext(), getResources().getString(R.string.water_reading,
+                formatTick(axisValue(i)), unit, value, getResources().getString(R.string.water_cps)));
     }
 
     private int axisMargin() {
-        float width = paintText.measureText(getResources().getString(R.string.spg_cps));
+        float width = paintText.measureText("0.00");
         if (mode == SpectrogramComparison.Mode.DIFFERENCE)
-            width = Math.max(width, paintText.measureText("−0.000"));
+            width = Math.max(width, paintText.measureText("−0.00"));
         return Math.max(dpToPx(MARGIN_LEFT_DP), (int) Math.ceil(width) + dpToPx(4));
     }
     private int sourceColor = Color.WHITE;
@@ -63,16 +85,16 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         sourceColor = signal;
         invalidate();
     }
-    private static final int COLOR_GRID = 0xFF303030;
+    private static final int COLOR_GRID = 0xFF293236;
     private static final int COLOR_AXIS = 0xFF707070;
-    private static final int COLOR_LABEL = 0xFFB0B0B0;
+    private static final int COLOR_LABEL = 0xFFBAC7CC;
 
     private static final float TEXT_FONT_SIZE_DP = 10f;
     private static final float STROKE_WIDTH_DP = 1.2f;
-    private static final float MARGIN_LEFT_DP = 28f;
+    private static final float MARGIN_LEFT_DP = 32f;
     private static final float MARGIN_RIGHT_DP = 6f;
-    private static final float MARGIN_TOP_DP = 8f;
-    private static final float MARGIN_BOTTOM_DP = 16f;
+    private static final float MARGIN_TOP_DP = 3f;
+    private static final float MARGIN_BOTTOM_DP = 19f;
 
     private double[] background;
     private double[] foreground;
@@ -83,15 +105,59 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     boolean canCombine() { return !missingReference && foreground != null && background != null; }
     private double[] energies;
     private int[] channels;
-    private String scale = AtomSpectraSpectrogramView.SCALE_SQRT;
+    private String scale = AtomSpectraSpectrogramView.SCALE_LIN;
     private int visibleStartChannel = -1;
     private int visibleEndChannel = -1;
     private String status;
+    private String updating;
+    private boolean interactive;
+    private float zoomLeft, zoomRight = 1f, verticalZoom = 1f;
+    private float downX, downY, lastX, lastY, initialSpanX, initialSpanY, initialLeft, initialRight, initialVertical;
+    private int pinchAxis;
+    private boolean multiTouch;
+
+    void setInteractive(boolean enabled) {
+        interactive = enabled;
+        if (enabled) setClickable(true);
+    }
+
+    void resetZoom() {
+        zoomLeft = 0f;
+        zoomRight = 1f;
+        verticalZoom = 1f;
+        invalidate();
+    }
+
+    private int count() {
+        return foreground != null ? foreground.length : background != null ? background.length : 0;
+    }
+
+    int zoomFirst() { return zoomRight - zoomLeft >= .999f ? -1 : Math.round(zoomLeft * count()); }
+    int zoomWidth() { return Math.round((zoomRight - zoomLeft) * count()); }
+    float zoomVertical() { return verticalZoom; }
+
+    void restoreZoom(int first, int count, int width, float vertical) {
+        if (count <= 0) return;
+        if (first < 0) {
+            zoomLeft = 0;
+            zoomRight = 1;
+        } else {
+            if (width <= 0) width = Math.min(count, Math.max(32, count / 8));
+            width = Math.min(count, width);
+            first = Math.max(0, Math.min(count - width, first));
+            zoomLeft = first / (float) count;
+            zoomRight = (first + width) / (float) count;
+        }
+        verticalZoom = limit(vertical > 0 ? vertical : 1f, .25f, 32f);
+        invalidate();
+    }
 
     private final Paint paintLine = new Paint();
     private final Paint paintGrid = new Paint();
     private final Paint paintAxis = new Paint();
     private final Paint paintText = new Paint();
+    private final Paint paintFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path curvePath = new Path(), fillPath = new Path();
 
     public AtomSpectraSpectrogramPreviewView(Context context) {
         super(context);
@@ -128,6 +194,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
 
     public void setSpectra(double[] background, double[] foreground, double[] energies, int[] channels) {
         status = null;
+        updating = null;
         this.channels = channels;
         this.background = background;
         this.foreground = foreground;
@@ -165,7 +232,19 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         status = message;
     }
 
+    /** Keep the last complete curves visible while the next selection is being read. */
+    void showUpdating(String message) {
+        if (foreground == null && background == null) {
+            status = message;
+            invalidate();
+            return;
+        }
+        updating = message;
+        invalidate();
+    }
+
     public void setScale(String scale) {
+        if (this.scale.equals(scale)) return;
         this.scale = scale;
         invalidate();
     }
@@ -182,7 +261,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        canvas.drawColor(Color.BLACK);
+        canvas.drawColor(0xff101416);
 
         int viewWidth = getWidth();
         int viewHeight = getHeight();
@@ -214,12 +293,14 @@ public class AtomSpectraSpectrogramPreviewView extends View {
 
         boolean signed = mode == SpectrogramComparison.Mode.DIFFERENCE && foreground != null && background != null;
         if (signed && difference == null) difference = subtract(foreground, background);
-        double[] front = signed ? difference : foreground;
+        double[] front = mode == SpectrogramComparison.Mode.BACKGROUND ? null : signed ? difference : foreground;
         double[] back = mode == SpectrogramComparison.Mode.OVERLAY || front == null ? background : null;
         int channelCount = front != null ? front.length : back != null ? back.length : 0;
         if (channelCount == 0) return;
-        int startCh = (visibleStartChannel < 0) ? 0 : Math.max(0, visibleStartChannel);
-        int endCh = (visibleEndChannel < 0) ? (channelCount - 1) : Math.min(channelCount - 1, visibleEndChannel);
+        int startCh = interactive ? Math.min(channelCount - 1, (int) (zoomLeft * channelCount))
+                : (visibleStartChannel < 0) ? 0 : Math.max(0, visibleStartChannel);
+        int endCh = interactive ? Math.min(channelCount - 1, Math.max(startCh, (int) Math.ceil(zoomRight * channelCount) - 1))
+                : (visibleEndChannel < 0) ? (channelCount - 1) : Math.min(channelCount - 1, visibleEndChannel);
         if (startCh >= channelCount) return;
         if (endCh < startCh) return;
         int chSpan = endCh - startCh;
@@ -235,120 +316,231 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             canvas.restore();
         }
 
-        // grid + axes
-        int hLines = 1;
-        for (int i = 0; i <= hLines; i++) {
-            float y = plotTop + plotHeight * i / (float) hLines;
-            canvas.drawLine(plotLeft, y, plotRight, y, paintGrid);
-        }
-        int vLines = 4;
-        for (int i = 0; i <= vLines; i++) {
-            float x = plotLeft + plotWidth * i / (float) vLines;
-            canvas.drawLine(x, plotTop, x, plotBottom, paintGrid);
-        }
-        canvas.drawLine(plotLeft, plotTop, plotLeft, plotBottom, paintAxis);
-        canvas.drawLine(plotLeft, plotBottom, plotRight, plotBottom, paintAxis);
-
-        double maxCpsValue = 0;
+        double maxCpsValue = 0, negative = 0;
         double minNonZeroCpsValue = Double.MAX_VALUE;
         for (int curve = 0; curve < 2; curve++) {
             double[] values = curve == 0 ? back : front;
             if (values == null) continue;
             for (int i = startCh; i <= lastDrawn && i < values.length; i++) {
                 double val = Math.abs(values[i]);
-                if (val > maxCpsValue) {
-                    maxCpsValue = val;
-                }
+                maxCpsValue = Math.max(maxCpsValue, values[i]);
+                if (signed) negative = Math.max(negative, -values[i]);
                 if (val < minNonZeroCpsValue && val > 0) {
                     minNonZeroCpsValue = val;
                 }
             }
         }
+        if (signed) maxCpsValue = Math.max(maxCpsValue, negative * .18);
         if (maxCpsValue <= 0) {
             maxCpsValue = 1;
         }
         if (minNonZeroCpsValue > maxCpsValue) {
             minNonZeroCpsValue = maxCpsValue;
         }
-
-        // X labels
-        // left bound
-        if (chSpan > 0) drawXLabel(canvas, startCh, plotLeft, plotBottom + paintText.getTextSize() + dpToPx(2), Paint.Align.LEFT);
-        // middle
-        drawXLabel(canvas, (startCh + endCh) / 2,
-                (plotLeft + plotRight) / 2f,
-                plotBottom + paintText.getTextSize() + dpToPx(2),
-                Paint.Align.CENTER);
-        // right bound
-        if (chSpan > 0) drawXLabel(canvas, endCh, plotRight, plotBottom + paintText.getTextSize() + dpToPx(2), Paint.Align.RIGHT);
-
-        // Y label - max CPS
+        maxCpsValue /= verticalZoom;
+        double yStep = niceCeiling(maxCpsValue / 4);
+        maxCpsValue = Math.ceil(maxCpsValue / yStep) * yStep;
+        if (signed) negative = Math.max(maxCpsValue * .2, negative / verticalZoom);
+        float zero = plotTop + (float)(plotHeight * maxCpsValue / (maxCpsValue + negative));
+        for (int i = 0; i <= 2; i++) {
+            float y = signed && i == 1 ? zero : plotTop + plotHeight * i / 2f;
+            canvas.drawLine(plotLeft, y, plotRight, y, paintGrid);
+        }
+        double low = axisValue(startCh), high = axisValue(endCh);
+        if (high > low) {
+            double step = niceAxisStep((high - low) / Math.max(2, plotWidth / dpToPx(42)));
+            paintText.setTextAlign(Paint.Align.CENTER);
+            for (double value = Math.ceil(low / step) * step; value <= high; value += step) {
+                if (value + step == value) break;
+                int idx = channelAt(value, startCh, endCh);
+                float x = plotLeft + plotWidth * (idx - startCh) / (float) Math.max(1, chSpan);
+                if (x > plotRight - dpToPx(25)) continue;
+                canvas.drawLine(x, plotTop, x, plotBottom, paintGrid);
+                canvas.drawText(formatTick(value), x, plotBottom + paintText.getTextSize() + dpToPx(2), paintText);
+            }
+        }
         paintText.setTextAlign(Paint.Align.RIGHT);
-        canvas.drawText(formatCps(maxCpsValue), plotLeft - dpToPx(2), plotTop + paintText.getTextSize(), paintText);
-        canvas.drawText(cpsUnit, plotLeft - dpToPx(2), plotTop + paintText.getTextSize() * 2, paintText);
+        canvas.drawText(getResources().getString(energies == null ? R.string.spg_channel : R.string.spg_kev),
+                plotRight, plotBottom + paintText.getTextSize() + dpToPx(2), paintText);
+        canvas.drawLine(plotLeft, plotTop, plotLeft, plotBottom, paintAxis);
+        canvas.drawLine(plotLeft, plotBottom, plotRight, plotBottom, paintAxis);
+        paintText.setTextAlign(Paint.Align.RIGHT);
+        canvas.drawText(formatTick(maxCpsValue), plotLeft - dpToPx(3), plotTop + paintText.getTextSize(), paintText);
         if (signed) {
-            float zero = plotTop + plotHeight / 2f;
             canvas.drawText("0", plotLeft - dpToPx(2), zero + paintText.getTextSize() / 3, paintText);
-            canvas.drawText("−" + formatCps(maxCpsValue), plotLeft - dpToPx(2), plotBottom, paintText);
-        } else canvas.drawText("0", plotLeft - dpToPx(2), plotBottom, paintText);
+            canvas.drawText("−" + formatTick(negative), plotLeft - dpToPx(2), plotBottom, paintText);
+        } else {
+            canvas.drawText(formatTick(midpoint(scale, maxCpsValue, minNonZeroCpsValue)), plotLeft - dpToPx(3), plotTop + plotHeight / 2f, paintText);
+            canvas.drawText("0", plotLeft - dpToPx(2), plotBottom, paintText);
+        }
 
         if (lastDrawn < startCh) return;
+        canvas.save();
+        canvas.clipRect(plotLeft, plotTop, plotRight, plotBottom);
         if (back != null) {
             paintLine.setColor(backgroundColor);
             // Keep the baseline visible under a nearly identical slice without shifting either curve.
-            if (front != null) paintLine.setStrokeWidth(dpToPx(2.6f));
-            drawSpectrum(canvas, back, startCh, lastDrawn, chSpan, plotLeft, plotTop, plotWidth, plotHeight, maxCpsValue, minNonZeroCpsValue, false);
+            if (front != null) paintLine.setStrokeWidth(dpToPx(1.6f));
+            drawSpectrum(canvas, back, startCh, lastDrawn, chSpan, plotLeft, plotTop, plotWidth, plotHeight, maxCpsValue, minNonZeroCpsValue, zero, negative);
             paintLine.setStrokeWidth(dpToPx(STROKE_WIDTH_DP));
         }
         if (front != null) {
-            paintLine.setColor(sourceColor);
-            drawSpectrum(canvas, front, startCh, lastDrawn, chSpan, plotLeft, plotTop, plotWidth, plotHeight, maxCpsValue, minNonZeroCpsValue, signed);
+            paintLine.setColor(signed ? 0xff68e0ea : sourceColor);
+            drawSpectrum(canvas, front, startCh, lastDrawn, chSpan, plotLeft, plotTop, plotWidth, plotHeight, maxCpsValue, minNonZeroCpsValue, zero, negative);
         }
         if (signed) {
-            float zero = plotTop + plotHeight / 2f;
             canvas.drawLine(plotLeft, zero, plotRight, zero, paintAxis);
+        }
+        canvas.restore();
+        if (updating != null && !updating.isEmpty()) {
+            paintText.setTextAlign(Paint.Align.RIGHT);
+            float x = plotRight - dpToPx(4);
+            float y = plotTop + paintText.getTextSize();
+            paintText.setColor(0xff68e0ea);
+            canvas.drawText(updating, x, y, paintText);
+            paintText.setColor(COLOR_LABEL);
         }
     }
 
-    private void drawXLabel(Canvas canvas, int channel, float x, float y, Paint.Align align) {
-        paintText.setTextAlign(align);
-        String label;
-        if (energies != null && channel >= 0 && channel < energies.length && Double.isFinite(energies[channel])) {
-            label = Math.round(energies[channel]) + " " + getResources().getString(R.string.spg_kev);
-        } else {
-            int original = channels == null ? channel : channels[channel];
-            if (channels != null && align == Paint.Align.LEFT)
-                original = channel == 0 ? 0 : channels[channel - 1] + 1;
-            if (channels != null && align == Paint.Align.CENTER && original < channels[channels.length - 1])
-                original++;
-            label = original + " " + getResources().getString(R.string.spg_channel);
+    private double axisValue(int channel) {
+        if (energies != null && channel < energies.length) return energies[channel];
+        return channels == null || channel >= channels.length ? channel : channels[channel];
+    }
+
+    private int channelAt(double value, int lo, int hi) {
+        while (lo < hi) {
+            int mid = (lo + hi) / 2;
+            if (axisValue(mid) < value) lo = mid + 1;
+            else hi = mid;
         }
-        canvas.drawText(label, x, y, paintText);
+        return lo;
+    }
+
+    private static double niceCeiling(double value) {
+        if (!(value > 0) || !Double.isFinite(value)) return 1;
+        double power = Math.pow(10, Math.floor(Math.log10(value)));
+        double n = value / power;
+        return power * (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10);
+    }
+
+    static double niceAxisStep(double value) {
+        if (!(value > 0) || !Double.isFinite(value)) return 1;
+        double power = Math.pow(10, Math.floor(Math.log10(value)));
+        double n = value / power;
+        return power * (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 3.05 ? 3 : n <= 4 ? 4 : n <= 5 ? 5 : n <= 6 ? 6 : n <= 7.5 ? 7.5 : 10);
+    }
+
+    static String formatTick(double v) {
+        if (Math.abs(v) >= 1 && Math.abs(v - Math.rint(v)) < 1e-8)
+            return String.format(Locale.getDefault(), "%.0f", v);
+        return String.format(Locale.getDefault(), "%.2f", v).replaceAll("0+$", "")
+                .replaceAll("[.,]$", "");
+    }
+
+    private static float limit(float value, float low, float high) {
+        return Math.max(low, Math.min(high, value));
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (!interactive) return super.onTouchEvent(event);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            downX = lastX = event.getX();
+            downY = lastY = event.getY();
+            multiTouch = false;
+            pinchAxis = 0;
+            return true;
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() == 2) {
+            multiTouch = true;
+            pinchAxis = 0;
+            initialSpanX = Math.abs(event.getX(1) - event.getX(0));
+            initialSpanY = Math.abs(event.getY(1) - event.getY(0));
+            initialLeft = zoomLeft;
+            initialRight = zoomRight;
+            initialVertical = verticalZoom;
+            downX = (event.getX(0) + event.getX(1)) * .5f;
+            downY = (event.getY(0) + event.getY(1)) * .5f;
+            return true;
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            int width = Math.max(1, getWidth() - axisMargin() - dpToPx(MARGIN_RIGHT_DP));
+            if (event.getPointerCount() >= 2 && multiTouch) {
+                float spanX = Math.abs(event.getX(1) - event.getX(0));
+                float spanY = Math.abs(event.getY(1) - event.getY(0));
+                float dx = spanX - initialSpanX, dy = spanY - initialSpanY;
+                if (pinchAxis == 0 && Math.max(Math.abs(dx), Math.abs(dy)) >= dpToPx(6))
+                    pinchAxis = Math.abs(dx) >= Math.abs(dy) ? 1 : 2;
+                if (pinchAxis == 1) {
+                    float factor = (spanX + dpToPx(14)) / (initialSpanX + dpToPx(14));
+                    float span = limit((initialRight - initialLeft) / factor, 1f / 1024, 1f);
+                    float focus = limit((downX - axisMargin()) / width, 0f, 1f);
+                    zoomLeft = limit(initialLeft + (initialRight - initialLeft - span) * focus, 0f, 1f - span);
+                    zoomRight = zoomLeft + span;
+                } else if (pinchAxis == 2) {
+                    verticalZoom = limit(initialVertical * (spanY + dpToPx(14)) /
+                            (initialSpanY + dpToPx(14)), .25f, 32f);
+                }
+            } else if (!multiTouch) {
+                float span = zoomRight - zoomLeft;
+                zoomLeft = limit(zoomLeft - (event.getX() - lastX) / width * span, 0f, 1f - span);
+                zoomRight = zoomLeft + span;
+                lastX = event.getX();
+                lastY = event.getY();
+            }
+            invalidate();
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP) {
+            if (!multiTouch && Math.abs(event.getX() - downX) < dpToPx(5)
+                    && Math.abs(event.getY() - downY) < dpToPx(5)) performClick();
+            return true;
+        }
+        return true;
     }
 
     private void drawSpectrum(Canvas canvas, double[] values, int startCh, int endCh, int chSpan,
                               int plotLeft, int plotTop, int plotWidth, int plotHeight,
-                              double maxValue, double minNonZeroValue, boolean signed) {
+                              double maxValue, double minNonZeroValue, float zero, double negative) {
         if (startCh >= values.length) return;
-        float zero = plotTop + plotHeight * (signed ? .5f : 1f);
-        float amplitude = zero - plotTop;
-        float prevX = 0, prevY = 0;
+
+        curvePath.reset();
+        float firstX = 0, lastX = 0;
         boolean hasPrev = false;
         for (int ch = startCh; ch <= endCh && ch < values.length; ch++) {
             double v = values[ch];
             float x = plotLeft + (chSpan == 0 ? plotWidth / 2f : plotWidth * (ch - startCh) / (float) chSpan);
-            double ratio = scaledRatio(Math.abs(v), maxValue, minNonZeroValue);
+            float amplitude = v < 0 ? plotTop + plotHeight - zero : zero - plotTop;
+            double ratio = scaledRatio(Math.abs(v), v < 0 ? negative : maxValue, minNonZeroValue);
             float y = zero - amplitude * (float) Math.copySign(ratio, v);
             if (startCh == endCh) {
                 canvas.drawLine(x, zero, x, y, paintLine);
                 canvas.drawCircle(x, y, dpToPx(2), paintLine);
-            } else if (hasPrev) {
-                canvas.drawLine(prevX, prevY, x, y, paintLine);
+            } else if (hasPrev) curvePath.lineTo(x, y);
+            else {
+                firstX = x;
+                curvePath.moveTo(x, y);
             }
-            prevX = x;
-            prevY = y;
+            lastX = x;
             hasPrev = true;
         }
+        if (startCh != endCh && hasPrev) {
+            fillPath.set(curvePath);
+            fillPath.lineTo(lastX, zero);
+            fillPath.lineTo(firstX, zero);
+            fillPath.close();
+            paintFill.setColor((paintLine.getColor() & 0x00ffffff) | 0x16000000);
+            canvas.drawPath(fillPath, paintFill);
+            canvas.drawPath(curvePath, paintLine);
+        }
+    }
+
+    // Label the value at half the height of the transformed axis.
+    static double midpoint(String scale, double max, double minNonZero) {
+        if (AtomSpectraSpectrogramView.SCALE_SQRT.equals(scale)) return max / 4;
+        if (AtomSpectraSpectrogramView.SCALE_LOG.equals(scale))
+            return max / (Math.sqrt(1 + max / minNonZero) + 1);
+        return max / 2;
     }
 
     private double scaledRatio(double value, double max, double minNonZero) {
@@ -359,11 +551,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         double ratio = 0;
         switch (this.scale) {
             case AtomSpectraSpectrogramView.SCALE_LOG:
-                if (max <= minNonZero) {
-                    ratio = 1;
-                } else {
-                    ratio = Math.log(value / minNonZero + 1) / Math.log(max / minNonZero + 1);
-                }
+                ratio = Math.log1p(value / minNonZero) / Math.log1p(max / minNonZero);
                 break;
             case AtomSpectraSpectrogramView.SCALE_SQRT:
                 ratio = Math.sqrt(value) / Math.sqrt(max);

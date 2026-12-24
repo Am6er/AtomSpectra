@@ -1,0 +1,24 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="46dp" android:background="#33B5E5"
+    android:paddingBottom="2dp" android:orientation="vertical">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="44dp"
+        android:background="#272727" android:gravity="center_vertical">
+        <LinearLayout android:id="@+id/spgTitle" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:paddingStart="12dp" android:paddingEnd="2dp"
+            android:orientation="vertical" android:gravity="center_vertical" android:focusable="true"
+            android:background="?android:attr/selectableItemBackground">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="@string/spectrogram_menu" android:textColor="#F5F6F7" android:textSize="17sp"
+                android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" />
+            <TextView android:id="@+id/spgSubtitle" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:textColor="#C3CBCE" android:textSize="11.5sp"
+                android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" />
+        </LinearLayout>
+        <ImageButton android:id="@+id/spgOpen" style="@style/WaterButton"
+        android:contentDescription="@string/water_open" android:src="@drawable/ic_water_folder" />
+        <ImageButton android:id="@+id/spgSearch" style="@style/WaterButton"
+        android:contentDescription="@string/search_title" android:src="@drawable/ic_water_search" />
+        <ImageButton android:id="@+id/spgMore" style="@style/WaterButton"
+        android:contentDescription="@string/water_menu" android:src="@drawable/ic_water_more" />
+    </LinearLayout>
+</LinearLayout>

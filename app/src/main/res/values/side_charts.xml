@@ -1,0 +1,39 @@
+<resources>
+    <string name="side_title">Charts</string>
+    <string name="side_from_zero">From zero</string>
+    <string name="side_visible_range">Visible range</string>
+    <string name="side_count">Selected %1$d of 2</string>
+    <string name="side_limit">Selected 2 of 2 · Uncheck one to replace</string>
+    <string name="side_hide">Hide</string>
+    <string name="side_hidden">Hidden</string>
+    <string-array name="side_names">
+        <item>Band count rate</item>
+        <item>Count rate</item>
+        <item>Dose rate</item>
+        <item>Compensated dose rate</item>
+        <item>Altitude</item>
+        <item>Speed</item>
+        <item>Pressure</item>
+        <item>Peak count rate</item>
+    </string-array>
+    <string-array name="side_keys">
+        <item>Band</item>
+        <item>Rate</item>
+        <item>Dose</item>
+        <item>Comp.</item>
+        <item>Alt.</item>
+        <item>Speed</item>
+        <item>Press.</item>
+        <item>Peak</item>
+    </string-array>
+    <string-array name="side_units">
+        <item>cps</item>
+        <item>cps</item>
+        <item>μSv/h</item>
+        <item>μSv/h</item>
+        <item>m</item>
+        <item>km/h</item>
+        <item>mmHg</item>
+        <item>cps</item>
+    </string-array>
+</resources>

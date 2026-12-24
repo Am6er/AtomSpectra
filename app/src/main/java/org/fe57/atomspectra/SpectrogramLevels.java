@@ -31,6 +31,38 @@ final class SpectrogramLevels {
     private final List<Entry> pages = new ArrayList<>();
     private int retained, generation;
 
+    // Keep an overview, half-step and finer detail aligned to the same file grid.
+    // Only round large automatic fits, never a requested interval or manual bin.
+    static int fitBin(int needed, long total, int budget) {
+        if (needed < 64 || needed > SpectrogramUIViewState.MAX_SBIN - 5) return needed;
+        for (int divisor : new int[]{6, 4, 2}) {
+            int fit = (needed + divisor - 1) / divisor * divisor;
+            long rows = 1 + (total - 1) / fit;
+            if (rows * (divisor == 2 ? 3 : 3 + divisor) <= budget) return fit;
+        }
+        return needed;
+    }
+
+    // Only complete levels can supply an arbitrary focus and a variable number of
+    // visible groups without changing paging. File identity is rechecked by window().
+    synchronized int pinchBin(SpectrogramArchive.Part part, int requested, int budget) {
+        if (budget < retained || requested < 2) return requested;
+        int best = requested;
+        double distance = Double.POSITIVE_INFINITY;
+        for (Entry entry : pages) {
+            if (entry.part != part || entry.from != 0 || entry.to != part.count || entry.bin == 1) continue;
+            double ratio = (double) entry.bin / requested;
+            // Keep the pitch close to normal while allowing a threefold level change.
+            if (ratio < .5 || ratio > 1.5) continue;
+            double delta = Math.max(ratio, 1 / ratio);
+            if (delta < distance) {
+                best = entry.bin;
+                distance = delta;
+            }
+        }
+        return best;
+    }
+
     synchronized void clear() {
         pages.clear();
         retained = 0;
@@ -151,14 +183,19 @@ final class SpectrogramLevels {
         }
         List<Entry> levels = new ArrayList<>();
         long size = 0;
-        for (int step = bin; ; step /= 2) {
+        for (int step = bin; ; ) {
             long rows = 1 + (to - from - 1) / step;
             if (step != bin && (size + rows > budget || rows > SpectrogramMemory.rows())) break;
             AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
             data.addWindowSegment(Uri.fromFile(part.file), part.version, from, part.detector);
             levels.add(new Entry(part, from, to, step, data));
             size += rows;
-            if (!overview || levels.size() == 3 || step % 2 != 0 || step < 4) break;
+            if (!overview || levels.size() == 3 || step < 4) break;
+            if (levels.size() == 2 && bin >= 64 && step % 3 == 0
+                    && size + 1 + (to - from - 1) / (step / 3) <= budget
+                    && 1 + (to - from - 1) / (step / 3) <= SpectrogramMemory.rows()) step /= 3;
+            else if (step % 2 == 0) step /= 2;
+            else break;
         }
         int[] bins = new int[levels.size()];
         SpectrogramBins.Sink[] sinks = new SpectrogramBins.Sink[levels.size()];
@@ -166,9 +203,9 @@ final class SpectrogramLevels {
         for (int i = 0; i < levels.size(); i++) {
             Entry e = levels.get(i);
             bins[i] = e.bin;
-            sinks[i] = (counts, seconds, grid, first, last, telemetry, gap, n,
+            sinks[i] = (counts, seconds, grid, first, last, telemetry, dose, compensated, gap, n,
                         peaks, lastPeakWithoutTail, peakCps, peakOffset) -> {
-                e.data.addBin(e.bin, counts, seconds, grid, first, last, telemetry, gap, n,
+                e.data.addBin(e.bin, counts, seconds, grid, first, last, telemetry, dose, compensated, gap, n,
                         peaks, lastPeakWithoutTail, peakCps, peakOffset);
                 if (e.bin == bin) progress.accept(processed[0] += n);
             };

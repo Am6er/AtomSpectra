@@ -1,13 +1,11 @@
 <resources>
     <string name="event_single_row">Строка %1$,d</string>
     <string name="event_back">Назад</string>
-    <string name="event_compare_reset">Каналы %1$d–%2$d · Коснись для возврата</string>
     <string name="event_interval">%1$s · %2$s</string>
     <string name="event_signal">Исходная</string>
     <string name="event_change">Изменения</string>
     <string name="event_maxima">Максимумы</string>
     <string name="event_bg">Фон</string>
-    <string name="event_bg_pick">Фон · Проведи по времени</string>
     <string name="event_bg_default">Начало записи (около 10%)</string>
     <string name="event_bg_use">Взять текущий срез за фон</string>
     <string name="event_bg_draw">Выделить фон заново</string>
@@ -23,11 +21,9 @@
     <string name="event_invalid_limits">Укажите две границы от нуля, верхнюю больше нижней</string>
     <string name="event_band">Каналы %1$d–%2$d</string>
     <string name="event_sliced">Срез</string>
-    <string name="event_milliseconds">%1$d мс</string>
     <string name="event_gap_time">Суммарная пауза за интервал · %1$s</string>
     <string name="event_gap_info">Раздел между записями, смена шкалы или нулевое время накопления.</string>
     <string name="event_rate_total">Все каналы</string>
-    <string name="event_compare_help">Коснись спектра, чтобы приблизить каналы</string>
     <string name="event_time_unknown">Время не указано</string>
     <string name="event_no_data">Нет данных для сравнения</string>
     <string name="event_rates">%1$s · %2$.2f → %3$.2f %4$s</string>

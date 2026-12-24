@@ -1,102 +1,177 @@
 package org.fe57.atomspectra;
 
+import android.content.res.Configuration;
 import android.graphics.Canvas;
-import android.graphics.Bitmap;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
-import android.view.GestureDetector;
+import android.graphics.Path;
 import android.view.MotionEvent;
-import android.view.ScaleGestureDetector;
+import android.view.ViewConfiguration;
 
 import org.fe57.atomspectra.AtomSpectraSpectrogramView.VirtualRowMeta;
 import org.fe57.atomspectra.SpectrogramEventFrame.RateAxis;
 import org.fe57.atomspectra.SpectrogramFrame.Rate;
 
-/** Two narrow plots sharing the waterfall's projected row positions, including during pinch. */
+import static org.fe57.atomspectra.SpectrogramChartsView.*;
+
+/** Right-hand lanes use the waterfall's projected rows, including during pinch. */
 final class SpectrogramRatePlot {
-    static final int MEAN = 0xff70baff, PEAK = 0xffffa43a;
     private final AtomSpectraSpectrogramView plot;
     private final SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+    final SpectrogramChartsView charts;
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path line = new Path(), fill = new Path();
+    private final DashPathEffect dash;
     private final float d;
-    private final String meanTitle, peakTitle;
-    private final GestureDetector gestures;
-    private final ScaleGestureDetector scale;
-    private RateAxis mean = new RateAxis(0, 1), peak = mean;
-    private double minMean, maxMean, minPeak, maxPeak;
-    private float[] bars = new float[0], curve = bars;
-    private Bitmap layer;
-    private Canvas surface;
-    private int bottom, left;
+    private final String[] titles, units;
+    private final int[] lanes = new int[2];
+    private int count, bottom, top, left, slop;
+    private float laneWidth, grip, fraction, down, start, downY;
+    private String preference;
     int width;
-    private boolean captured, right, vertical, moving, multi;
+    private boolean resizing, footer, moved;
+    private long previousTap;
+    private Runnable choose, band;
+    private double[] values = new double[0];
+    private final double[] autoLow = {0, 0}, autoHigh = {1, 1};
+    private float probeY = -1;
+    private String stamp;
+    private final String[] samples = new String[2];
+    private final Runnable clear = this::clearPoint;
 
     SpectrogramRatePlot(AtomSpectraSpectrogramView plot) {
         this.plot = plot;
+        charts = new SpectrogramChartsView(plot);
         d = plot.getResources().getDisplayMetrics().density;
-        meanTitle = plot.getResources().getString(R.string.spg_rate_mean);
-        peakTitle = plot.getResources().getString(R.string.spg_rate_peak);
-        gestures = new GestureDetector(plot.getContext(), new GestureDetector.SimpleOnGestureListener() {
-            @Override public boolean onDown(MotionEvent e) { return true; }
-            @Override public boolean onSingleTapConfirmed(MotionEvent e) {
-                if (width <= 0 || !plot.isAttachedToWindow()) return false;
-                boolean peak = e.getX() >= left + width / 2f;
-                if (e.getY() >= bottom) plot.editRateAxis(peak);
-                else {
-                    float x = e.getX() - left - width/2f - 3*d;
-                    float span = Math.max(1, width/2f - 6*d);
-                    plot.rateTap(e.getY(), peak, axis(true).value((x - 4*d)/span),
-                            axis(true).value((x + 4*d)/span));
-                }
-                return true;
-            }
-            @Override public boolean onDoubleTap(MotionEvent e) {
-                setAxis(e.getX() >= left + width / 2f, null);
-                return true;
-            }
-            @Override public boolean onScroll(MotionEvent a, MotionEvent b, float dx, float dy) {
-                if (multi) return true;
-                if (!moving) vertical = Math.abs(dy) > Math.abs(dx);
-                moving = true;
-                if (vertical) plot.scrollRates(Math.round(dy));
-                else setAxis(right, axis(right).transform(1, .5, dx * 2 / width));
-                return true;
-            }
-        });
-        gestures.setIsLongpressEnabled(false);
-        scale = new ScaleGestureDetector(plot.getContext(), new ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            @Override public boolean onScale(ScaleGestureDetector g) {
-                double focus = (g.getFocusX() - left) * 2 / width - (right ? 1 : 0);
-                setAxis(right, axis(right).transform(g.getScaleFactor(), Math.max(0, Math.min(1, focus)), 0));
-                return true;
-            }
-        });
-        scale.setQuickScaleEnabled(false);
+        dash = new DashPathEffect(new float[]{3*d,3*d},0);
+        titles = plot.getResources().getStringArray(R.array.side_keys);
+        units = plot.getResources().getStringArray(R.array.side_units);
+        slop = ViewConfiguration.get(plot.getContext()).getScaledTouchSlop();
+        preference = plot.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE
+                ? "spg-split-wide" : "spg-split";
+        fraction = PrefHelper.getASSharedPreferences(plot.getContext()).getFloat(preference, 1f/3);
     }
+
+    void bind(Runnable choose, Runnable band) {
+        this.choose = choose;
+        this.band = band;
+        androidx.core.view.ViewCompat.addAccessibilityAction(plot,
+                plot.getContext().getString(R.string.side_title), (v, args) -> { choose.run(); return true; });
+    }
+
+    private float clamp(float value) {
+        return Math.min(.51f, Math.max((count == 2 ? 96 : 62)*d / plot.getWidth(), value));
+    }
+
+    int measure(int mask) {
+        count = 0;
+        for (int type : ORDER) if ((mask & (1 << type)) != 0 && count < 2) lanes[count++] = type;
+        if (count == 0) return width = 0;
+        int span = Math.round(plot.getWidth() * clamp(fraction));
+        left = plot.getWidth() - span;
+        laneWidth = (float) span / count;
+        grip = left - 3.5f*d;
+        return width = span + Math.round(7*d);
+    }
+
+    void resetWidth() {
+        fraction = 1f/3;
+        PrefHelper.getASSharedPreferences(plot.getContext()).edit().remove(preference).apply();
+        plot.chartsChanged();
+    }
+
+    boolean resizing() { return resizing; }
 
     boolean contains(float x, float y) {
-        return width > 0 && x >= plot.getWidth() - width && y < plot.getHeight() - 24 * d;
+        return width > 0 && x >= grip - 11*d;
     }
 
+    // Only the divider and the footer consume gestures. The plot pans and zooms both lanes.
     boolean touch(MotionEvent e) {
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            captured = contains(e.getX(), e.getY());
-            if (!captured) return false;
-            right = e.getX() >= left + width / 2f;
-            moving = multi = false;
+            clearPoint();
+            down = e.getX();
+            downY = e.getY();
+            resizing = contains(down, downY) && down <= grip + 11*d;
+            footer = !resizing && width > 0 && down >= left && downY >= bottom;
+            if (!resizing && !footer) return false;
+            moved = false;
+            start = clamp(fraction);
             plot.stopMotion();
         }
-        if (!captured || width <= 0) return false;
-        if (e.getPointerCount() > 1) multi = true;
-        gestures.onTouchEvent(e);
-        scale.onTouchEvent(e);
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) captured = false;
+        if (!resizing && !footer) return false;
+        float dx = e.getX() - down;
+        moved |= e.getPointerCount() > 1 || Math.hypot(dx, e.getY()-downY) >= slop;
+        if (action == MotionEvent.ACTION_CANCEL) {
+            if (resizing) { fraction = start; plot.chartsChanged(); }
+            resizing = footer = false;
+        } else if (resizing && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)) {
+            if (moved) {
+                fraction = clamp(start - dx / Math.max(1, plot.getWidth()));
+                previousTap = 0;
+                plot.chartsChanged();
+            } else if (action == MotionEvent.ACTION_UP) {
+                if (previousTap > 0 && e.getEventTime() - previousTap < ViewConfiguration.getDoubleTapTimeout()) {
+                    previousTap = 0;
+                    resetWidth();
+                } else previousTap = e.getEventTime();
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                resizing = false;
+                if (moved) PrefHelper.getASSharedPreferences(plot.getContext()).edit()
+                        .putFloat(preference, fraction).apply();
+            }
+        } else if (footer && action == MotionEvent.ACTION_UP) {
+            footer = false;
+            if (!moved && count > 0 && choose != null) {
+                int type = typeAt(down);
+                boolean hold = e.getEventTime() - e.getDownTime() >= ViewConfiguration.getLongPressTimeout();
+                if (hold && (type == ALL || type == PEAK)) plot.editRateAxis(type == PEAK);
+                else if (hold && type == BAND) band.run();
+                else choose.run();
+            }
+        }
         return true;
     }
 
+    private int typeAt(float x) {
+        return lanes[Math.max(0, Math.min(count-1, (int)((x-left)/laneWidth)))];
+    }
+
+    void clearPoint() {
+        if (probeY < 0) return;
+        plot.removeCallbacks(clear);
+        probeY = -1;
+        plot.invalidate();
+    }
+
+    void inspect(float x, float y, boolean hold, SpectrogramFrame frame, VirtualRowMeta meta, long time) {
+        if (count == 0 || meta.segmentIndex < 0) return;
+        int type = typeAt(x);
+        if (hold && (type == ALL || type == PEAK)) {
+            plot.rateTap(y, type == PEAK, 0, Double.MAX_VALUE);
+            return;
+        }
+        probeY = y;
+        stamp = time > 0 ? android.text.format.DateFormat.format("HH:mm:ss", time).toString() : "—";
+        for (int i=0; i<count; i++) {
+            double v = charts.value(lanes[i], frame, meta);
+            samples[i] = (Double.isFinite(v) ? new java.text.DecimalFormat("0.###").format(v) : "—")
+                    + " " + units[lanes[i]];
+        }
+        plot.removeCallbacks(clear);
+        plot.postDelayed(clear, 4000);
+        plot.invalidate();
+    }
+
     RateAxis axis(boolean maxima) {
-        return maxima ? state.peakAxis == null ? peak : state.peakAxis
-                : state.meanAxis == null ? mean : state.meanAxis;
+        RateAxis fixed = maxima ? state.peakAxis : state.meanAxis;
+        if (fixed != null) return fixed;
+        int i = maxima ? 1 : 0;
+        // A flat trace still needs distinct limits in the manual range editor.
+        return autoHigh[i] > autoLow[i] ? RateAxis.fixed(autoLow[i], autoHigh[i])
+                : new RateAxis(autoLow[i], autoHigh[i]);
     }
 
     void setAxis(boolean maxima, RateAxis axis) {
@@ -111,96 +186,150 @@ final class SpectrogramRatePlot {
 
     void draw(Canvas c, SpectrogramFrame frame, VirtualRowMeta[] rows, int from, int to,
               int top, int height, float offset, float step, int footer) {
-        left = plot.getWidth() - width;
+        this.top = top;
         bottom = top + height;
-        double a = Double.MAX_VALUE, b = 0, m = Double.MAX_VALUE, n = 0;
-        for (int i = from; i < to; i++) {
-            Rate r = at(frame, rows[i]);
-            if (r == null || r.peak < 0) continue;
-            a = Math.min(a, r.mean);
-            b = Math.max(b, r.mean);
-            m = Math.min(m, r.mean);
-            n = Math.max(n, r.peak);
+        if (values.length < to-from) values = new double[to-from+32];
+        pen.setStyle(Paint.Style.FILL);
+        pen.setColor(0xff0c1318);
+        c.drawRect(left, top, plot.getWidth(), bottom, pen);
+        pen.setColor(0xff121b20);
+        c.drawRect(left, bottom, plot.getWidth(), bottom+footer, pen);
+        for (int j=0; j<count; j++) {
+            int type = lanes[j];
+            float a = left + j*laneWidth, mid = a + laneWidth/2;
+            pen.setStrokeWidth(d);
+            pen.setColor(0xff202d35);
+            c.drawLine(mid, top, mid, bottom, pen);
+            pen.setColor(0xff46525b);
+            c.drawLine(a, top, a, bottom+footer, pen);
+            c.drawLine(a, bottom, a+laneWidth, bottom, pen);
+            pen.setTextAlign(Paint.Align.CENTER);
+            pen.setColor(COLORS[type]);
+            pen.setTextSize(12*d);
+            pen.setUnderlineText(type == ALL && state.meanAxis != null || type == PEAK && state.peakAxis != null);
+            c.drawText(titles[type], mid, bottom + footer*.38f, pen);
+            pen.setUnderlineText(false);
+            pen.setColor(0xffc2cdd2);
+            pen.setTextSize(Math.min(10.5f*d, laneWidth*.21f));
+            float unitWidth = pen.measureText(units[type]);
+            if (unitWidth > laneWidth - 4*d)
+                pen.setTextSize(pen.getTextSize() * (laneWidth - 4*d) / unitWidth);
+            c.drawText(units[type], mid, bottom + footer*.87f, pen);
+            double low = Double.POSITIVE_INFINITY;
+            double high = Double.NEGATIVE_INFINITY;
+            for (int i=from; i<to; i++) {
+                double value = values[i-from] = charts.value(type, frame, rows[i]);
+                if (!Double.isFinite(value)) continue;
+                low = Math.min(low, value);
+                high = Math.max(high, value);
+            }
+            if (!Double.isFinite(high)) {
+                c.drawText("—", mid, top+height/2f, pen);
+                continue;
+            }
+            if (state.chartsFromZero) {
+                low = Math.min(0, low);
+                high = Math.max(0, high);
+                // The same relative headroom keeps proportional rates aligned in every unit.
+                if (isRate(type)) high = high > 0 ? high * 1.06 : 1;
+            }
+            if (type == ALL || type == PEAK) {
+                int index = type == PEAK ? 1 : 0;
+                autoLow[index] = low;
+                autoHigh[index] = high;
+                RateAxis fixed = type == PEAK ? state.peakAxis : state.meanAxis;
+                if (fixed != null) {
+                    low = fixed.low;
+                    high = fixed.high;
+                }
+            }
+            line.rewind();
+            fill.rewind();
+            float lastY = 0, lastX = 0;
+            int previous = -1;
+            for (int i=from; i<=to; i++) {
+                double v = i == to ? Double.NaN : values[i-from];
+                boolean valid = Double.isFinite(v);
+                float y = top + (i+.5f)*step - offset;
+                if (previous >= 0 && (!valid || rows[i].segmentIndex != previous || at(frame,rows[i]).gap)) {
+                    line.lineTo(lastX, lastY+step/2);
+                    fill.lineTo(lastX, lastY+step/2);
+                    fill.lineTo(a, lastY+step/2);
+                    fill.close();
+                    previous = -1;
+                }
+                if (!valid) continue;
+                float norm = (float) fraction(type, v, low, high, state.scale);
+                float x = a + 3*d + (laneWidth-7*d) * Math.max(-1, Math.min(2, norm));
+                if (previous < 0) {
+                    line.moveTo(x, y-step/2);
+                    fill.moveTo(a, y-step/2);
+                    fill.lineTo(x, y-step/2);
+                }
+                line.lineTo(x,y);
+                fill.lineTo(x,y);
+                previous = rows[i].segmentIndex;
+                lastX = x;
+                lastY = y;
+            }
+            c.save();
+            c.clipRect(a, top, a+laneWidth, bottom);
+            pen.setColor(COLORS[type]);
+            pen.setAlpha(36);
+            c.drawPath(fill, pen);
+            pen.setAlpha(255);
+            pen.setStyle(Paint.Style.STROKE);
+            pen.setStrokeWidth(1.35f*d);
+            pen.setStrokeJoin(Paint.Join.ROUND);
+            c.drawPath(line, pen);
+            pen.setStyle(Paint.Style.FILL);
+            c.restore();
         }
-        if (a == Double.MAX_VALUE) return;
-        if (a != minMean || b != maxMean) mean = new RateAxis(minMean = a, maxMean = b);
-        if (m != minPeak || n != maxPeak) peak = new RateAxis(minPeak = m, maxPeak = n);
-        RateAxis avg = axis(false), max = axis(true);
-        if (bars.length < 4 * (to - from)) {
-            bars = new float[4 * (to - from + 128)];
-            curve = new float[bars.length];
-        }
-        float half = width / 2f, extent = half - 6*d;
-        pen.setTextAlign(Paint.Align.CENTER);
-        pen.setTextSize(Math.min(10*d, half*.23f));
-        pen.setColor(MEAN);
-        c.drawText(meanTitle, left + half/2, top - 2*d, pen);
-        pen.setColor(PEAK);
-        c.drawText(peakTitle, left + 1.5f*half, top - 2*d, pen);
-        int knots = 0, count = 0;
-        float px = 0, py = 0;
-        boolean connect = false;
-        for (int i = from; i < to; i++) {
-            Rate r = at(frame, rows[i]);
-            if (r == null || r.peak < 0) { connect = false; continue; }
-            float mid = top + (i + .5f) * step - offset;
-            float x = left + 3*d + extent * (float)Math.max(-5, Math.min(6, (r.mean-avg.low)/(avg.high-avg.low)));
-            boolean join = connect && !r.gap;
-            curve[knots++] = join ? px : x;
-            curve[knots++] = join ? py : mid - step / 2;
-            curve[knots++] = px = x;
-            curve[knots++] = py = mid;
-            connect = true;
-            if (r.peak < max.low || r.mean > max.high) continue;
-            float base = left + half + 3*d;
-            float end = base + extent * max.fraction(r.peak);
-            bars[count++] = Math.min(end - d, base + extent * max.fraction(r.mean));
-            bars[count++] = mid;
-            bars[count++] = end;
-            bars[count++] = mid;
-        }
-        // A narrow opaque strip avoids sending hundreds of tiny, overlapping strokes
-        // through the GPU at each zoom step. Reuse its backing store during gestures.
-        boolean buffer = c.isHardwareAccelerated() && width * (long)height <= 512 * 1024;
-        if (buffer && (layer == null || layer.getWidth() != width || layer.getHeight() != height)) {
-            layer = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            layer.setHasAlpha(false);
-            surface = new Canvas(layer);
-        }
-        Canvas lines = buffer ? surface : c;
-        lines.save();
-        if (buffer) {
-            lines.drawColor(0xff000000);
-            lines.translate(-left, -top);
-        }
-        lines.clipRect(left, top, plot.getWidth(), bottom);
-        pen.setColor(0xff303030);
-        pen.setStrokeWidth(1);
-        lines.drawLine(left+half, top, left+half, bottom, pen);
-        pen.setColor(PEAK);
-        pen.setAntiAlias(false);
-        pen.setStrokeWidth(Math.max(1, Math.min(step, d)));
-        lines.drawLines(bars, 0, count, pen);
-        lines.clipRect(left, top, left+half, bottom);
-        pen.setAntiAlias(true);
-        pen.setColor(MEAN);
-        pen.setStrokeWidth(1.2f*d);
-        lines.drawLines(curve, 0, knots, pen);
-        lines.restore();
-        if (buffer) c.drawBitmap(layer, left, top, null);
-        labels(c, left, half, avg, MEAN, footer, state.meanAxis != null);
-        labels(c, left+half, half, max, PEAK, footer, state.peakAxis != null);
+        pen.setColor(0xff263137);
+        c.drawRect(plot.getWidth()-width, top, left, bottom+footer, pen);
+        float y = top + height/2f;
+        pen.setColor(0xff101619);
+        c.drawRoundRect(grip-6*d,y-21*d,grip+6*d,y+21*d,5*d,5*d,pen);
+        pen.setColor(0xff30424a);
+        c.drawRoundRect(grip-5*d,y-20*d,grip+5*d,y+20*d,4*d,4*d,pen);
+        pen.setColor(0xffcee0e6);
+        for (int k=-2; k<=2; k++) c.drawCircle(grip,y+k*8*d,1.4f*d,pen);
     }
 
-    private void labels(Canvas c, float x, float w, RateAxis axis, int color, int h, boolean fixed) {
-        pen.setTextAlign(Paint.Align.CENTER);
+    void guide(Canvas c, float y, int color) {
+        if (width <= 0 || y < top || y > bottom) return;
         pen.setColor(color);
-        pen.setUnderlineText(fixed);
-        pen.setTextSize(Math.min(11*d, h*.44f));
-        float span = Math.max(pen.measureText(axis.left), pen.measureText(axis.right));
-        if (span > w - 2*d) pen.setTextSize(pen.getTextSize()*(w-2*d)/span);
-        c.drawText(axis.left, x+w/2, bottom + h*.42f, pen);
-        c.drawText(axis.right, x+w/2, bottom + h*.89f, pen);
-        pen.setUnderlineText(false);
+        pen.setStrokeWidth(d);
+        if (color != 0) pen.setPathEffect(dash);
+        else pen.setColor(0x352f5967);
+        c.drawLine(left,y,plot.getWidth(),y,pen);
+        pen.setPathEffect(null);
+    }
+
+    void drawProbe(Canvas c) {
+        if (probeY < 0 || width == 0) return;
+        float y = probeY > (bottom+top)/2f ? top+6*d : bottom-36*d;
+        pen.setColor(0xdfffffff);
+        c.drawLine(left,probeY,plot.getWidth(),probeY,pen);
+        pen.setTextSize(12*d);
+        float size = pen.measureText(stamp) + 18*d;
+        for (int i=0;i<count;i++) size += pen.measureText(samples[i]) + 12*d;
+        float factor = Math.min(1, (plot.getWidth()-8*d)/size);
+        c.save();
+        c.translate((plot.getWidth()-size*factor)/2,y);
+        c.scale(factor,factor);
+        pen.setColor(0xf020272a);
+        c.drawRect(0,0,size,30*d,pen);
+        pen.setColor(0xffffffff);
+        pen.setTextAlign(Paint.Align.LEFT);
+        float x = 9*d;
+        c.drawText(stamp,x,20*d,pen);
+        x += pen.measureText(stamp);
+        for (int i=0;i<count;i++) {
+            pen.setColor(COLORS[lanes[i]]);
+            c.drawText(samples[i], x+12*d,20*d,pen);
+            x += pen.measureText(samples[i]) + 12*d;
+        }
+        c.restore();
     }
 }

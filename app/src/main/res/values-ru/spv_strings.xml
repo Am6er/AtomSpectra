@@ -1,0 +1,8 @@
+<resources>
+    <string name="spv_difference">Вычет</string>
+    <string name="spv_rate_unit">Скорость счёта, %1$s</string>
+    <string name="spv_both">Оба</string>
+    <string name="spv_expand">Развернуть спектр</string>
+    <string name="spv_fit">Весь спектр</string>
+    <string name="spv_updating">Обновление…</string>
+</resources>

@@ -1,27 +1,11 @@
-<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/spgNavigation" android:layout_width="match_parent"
-    android:layout_height="wrap_content" android:orientation="vertical"
-    android:background="#FF202020" android:visibility="gone">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:gravity="center" android:orientation="horizontal">
-        <ImageButton android:id="@+id/spgFirst" style="@style/SpectrogramToolButton"
-            android:contentDescription="@string/spg_ui_first" android:src="@drawable/ic_spg_first" />
-        <ImageButton android:id="@+id/spgPrevious" style="@style/SpectrogramToolButton"
-            android:contentDescription="@string/spg_ui_previous" android:src="@drawable/ic_spg_previous" />
-        <org.fe57.atomspectra.SpectrogramRangeLabel android:id="@+id/spgWindowInfo" android:layout_width="0dp"
-            android:layout_height="48dp" android:layout_weight="1"
-            android:background="?android:attr/selectableItemBackground" android:clickable="true"
-            android:focusable="true" android:padding="2dp" />
-        <ImageButton android:id="@+id/spgNext" style="@style/SpectrogramToolButton"
-            android:contentDescription="@string/spg_ui_next" android:src="@drawable/ic_spg_next" />
-        <ImageButton android:id="@+id/spgLast" style="@style/SpectrogramToolButton"
-            android:contentDescription="@string/spg_ui_last" android:src="@drawable/ic_spg_last" />
-        <TextView android:id="@+id/spgGo" style="@style/SpgLink" android:text="@string/spg_jump"
-            android:visibility="gone" />
-        <ProgressBar android:id="@+id/spgReading" style="?android:attr/progressBarStyleSmall"
-            android:layout_width="24dp" android:layout_height="24dp" android:visibility="gone" />
-    </LinearLayout>
+    android:id="@+id/spgNavigation" android:layout_width="match_parent" android:layout_height="54dp"
+    android:gravity="center_vertical" android:background="#202020" android:visibility="gone">
+    <ImageButton android:id="@+id/spgPrevious" style="@style/WaterButton"
+        android:contentDescription="@string/spg_ui_previous" android:src="@drawable/ic_water_left" />
     <org.fe57.atomspectra.SpectrogramPositionView android:id="@+id/spgLocation"
-        android:layout_width="match_parent" android:layout_height="2dp" />
+        android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+        android:clickable="true" android:focusable="true" android:contentDescription="@string/water_time" />
+    <ImageButton android:id="@+id/spgNext" style="@style/WaterButton"
+        android:contentDescription="@string/spg_ui_next" android:src="@drawable/ic_water_right" />
 </LinearLayout>
