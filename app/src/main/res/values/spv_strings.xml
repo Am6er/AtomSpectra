@@ -5,4 +5,8 @@
     <string name="spv_expand">Expand spectrum</string>
     <string name="spv_fit">Full spectrum</string>
     <string name="spv_updating">Updating…</string>
+    <string name="spv_smooth">Smooth spectrum</string>
+    <string name="spv_unsmooth">Turn off smoothing</string>
+    <string name="spv_show_bars">Show bars</string>
+    <string name="spv_show_line">Show line</string>
 </resources>

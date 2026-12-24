@@ -26,6 +26,135 @@ import static org.junit.Assert.*;
 public class SpectrogramScreenTest {
     private final Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
 
+    @Test public void previewSmoothingReusesStorageAndExcludesHiddenTail() {
+        double[] input = new double[128];
+        input[64] = 100;
+        input[127] = 1e9;
+        double[] original = input.clone();
+        double[] weights = AtomSpectraFindIsotope.calcSavitzkyGolayWeight(0, 3, 7);
+        double[] filtered = AtomSpectraSpectrogramPreviewView.filter(input, null, weights, true);
+        assertTrue(filtered[64] > filtered[63] && filtered[63] > 0 && filtered[64] < 100);
+        for (int i = 0; i < 127; i++) {
+            assertTrue(filtered[i] >= 0);
+            if (i > 71) assertEquals(0, filtered[i], 0);
+        }
+        assertArrayEquals(original, input, 0);
+        assertSame(filtered, AtomSpectraSpectrogramPreviewView.filter(new double[128], filtered, weights, false));
+        assertArrayEquals(new double[128], filtered, 0);
+    }
+
+    @Test public void previewLogScaleUsesMeasuredMinimumAfterSmoothing() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            class Labels extends android.graphics.Canvas {
+                final ArrayList<String> labels = new ArrayList<>();
+                @Override public void drawText(String text, float x, float y, android.graphics.Paint paint) {
+                    if (paint.getTextAlign() == android.graphics.Paint.Align.RIGHT) labels.add(text);
+                }
+            }
+            AtomSpectraSpectrogramPreviewView view = new AtomSpectraSpectrogramPreviewView(app);
+            view.layout(0, 0, 640, 480);
+            double[] signal = new double[256];
+            signal[0] = 100;
+            signal[128] = 1;
+            view.setScale(AtomSpectraSpectrogramView.SCALE_LOG);
+            view.setSpectra(null, signal, null, null);
+            Labels raw = new Labels(), smoothed = new Labels();
+            view.draw(raw);
+            view.setStyle(true, false);
+            view.draw(smoothed);
+            assertTrue(raw.labels.size() >= 3);
+            assertEquals(raw.labels, smoothed.labels);
+        });
+    }
+
+    @Test public void previewBarsKeepPositiveAndNegativePeaksInOnePixel() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            class Bars extends android.graphics.Canvas {
+                int calls;
+                float high, low;
+                @Override public void drawLines(float[] pts, int offset, int count, android.graphics.Paint paint) {
+                    calls++;
+                    assertEquals(4, count);
+                    high = pts[offset + 1];
+                    low = pts[offset + 3];
+                }
+            }
+            AtomSpectraSpectrogramPreviewView view = new AtomSpectraSpectrogramPreviewView(app);
+            view.layout(0, 0, 640, 480);
+            double[] signal = new double[8192], bg = new double[8192];
+            signal[0] = 100;
+            bg[1] = 100;
+            view.setSpectra(bg, signal, null, null);
+            view.setMode(SpectrogramComparison.Mode.DIFFERENCE);
+            view.setStyle(false, true);
+            Bars bars = new Bars();
+            view.draw(bars);
+            assertEquals(1, bars.calls);
+            assertTrue(bars.high < 100 && bars.low > 300);
+            view.setStyle(false, false);
+            view.draw(bars);
+            assertEquals(1, bars.calls);
+        });
+    }
+
+    @Test public void timeAxisShowsVisibleDayBeforeAcrossAndAfterMidnight() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            class Axis extends android.graphics.Canvas {
+                final ArrayList<String> dates = new ArrayList<>();
+                final ArrayList<android.graphics.Rect> labels = new ArrayList<>();
+                @Override public void drawText(String text, float x, float y, android.graphics.Paint paint) {
+                    if (paint.getTextAlign() != android.graphics.Paint.Align.RIGHT
+                            || (!text.contains(":") && paint.getColor() != 0xff70deec)) return;
+                    android.graphics.Rect bounds = new android.graphics.Rect();
+                    paint.getTextBounds(text, 0, text.length(), bounds);
+                    bounds.offset(Math.round(x - paint.measureText(text)), Math.round(y));
+                    assertTrue(text + " clipped " + bounds, bounds.left >= 0 && bounds.top >= 0 && bounds.bottom <= 480);
+                    for (android.graphics.Rect other : labels)
+                        assertFalse(text + " overlaps " + other, android.graphics.Rect.intersects(bounds, other));
+                    labels.add(bounds);
+                    if (paint.getColor() == 0xff70deec) dates.add(text);
+                }
+            }
+            SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+            int bin = state.sbin, offset = state.verticalOffsetPx;
+            boolean follow = state.autoScroll;
+            try {
+                java.util.Calendar date = java.util.Calendar.getInstance();
+                date.clear();
+                date.set(2026, java.util.Calendar.JUNE, 29, 0, 0);
+                long midnight = date.getTimeInMillis();
+                AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+                data.addWindowSegment(android.net.Uri.EMPTY, 8, 0);
+                for (int i = -600; i < 600; i++)
+                    data.addDelta(new long[]{1,2,3}, 1, midnight + i * 1000L,
+                            new double[]{0,1}, RowTelemetry.EMPTY);
+                state.sbin = 1;
+                state.resetVerticalScroll(false);
+                AtomSpectraSpectrogramView.SelectionBound zero = AtomSpectraSpectrogramView.SelectionBound.zeroIndex();
+                state.setSelection(zero, zero, zero, zero);
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                plot.layout(0, 0, 800, 480);
+                AtomSpectraSpectrogramData.Snapshot page = data.takeSnapshot();
+                plot.renderSpectrogram(page, state, false);
+                java.text.SimpleDateFormat format = new java.text.SimpleDateFormat("dd.MM", java.util.Locale.getDefault());
+                String before = format.format(new java.util.Date(midnight - 1000));
+                String after = format.format(new java.util.Date(midnight));
+                for (int center : new int[]{300, 600, 900}) {
+                    plot.centerOn(page.atRow(center));
+                    Axis canvas = new Axis();
+                    plot.draw(canvas);
+                    assertEquals(center == 600 ? java.util.Arrays.asList(before, after)
+                            : java.util.Collections.singletonList(center < 600 ? before : after), canvas.dates);
+                }
+            } finally {
+                state.clearSelection();
+                state.sbin = bin;
+                state.verticalOffsetPx = offset;
+                state.autoScroll = follow;
+            }
+        });
+    }
+
     @Test public void recordingFooterSeparatesRowsIntervalAndMarker() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
             SpectrogramUIViewState state = SpectrogramUIViewState.instance;
@@ -200,6 +329,21 @@ public class SpectrogramScreenTest {
                     assertEquals(531,plot.regionEdge(true,false));
                 });
                 InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                screen.onActivity(a -> {
+                    View filter = a.findViewById(R.id.spvSmooth), bars = a.findViewById(R.id.spvBars);
+                    assertTrue(filter.isShown() && bars.isShown());
+                    boolean smooth = filter.isSelected();
+                    CharSequence style = bars.getContentDescription();
+                    filter.performClick();
+                    bars.performClick();
+                    assertNotEquals(smooth, filter.isSelected());
+                    assertNotEquals(style, bars.getContentDescription());
+                    filter.performClick();
+                    bars.performClick();
+                    assertEquals(smooth, filter.isSelected());
+                    assertEquals(style, bars.getContentDescription());
+                    assertEquals(304, ((AtomSpectraSpectrogramView)a.findViewById(R.id.viewSpectrogram)).sliceFirst());
+                });
                 checkExportOptions(screen, archive);
                 checkSidePanel(screen);
                 screen.onActivity(a -> a.findViewById(R.id.spgLocation).performClick());

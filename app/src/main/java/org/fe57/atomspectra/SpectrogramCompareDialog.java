@@ -137,6 +137,7 @@ final class SpectrogramCompareDialog {
             label.setText(signalTitle());
             actions.addView(label, new LinearLayout.LayoutParams(0, MATCH, 1));
         }
+        LayoutInflater.from(activity).inflate(R.layout.spectrogram_preview_style, actions, true);
         actions.addView(collapse, dp(44), dp(44));
         actions.addView(save, dp(44), dp(44));
         body.addView(actions, MATCH, dp(44));
@@ -151,6 +152,7 @@ final class SpectrogramCompareDialog {
         toolbar.addView(fit, dp(100), MATCH);
         body.addView(toolbar, MATCH, dp(44));
         curves = new AtomSpectraSpectrogramPreviewView(activity);
+        activity.bindPreviewStyle(actions, curves);
         curves.setInteractive(true);
         curves.setScale(SpectrogramUIViewState.instance.scale);
         curves.setOnClickListener(v -> curves.inspectPoint());

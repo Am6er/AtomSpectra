@@ -2636,15 +2636,27 @@ public class AtomSpectraSpectrogramView extends View {
         canvas.drawBitmap(bitmap, sourceRect, target, pixels);
     }
 
-    private final android.util.LruCache<Long, String[]> timeLabels = new android.util.LruCache<>(512);
+    private static final class TimeLabel {
+        final String day, date, minutes, seconds;
 
-    private String[] timeLabel(long timestamp) {
-        String[] parts = timeLabels.get(timestamp);
-        if (parts == null) {
-            parts = dateFormat.format(new Date(timestamp)).split(" ");
-            timeLabels.put(timestamp, parts);
+        TimeLabel(String stamp) {
+            int space = stamp.indexOf(' ');
+            day = stamp.substring(0, space);
+            date = day.substring(0, 5);
+            seconds = stamp.substring(space + 1);
+            minutes = seconds.substring(0, 5);
         }
-        return parts;
+    }
+
+    private final android.util.LruCache<Long, TimeLabel> timeLabels = new android.util.LruCache<>(512);
+
+    private TimeLabel timeLabel(long timestamp) {
+        TimeLabel label = timeLabels.get(timestamp);
+        if (label == null) {
+            label = new TimeLabel(dateFormat.format(new Date(timestamp)));
+            timeLabels.put(timestamp, label);
+        }
+        return label;
     }
 
     private void drawTimeAxis(Canvas canvas, int virtualRowStart, int virtualRowEnd, int spgViewHeight) {
@@ -2669,31 +2681,37 @@ public class AtomSpectraSpectrogramView extends View {
             y = Math.max(padding, Math.min(spgViewHeight - padding, y));
             if (y - lastY < TEXT_FONT_SIZE_PX * 1.15f
                     || (i != end && y > spgViewHeight - padding - TEXT_FONT_SIZE_PX * 1.15f)) continue;
-            String[] parts = timeLabel(timestamps.get(row));
-            if (parts.length < 2 || parts[1].length() < 5) continue;
             long stamp = timestamps.get(row);
+            TimeLabel label = timeLabel(stamp);
             boolean seconds = lastTime != 0 && Math.abs(stamp - lastTime) < 60000;
-            String time = seconds ? parts[1] : parts[1].substring(0, 5);
-            lastTime = stamp;
-            if (!previousDate.isEmpty() && !previousDate.equals(parts[0])
-                    && y-lastY >= TEXT_FONT_SIZE_PX*2) {
-                String date = parts[0];
-                if (date.length() >= 10) {
-                    int timeColor = paint.getColor();
-                    paint.setColor(0xff70deec);
-                    canvas.drawText(date.substring(8,10)+"."+date.substring(5,7), right,
-                            y-TEXT_FONT_SIZE_PX/2f, paint);
-                    paint.setColor(timeColor);
+            String time = seconds ? label.seconds : label.minutes;
+            // Keep each clock aligned with its tick. At the top edge (or after
+            // another close date) put the day underneath instead of clipping it.
+            float labelBottom = y;
+            if (!label.day.equals(previousDate)) {
+                boolean above = y >= padding + TEXT_FONT_SIZE_PX && y - lastY >= 2.15f * TEXT_FONT_SIZE_PX;
+                float dateY = above ? y - TEXT_FONT_SIZE_PX : y + TEXT_FONT_SIZE_PX;
+                if (dateY > spgViewHeight - padding) {
+                    if (i != end) continue;
+                    // At midnight the final tick may have room for only the new date.
+                    dateY = y;
                 }
+                int timeColor = paint.getColor();
+                paint.setColor(0xff70deec);
+                canvas.drawText(label.date, right, dateY + TEXT_FONT_SIZE_PX * .35f, paint);
+                paint.setColor(timeColor);
+                if (dateY == y) break;
+                labelBottom = Math.max(y, dateY);
             }
+            lastTime = stamp;
             if (seconds) paint.setTextSize(Math.min(TEXT_FONT_SIZE_PX,
                     TEXT_FONT_SIZE_PX * right / paint.measureText(time)));
             canvas.drawText(time, right, y + paint.getTextSize()*.35f, paint);
             if (seconds) paint.setTextSize(TEXT_FONT_SIZE_PX);
             canvas.drawLine(TIME_AXIS_WIDTH_PX-dpToPx(2), y, TIME_AXIS_WIDTH_PX, y, paint);
             ratePlot.guide(canvas, y, 0);
-            previousDate = parts[0];
-            lastY = y;
+            previousDate = label.day;
+            lastY = labelBottom;
         }
         paint.setTextAlign(Paint.Align.LEFT);
         drawTimeAxisLine(canvas, paint, spgViewHeight);
@@ -3177,7 +3195,7 @@ public class AtomSpectraSpectrogramView extends View {
     }
 
     private static SimpleDateFormat createDateFormat() {
-        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault());
+        SimpleDateFormat sdf = new SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault());
         sdf.setTimeZone(TimeZone.getDefault());
 
         return sdf;

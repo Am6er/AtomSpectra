@@ -200,6 +200,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         if (preview != null) {
             findViewById(R.id.spgPreviewPanel).setVisibility(state.previewVisible ? View.VISIBLE : View.GONE);
             preview.setCurveColors(0xff70baff, 0xffffcc66);
+            bindPreviewStyle(findViewById(R.id.spgPreviewActions), preview);
             findViewById(R.id.spvExpand).setOnClickListener(v -> display.compare(null));
             preview.setOnClickListener(v -> preview.inspectPoint());
             preview.setContentDescription(getString(R.string.spg_ui_preview));
@@ -247,6 +248,35 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         if (loader != null) return loader;
         if (search != null && search.visible()) return search.retain();
         return display.retain();
+    }
+
+    private static final String PREVIEW_SMOOTH = "spg-preview-smooth", PREVIEW_BARS = "spg-preview-bars";
+
+    void bindPreviewStyle(View actions, AtomSpectraSpectrogramPreviewView preview) {
+        actions.findViewById(R.id.spvSmooth).setOnClickListener(v -> toggleStyle(PREVIEW_SMOOTH, actions, preview));
+        actions.findViewById(R.id.spvBars).setOnClickListener(v -> toggleStyle(PREVIEW_BARS, actions, preview));
+        showPreviewStyle(actions, preview);
+    }
+
+    private void toggleStyle(String key, View actions, AtomSpectraSpectrogramPreviewView preview) {
+        sharedPreferences.edit().putBoolean(key, !sharedPreferences.getBoolean(key, false)).apply();
+        showPreviewStyle(actions, preview);
+        // Keep the inline view in sync when the expanded comparison changes.
+        if (actions != findViewById(R.id.spgPreviewActions))
+            showPreviewStyle(findViewById(R.id.spgPreviewActions), findViewById(R.id.viewSpectrogramPreview));
+    }
+
+    private void showPreviewStyle(View actions, AtomSpectraSpectrogramPreviewView preview) {
+        boolean smooth = sharedPreferences.getBoolean(PREVIEW_SMOOTH, false);
+        boolean bars = sharedPreferences.getBoolean(PREVIEW_BARS, false);
+        ImageButton filter = actions.findViewById(R.id.spvSmooth);
+        filter.setSelected(smooth);
+        filter.setColorFilter(smooth ? 0xff68e0ea : 0xffe1e8eb);
+        filter.setContentDescription(getString(smooth ? R.string.spv_unsmooth : R.string.spv_smooth));
+        ImageButton style = actions.findViewById(R.id.spvBars);
+        style.setImageResource(bars ? R.drawable.spv_bars : R.drawable.spv_line);
+        style.setContentDescription(getString(bars ? R.string.spv_show_line : R.string.spv_show_bars));
+        preview.setStyle(smooth, bars);
     }
 
     private void syncRegionsToPreview() {

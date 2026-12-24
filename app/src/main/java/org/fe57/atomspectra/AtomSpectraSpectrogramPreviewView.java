@@ -15,7 +15,7 @@ import android.view.MotionEvent;
 import java.util.Locale;
 
 /**
- * Lightweight spectrum preview rendering two CPS line plots overlayed on the same axes.
+ * Lightweight spectrum preview rendering two CPS curves or bar plots on shared axes.
  * Compares a blue background with an amber slice, each averaged over its own row range.
  *
  * <p>The X axis can be clipped to a sub-range of channels via
@@ -99,6 +99,47 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     private double[] background;
     private double[] foreground;
     private double[] difference;
+    private double[] filteredSignal, filteredBackground;
+    private double[] weights;
+    private boolean smooth, bars;
+
+    void setStyle(boolean smooth, boolean bars) {
+        if (this.bars == bars && this.smooth == smooth) return;
+        this.bars = bars;
+        if (this.smooth != smooth) {
+            this.smooth = smooth;
+            updateCurves();
+        }
+        invalidate();
+    }
+
+    // Work only on new spectra or a filter change, never while panning or drawing.
+    // Keep the measured arrays for inspection and reuse both output buffers.
+    private void updateCurves() {
+        difference = null;
+        if (!smooth) return;
+        int radius = 8 * Math.max(1, Math.min(5, UIViewState.instance.smoothWindow)) - 1;
+        if (weights == null || weights.length != 2 * radius + 1)
+            weights = AtomSpectraFindIsotope.calcSavitzkyGolayWeight(0, 3, radius);
+        filteredSignal = filter(foreground, filteredSignal, weights, hideLast);
+        filteredBackground = filter(background, filteredBackground, weights, hideLast);
+    }
+
+    static double[] filter(double[] input, double[] output, double[] weights, boolean hideLast) {
+        if (input == null) return null;
+        int radius = weights.length / 2;
+        int end = input.length - (hideLast ? 1 : 0) - radius;
+        if (output == null || output.length != input.length) output = new double[input.length];
+        // Preserve the unsmoothed edges, as in the main spectrum.
+        System.arraycopy(input, 0, output, 0, input.length);
+        for (int i = radius; i < end; i++) {
+            double sum = 0;
+            for (int j = 0; j < weights.length; j++) sum += input[i - radius + j] * weights[j];
+            output[i] = Math.max(0, sum);
+        }
+        return output;
+    }
+
     private SpectrogramComparison.Mode mode = SpectrogramComparison.Mode.OVERLAY;
     private boolean hideLast;
     private boolean missingReference;
@@ -153,6 +194,8 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     }
 
     private final Paint paintLine = new Paint();
+    private final Paint paintBars = new Paint();
+    private float[] barLines = new float[0];
     private final Paint paintGrid = new Paint();
     private final Paint paintAxis = new Paint();
     private final Paint paintText = new Paint();
@@ -199,7 +242,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         this.background = background;
         this.foreground = foreground;
         missingReference = false;
-        difference = null;
+        updateCurves();
         this.energies = energies;
         invalidate();
     }
@@ -216,7 +259,9 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     }
 
     void hideLastRawChannel(boolean hide) {
+        if (hideLast == hide) return;
         hideLast = hide;
+        updateCurves();
         invalidate();
     }
 
@@ -292,10 +337,12 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             return;
         }
 
-        boolean signed = mode == SpectrogramComparison.Mode.DIFFERENCE && foreground != null && background != null;
-        if (signed && difference == null) difference = subtract(foreground, background);
-        double[] front = mode == SpectrogramComparison.Mode.BACKGROUND ? null : signed ? difference : foreground;
-        double[] back = mode == SpectrogramComparison.Mode.OVERLAY || front == null ? background : null;
+        double[] signal = smooth ? filteredSignal : foreground;
+        double[] baseline = smooth ? filteredBackground : background;
+        boolean signed = mode == SpectrogramComparison.Mode.DIFFERENCE && signal != null && baseline != null;
+        if (signed && difference == null) difference = subtract(signal, baseline);
+        double[] front = mode == SpectrogramComparison.Mode.BACKGROUND ? null : signed ? difference : signal;
+        double[] back = mode == SpectrogramComparison.Mode.OVERLAY || front == null ? baseline : null;
         int channelCount = front != null ? front.length : back != null ? back.length : 0;
         if (channelCount == 0) return;
         int startCh = interactive ? Math.min(channelCount - 1, (int) (zoomLeft * channelCount))
@@ -322,8 +369,12 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         for (int curve = 0; curve < 2; curve++) {
             double[] values = curve == 0 ? back : front;
             if (values == null) continue;
+            // Tiny residuals from the filter must not stretch the logarithmic
+            // axis. Anchor its lower scale to the measured channel intensities.
+            boolean rawFloor = smooth && AtomSpectraSpectrogramView.SCALE_LOG.equals(scale);
+            double[] reference = rawFloor ? (curve == 0 ? background : foreground) : values;
             for (int i = startCh; i <= lastDrawn && i < values.length; i++) {
-                double val = Math.abs(values[i]);
+                double val = Math.abs(rawFloor && signed ? foreground[i] - background[i] : reference[i]);
                 maxCpsValue = Math.max(maxCpsValue, values[i]);
                 if (signed) negative = Math.max(negative, -values[i]);
                 if (val < minNonZeroCpsValue && val > 0) {
@@ -387,6 +438,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         }
         if (front != null) {
             paintLine.setColor(signed ? 0xff68e0ea : sourceColor);
+            if (bars && back != null) paintLine.setAlpha(170);
             drawSpectrum(canvas, front, startCh, lastDrawn, chSpan, plotLeft, plotTop, plotWidth, plotHeight, maxCpsValue, minNonZeroCpsValue, zero, negative);
         }
         if (signed) {
@@ -505,6 +557,12 @@ public class AtomSpectraSpectrogramPreviewView extends View {
                               double maxValue, double minNonZeroValue, float zero, double negative) {
         if (startCh >= values.length) return;
 
+        if (bars) {
+            drawBars(canvas, values, startCh, Math.min(endCh, values.length - 1), chSpan,
+                    plotLeft, plotTop, plotWidth, plotHeight, maxValue, minNonZeroValue, zero, negative);
+            return;
+        }
+
         curvePath.reset();
         float firstX = 0, lastX = 0;
         boolean hasPrev = false;
@@ -534,6 +592,35 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             canvas.drawPath(fillPath, paintFill);
             canvas.drawPath(curvePath, paintLine);
         }
+    }
+
+    // A single draw call per trace. With more channels than pixels retain both
+    // extrema in each column so a narrow peak or a negative residual stays visible.
+    private void drawBars(Canvas canvas, double[] values, int first, int last, int span,
+                          int left, int top, int width, int height, double max, double minNonZero,
+                          float zero, double negative) {
+        int capacity = 4 * Math.min(last - first + 1, width);
+        if (barLines.length < capacity) barLines = new float[capacity];
+        float step = span == 0 ? width : width / (float) span;
+        int n = 0;
+        for (int i = first; i <= last; ) {
+            int pixel = Math.min(width - 1, Math.round((i - first) * step));
+            float x = span == 0 ? width * .5f : step > 1 ? (i - first) * step : pixel + .5f;
+            double low = 0, high = 0;
+            do {
+                low = Math.min(low, values[i]);
+                high = Math.max(high, values[i]);
+                i++;
+            } while (step <= 1 && i <= last && Math.min(width - 1, Math.round((i - first) * step)) == pixel);
+            if (low == 0 && high == 0) continue;
+            barLines[n++] = left + x;
+            barLines[n++] = zero - (zero - top) * (float) scaledRatio(high, max, minNonZero);
+            barLines[n++] = left + x;
+            barLines[n++] = zero + (top + height - zero) * (float) scaledRatio(-low, negative, minNonZero);
+        }
+        paintBars.setColor(paintLine.getColor());
+        paintBars.setStrokeWidth(Math.max(1, step * .8f));
+        canvas.drawLines(barLines, 0, n, paintBars);
     }
 
     // Label the value at half the height of the transformed axis.

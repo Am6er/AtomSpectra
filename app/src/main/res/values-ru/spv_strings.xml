@@ -5,4 +5,8 @@
     <string name="spv_expand">Развернуть спектр</string>
     <string name="spv_fit">Весь спектр</string>
     <string name="spv_updating">Обновление…</string>
+    <string name="spv_smooth">Сгладить спектр</string>
+    <string name="spv_unsmooth">Выключить сглаживание</string>
+    <string name="spv_show_bars">Показать столбики</string>
+    <string name="spv_show_line">Показать линию</string>
 </resources>
