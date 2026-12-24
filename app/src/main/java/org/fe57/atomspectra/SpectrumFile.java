@@ -75,25 +75,45 @@ public abstract class SpectrumFile {
     }
 
     public static Pair<OutputStreamWriter, Uri> prepareOutputFileStream(@NonNull Context context, String fileNamePrefix, long fileNameDate, String fileNameSuffix, @NonNull String extension, @NonNull String mimeType, boolean removeExistingFile) throws FileNotFoundException {
+        return asText(openOutput(context, fileNamePrefix, fileNameDate, fileNameSuffix, extension, mimeType, removeExistingFile));
+    }
+
+    static Pair<OutputStream, Uri> prepareBinaryOutput(Context context, String prefix, long date, String suffix, String extension) throws FileNotFoundException {
+        return openOutput(context, prefix, date, suffix, extension, "application/octet-stream", false);
+    }
+
+    private static Pair<OutputStreamWriter, Uri> asText(Pair<OutputStream, Uri> file) {
+        return new Pair<>(new OutputStreamWriter(file.first), file.second);
+    }
+
+    private static Pair<OutputStream, Uri> openOutput(@NonNull Context context, String fileNamePrefix, long fileNameDate, String fileNameSuffix, @NonNull String extension, @NonNull String mimeType, boolean removeExistingFile) throws FileNotFoundException {
         SharedPreferences sharedPreferences = PrefHelper.getASSharedPreferences(context);
         boolean addPrefixToFileName = sharedPreferences.getBoolean(Constants.CONFIG.CONF_OUTPUT_FILE_NAME_ADD_PREFIX, Constants.OUTPUT_FILE_NAME_USE_PREFIX_DEFAULT);
         boolean addDateToFileName = sharedPreferences.getBoolean(Constants.CONFIG.CONF_OUTPUT_FILE_NAME_ADD_DATE, Constants.OUTPUT_FILE_NAME_ADD_DATE_DEFAULT);
         boolean addTimeToFileName = sharedPreferences.getBoolean(Constants.CONFIG.CONF_OUTPUT_FILE_NAME_ADD_TIME, Constants.OUTPUT_FILE_NAME_ADD_TIME_DEFAULT);
 
-        return prepareOutputFileStream(context, fileNamePrefix, fileNameDate, fileNameSuffix, extension, mimeType, addPrefixToFileName, addDateToFileName, addTimeToFileName, removeExistingFile);
+        return openOutput(context, workingDirectory(context), fileNamePrefix, fileNameDate, fileNameSuffix, extension, mimeType, addPrefixToFileName, addDateToFileName, addTimeToFileName, removeExistingFile);
     }
 
     public static Pair<OutputStreamWriter, Uri> prepareOutputFileStream(@NonNull Context context, @NonNull String fileNamePrefix, long fileNameDate, String fileNameSuffix, @NonNull String extension, @NonNull String mimeType, boolean addPrefixToFileName, boolean addDateToFileName, boolean addTimeToFileName, boolean removeExistingFile) throws FileNotFoundException {
+        return prepareOutputFileStream(context, workingDirectory(context), fileNamePrefix, fileNameDate, fileNameSuffix, extension, mimeType, addPrefixToFileName, addDateToFileName, addTimeToFileName, removeExistingFile);
+    }
+
+    private static String workingDirectory(Context context) {
         SharedPreferences sharedPreferences = PrefHelper.getASSharedPreferences(context);
         String workingDir = sharedPreferences.getString(Constants.CONFIG.CONF_DIRECTORY_SELECTED, null);
         if (workingDir == null) {
             throw new IllegalStateException(context.getString(R.string.error_working_dir_not_set));
         }
 
-        return prepareOutputFileStream(context, workingDir, fileNamePrefix, fileNameDate, fileNameSuffix, extension, mimeType, addPrefixToFileName, addDateToFileName, addTimeToFileName, removeExistingFile);
+        return workingDir;
     }
 
     public static Pair<OutputStreamWriter, Uri> prepareOutputFileStream(@NonNull Context context, @NonNull String workingDir, @NonNull String fileNamePrefix, long fileNameDate, String fileNameSuffix, @NonNull String extension, @NonNull String mimeType, boolean addPrefixToFileName, boolean addDateToFileName, boolean addTimeToFileName, boolean removeExistingFile) throws FileNotFoundException {
+        return asText(openOutput(context, workingDir, fileNamePrefix, fileNameDate, fileNameSuffix, extension, mimeType, addPrefixToFileName, addDateToFileName, addTimeToFileName, removeExistingFile));
+    }
+
+    private static Pair<OutputStream, Uri> openOutput(@NonNull Context context, @NonNull String workingDir, @NonNull String fileNamePrefix, long fileNameDate, String fileNameSuffix, @NonNull String extension, @NonNull String mimeType, boolean addPrefixToFileName, boolean addDateToFileName, boolean addTimeToFileName, boolean removeExistingFile) throws FileNotFoundException {
         SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
         SimpleDateFormat timeFormat = new SimpleDateFormat("HH-mm-ss", Locale.US);
         // make file name from current date-time
@@ -135,10 +155,10 @@ public abstract class SpectrumFile {
 
             fileName += fileNameSuffix;
         }
-        fileName = fileName + (mimeType.equals("application/octet-stream") ? extension : "");
-        OutputStreamWriter docStream;
+        OutputStream docStream;
         String spectrumFileName;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (mimeType.equals("application/octet-stream")) fileName += extension;
             Uri dir = Uri.parse(workingDir);
             if (dir == null) {
                 throw new IllegalStateException(context.getString(R.string.error_working_dir_not_valid, workingDir));
@@ -163,15 +183,10 @@ public abstract class SpectrumFile {
             if (out == null) {
                 throw new IllegalStateException(context.getString(R.string.error_unable_to_create_file_ex, fileName, "null output stream"));
             }
-            try {
-                docStream = new OutputStreamWriter(out);
-            } catch (Exception e) {
-                throw new IllegalStateException(context.getString(R.string.error_unable_to_create_file_ex, fileName, e.getMessage()));
-            }
             spectrumFileName = spectrumFile.getUri().getPath();
             spectrumFileName = spectrumFileName == null ? "" : spectrumFileName;
             Log.d(TAG, spectrumFileName);
-            return new Pair<>(docStream, spectrumFile.getUri());
+            return new Pair<>(out, spectrumFile.getUri());
         } else {
             String filename = workingDir + "/" + fileName + extension;
             try {
@@ -182,7 +197,7 @@ public abstract class SpectrumFile {
                     }
                 }
                 spectrumFileName = filename;
-                docStream = new OutputStreamWriter(new FileOutputStream(filename));
+                docStream = new FileOutputStream(filename);
             } catch (Exception e) {
                 throw new IllegalStateException(context.getString(R.string.error_unable_to_create_file_ex, fileName, e.getMessage()));
             }

@@ -55,6 +55,7 @@ import org.fe57.atomspectra.AppPermissions.Capability;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -106,6 +107,7 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
     private final int SELECT_LOAD_BACK_DIR_CODE = 312;
     private final int ADD_HIST_CODE = 315;
     private final int SELECT_INITIAL_WORKING_DIR_CODE = 317;
+    private final int SELECT_SAVE_EXPORT_SRS_DIR_CODE = 318;
 
     private enum DirectoryStep { CHECK, EXPLAIN, PICKING, DONE }
     private static final String DIRECTORY_STEP = "initialDirectoryStep";
@@ -2216,66 +2218,17 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
                 }, getString(R.string.perm_no_write_bqmoni));
             }
             return true;
-        } else if (item.getItemId() == R.id.action_export_to_SPE) {
-            Log.d(TAG, "exporting file to SPE");
+        } else if (item.getItemId() == R.id.action_export_to_SPE || item.getItemId() == R.id.action_export_to_SRS) {
+            boolean srs = item.getItemId() == R.id.action_export_to_SRS;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                String dirName = PrefHelper.getWorkingDir(this, false);
-                if (dirName == null) {
-                    requestDirectory(SELECT_SAVE_EXPORT_SPE_DIR_CODE);
-                } else {
-                    final DocumentFile dir = DocumentFile.fromTreeUri(this, Uri.parse(dirName));
-                    if ((dir != null) && dir.isDirectory()) {
-                        try {
-                            final AlertDialog.Builder alert = new AlertDialog.Builder(this);
-                            alert.setTitle(getString(R.string.ask_export_spe));
-                            alert.setMessage(getString(R.string.ask_suffix_text));
-
-                            final EditText input = new EditText(this);
-                            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-                            input.setImeOptions(EditorInfo.IME_ACTION_DONE);
-                            input.setText(SpectrumData.instance.foreground.getSuffix(), TextView.BufferType.EDITABLE);
-                            alert.setView(input);
-                            alert.setPositiveButton(android.R.string.ok, (dialog, whichButton) -> {
-                                SpectrumData.instance.foreground.setSuffix(input.getText().toString());
-                                TextView text = findViewById(R.id.suffixView);
-                                text.setText(SpectrumData.instance.foreground.getSuffix());
-                                saveSPE(SpectrumData.instance.foreground.getSuffix());
-                            });
-                            alert.setNegativeButton(android.R.string.cancel, (dialog, whichButton) -> {
-                            });
-                            alert.show();
-                        } catch (Exception e) {
-                            Log.d(TAG, "saving file FAIL");
-                        }
-                    } else {
-                        requestDirectory(SELECT_SAVE_EXPORT_SPE_DIR_CODE);
-                    }
+                String path = PrefHelper.getWorkingDir(this, false);
+                DocumentFile dir = path == null ? null : DocumentFile.fromTreeUri(this, Uri.parse(path));
+                if (dir == null || !dir.isDirectory() || !dir.canWrite()) {
+                    requestDirectory(srs ? SELECT_SAVE_EXPORT_SRS_DIR_CODE : SELECT_SAVE_EXPORT_SPE_DIR_CODE);
+                    return true;
                 }
-            } else {
-                withStorage(() -> {
-                    try {
-                        final AlertDialog.Builder alert = new AlertDialog.Builder(this);
-                        alert.setTitle(getString(R.string.ask_export_spe));
-                        alert.setMessage(getString(R.string.ask_suffix_text));
-                        final EditText input = new EditText(this);
-                        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-                        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
-                        input.setText(SpectrumData.instance.foreground.getSuffix(), TextView.BufferType.EDITABLE);
-                        alert.setView(input);
-                        alert.setPositiveButton(android.R.string.ok, (dialog, whichButton) -> {
-                            SpectrumData.instance.foreground.setSuffix(input.getText().toString());
-                            TextView text = findViewById(R.id.suffixView);
-                            text.setText(SpectrumData.instance.foreground.getSuffix());
-                            saveSPE(SpectrumData.instance.foreground.getSuffix());
-                        });
-                        alert.setNegativeButton(android.R.string.cancel, (dialog, whichButton) -> {
-                        });
-                        alert.show();
-                    } catch (Exception e) {
-                        Log.d(TAG, "saving file FAIL");
-                    }
-                }, getString(R.string.perm_no_write_spe));
             }
+            withStorage(() -> askMcaSuffix(srs), getString(srs ? R.string.perm_no_write_srs : R.string.perm_no_write_spe));
             return true;
         } else if (item.getItemId() == R.id.action_export_to_N42) {
             Log.d(TAG, "exporting file to SPE");
@@ -2888,49 +2841,14 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
             } catch (Exception e) {
                 Log.d(TAG, "saving file FAIL");
             }
-        } else if (requestCode == SELECT_SAVE_EXPORT_SPE_DIR_CODE && resultCode == RESULT_OK && (data != null)) {
-            try {
-                final Uri dirUri = data.getData();
-                if (dirUri != null) {
-                    final DocumentFile dir = DocumentFile.fromTreeUri(this, dirUri);
-                    if ((dir != null) && dir.isDirectory()) {
-                        SharedPreferences.Editor editor = sharedPreferences.edit();
-                        Uri uri = data.getData();
-                        if (uri != null) {
-                            editor.putString(Constants.CONFIG.CONF_DIRECTORY_SELECTED, dirUri.toString());
-                            final int takeFlags = data.getFlags()
-                                    & (Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-// Check for the freshest data.
-                            getContentResolver().takePersistableUriPermission(uri, takeFlags);
-                        }
-                        editor.commit();
-                        final AlertDialog.Builder alert = new AlertDialog.Builder(this);
-                        alert.setTitle(getString(R.string.ask_export_spe));
-                        alert.setMessage(getString(R.string.ask_suffix_text));
-
-                        final EditText input = new EditText(this);
-                        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-                        input.setText(SpectrumData.instance.foreground.getSuffix(), TextView.BufferType.EDITABLE);
-                        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
-                        alert.setView(input);
-                        alert.setPositiveButton(android.R.string.ok, (dialog, whichButton) -> {
-                            SpectrumData.instance.foreground.setSuffix(input.getText().toString());
-                            TextView text = findViewById(R.id.suffixView);
-                            text.setText(SpectrumData.instance.foreground.getSuffix());
-                            saveSPE(SpectrumData.instance.foreground.getSuffix());
-                        });
-                        alert.setNegativeButton(android.R.string.cancel, (dialog, whichButton) -> {
-                        });
-                        alert.show();
-                    } else {
-                        ToastHelper.showErrorAndLog(this, LogTag.SPECTRA_ACT, getString(R.string.perm_no_write_spe));
-                    }
-                } else {
-                    ToastHelper.showErrorAndLog(this, LogTag.SPECTRA_ACT, getString(R.string.perm_no_write_spe));
-                }
-            } catch (Exception e) {
-                Log.d(TAG, "saving file FAIL");
+        } else if ((requestCode == SELECT_SAVE_EXPORT_SPE_DIR_CODE || requestCode == SELECT_SAVE_EXPORT_SRS_DIR_CODE)
+                && resultCode == RESULT_OK) {
+            boolean srs = requestCode == SELECT_SAVE_EXPORT_SRS_DIR_CODE;
+            if (rememberWorkingDirectory(data) != null) {
+                askMcaSuffix(srs);
+            } else {
+                ToastHelper.showErrorAndLog(this, LogTag.SPECTRA_ACT,
+                        getString(srs ? R.string.perm_no_write_srs : R.string.perm_no_write_spe));
             }
         } else if (requestCode == SELECT_SAVE_EXPORT_N42_DIR_CODE && resultCode == RESULT_OK && (data != null)) {
             try {
@@ -3399,25 +3317,52 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
         }
     }
 
-    private void saveSPE(String suffix) {
-        Spectrum spectrum = new Spectrum(SpectrumData.instance.foreground);
+    private void askMcaSuffix(boolean srs) {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        input.setText(SpectrumData.instance.foreground.getSuffix(), TextView.BufferType.EDITABLE);
+        new AlertDialog.Builder(this)
+                .setTitle(srs ? R.string.ask_export_srs : R.string.ask_export_spe)
+                .setMessage(R.string.ask_suffix_text)
+                .setView(input)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> saveMca(input.getText().toString(), srs))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void saveMca(String suffix, boolean srs) {
+        Spectrum spectrum;
+        synchronized (SpectrumData.instance.lock) {
+            SpectrumData.instance.foreground.setSuffix(suffix);
+            spectrum = new Spectrum(SpectrumData.instance.foreground);
+        }
+        TextView text = findViewById(R.id.suffixView);
+        text.setText(suffix);
         if (!sharedPreferences.getBoolean(Constants.CONFIG.CONF_ADD_GPS_TO_FILES, Constants.ADD_GPS_TO_FILES_DEFAULT)) {
             spectrum.setLocation(null).updateComments();
         }
 
+        int compression = sharedPreferences.getInt(Constants.CONFIG.CONF_EXPORT_COMPRESSION, Constants.EXPORT_COMPRESSION_DEFAULT);
+        String extension = srs ? ".SRS" : ".spe";
         try {
-            Pair<OutputStreamWriter, Uri> streamInfo = SpectrumFile.prepareOutputFileStream(this, "MCA", spectrum.getSpectrumDate(), suffix, ".spe", "application/octet-stream", false);
-            OutputStreamWriter docStream = streamInfo.first;
-            String spectrumFileName = streamInfo.second.getPath();
-
-            SpectrumFileSPE saveFile = new SpectrumFileSPE();
-            saveFile.addSpectrum(spectrum)
-                    .setChannelCompression(sharedPreferences.getInt(Constants.CONFIG.CONF_EXPORT_COMPRESSION, Constants.EXPORT_COMPRESSION_DEFAULT));
-            saveFile.saveSpectrumAndCloseStream(docStream, this);
-            ToastHelper.showActionAndLog(this, LogTag.SPECTRA_ACT, getString(R.string.export_save_success, logFileName(streamInfo.second)));
+            // Validate and encode before creating the destination, so an unsupported scale leaves no file.
+            byte[] binary = srs ? SpectrumFileSRS.encode(spectrum, compression) : null;
+            Pair<OutputStream, Uri> dest = SpectrumFile.prepareBinaryOutput(this, "MCA", spectrum.getSpectrumDate(), suffix, extension);
+            if (binary != null) {
+                try (OutputStream out = dest.first) {
+                    out.write(binary);
+                }
+            } else {
+                new SpectrumFileSPE().addSpectrum(spectrum).setChannelCompression(compression)
+                        .saveSpectrumAndCloseStream(new OutputStreamWriter(dest.first), this);
+            }
+            ToastHelper.showActionAndLog(this, LogTag.SPECTRA_ACT, getString(R.string.export_save_success, logFileName(dest.second)));
+        } catch (SpectrumFileSRS.UnsupportedSpectrum e) {
+            ToastHelper.showErrorAndLog(this, LogTag.SPECTRA_ACT, getString(e.messageId));
         } catch (Exception e) {
-            AtomSpectraLog.error(this, LogTag.SPECTRA_ACT, "Cannot export SPE spectrum", e);
-            ToastHelper.showToastOnly(this, getString(R.string.export_save_error, suffix));
+            AtomSpectraLog.error(this, LogTag.SPECTRA_ACT, "Cannot export " + extension + " spectrum", e);
+            ToastHelper.showToastOnly(this, getString(R.string.export_save_error, suffix + extension));
         }
     }
 

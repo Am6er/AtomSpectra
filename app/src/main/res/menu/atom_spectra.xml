@@ -50,19 +50,24 @@
                         android:orderInCategory="210"
                         android:title="@string/hist_export_to_spe" />
                     <item
+                        android:id="@+id/action_export_to_SRS"
+                        android:icon="@drawable/ic_menu_export_spe"
+                        android:orderInCategory="211"
+                        android:title="@string/hist_export_to_srs" />
+                    <item
                         android:id="@+id/action_export_to_N42"
                         android:icon="@drawable/ic_menu_export_n42"
-                        android:orderInCategory="211"
+                        android:orderInCategory="212"
                         android:title="@string/hist_export_to_N42" />
                     <item
                         android:id="@+id/action_export"
                         android:icon="@drawable/ic_menu_export_csv"
-                        android:orderInCategory="212"
+                        android:orderInCategory="213"
                         android:title="@string/hist_export_csv" />
                     <item
                         android:id="@+id/action_export_with_energy"
                         android:icon="@drawable/ic_menu_export_energy"
-                        android:orderInCategory="213"
+                        android:orderInCategory="214"
                         android:title="@string/hist_export_with_energy" />
                 </menu>
             </item>

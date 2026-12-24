@@ -1,0 +1,124 @@
+package org.fe57.atomspectra;
+
+import androidx.annotation.StringRes;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.Charset;
+import java.util.TimeZone;
+
+/** SpectrRad SRS: packed SpHead followed by nPoint packed TSpData records (sasspc.h). */
+final class SpectrumFileSRS {
+    private static final int HEADER_BYTES = 3072;
+    private static final int RECORD_BYTES = 5;
+    private static final Charset ANSI = Charset.forName("windows-1251");
+
+    static final class UnsupportedSpectrum extends IllegalArgumentException {
+        @StringRes final int messageId;
+
+        UnsupportedSpectrum(@StringRes int messageId) {
+            this.messageId = messageId;
+        }
+    }
+
+    private SpectrumFileSRS() {}
+
+    static byte[] encode(Spectrum spectrum, int compression) {
+        long[] counts = spectrum.getDataArray();
+        if (counts.length == 0 || compression < 1) throw new IllegalArgumentException("Invalid channel grouping");
+        int channels = 1 + (counts.length - 1) / compression;
+        // nPoint is an int, but the matching ADCPAR.nChan is an unsigned short.
+        if (channels > 0xffff) throw new UnsupportedSpectrum(R.string.srs_channels_error);
+
+        ByteBuffer file = ByteBuffer.allocate(HEADER_BYTES + channels * RECORD_BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        file.putInt(2, channels);
+        file.putShort(6, (short) RECORD_BYTES);
+        putText(file, 8, 16, "GAMMA");
+        putText(file, 24, 32, "GEOM0");
+        file.putShort(56, (short) channels);
+        file.putShort(72, (short) 1); // M.MeasMode (single measurement)
+
+        double seconds = spectrum.getSpectrumTime();
+        double millis = seconds * 1000;
+        if (!(millis >= 0 && millis <= Long.MAX_VALUE)) throw new IllegalArgumentException("Invalid acquisition time");
+        file.putDouble(145, millis); // LTime and RTime: Atom Spectra has one acquisition duration.
+        file.putDouble(153, millis);
+        long end = spectrum.getSpectrumDate();
+        TimeZone zone = TimeZone.getDefault();
+        if (end != 0) {
+            file.putDouble(173, localDate(end - Math.round(millis), zone));
+            file.putDouble(181, localDate(end, zone));
+        }
+        // Unset dates use the local Unix epoch in SpectrRad.
+        double unset = localDate(0, zone);
+        for (int offset : new int[]{189, 383, 391, 399, 407, 1012, 2072, 2080}) {
+            file.putDouble(offset, unset);
+        }
+
+        putCalibration(file, spectrum.getSpectrumCalibration().getCoeffArray(), compression, channels);
+        file.putFloat(241, 1); // ADrift: identity correction
+        if (spectrum.getGPSDate() > 0) {
+            file.putDouble(463, spectrum.getLatitude());
+            file.putDouble(471, spectrum.getLongitude());
+        }
+        putText(file, 495, 64, spectrum.getSuffix());
+        putText(file, 623, 128, spectrum.getComments());
+        file.putShort(1007, (short) 0xabcd); // SPHEADDESCR
+        file.put(1009, (byte) 1); // CURVersion
+        file.putInt(2024, channels - 1); // MarkPos
+        putText(file, 2972, 80, spectrum.getDeviceInfo());
+
+        file.position(HEADER_BYTES);
+        double total = 0;
+        for (int i = 0; i < counts.length; ) {
+            int size = Math.min(compression, counts.length - i);
+            double sum = 0;
+            for (int j = 0; j < size; j++) sum += counts[i++];
+            file.putFloat((float) sum);
+            file.put((byte) 0); // no marker
+            total += sum;
+        }
+        if (seconds > 0) file.putFloat(361, (float) (total / seconds));
+        return file.array();
+    }
+
+    private static double localDate(long millis, TimeZone zone) {
+        // TDateTime counts local days since 1899-12-30.
+        return 25569 + (millis + (double) zone.getOffset(millis)) / 86400000;
+    }
+
+    private static void putText(ByteBuffer file, int offset, int size, String value) {
+        if (value == null || value.isEmpty()) return;
+        byte[] bytes = value.getBytes(ANSI);
+        file.position(offset);
+        file.put(bytes, 0, Math.min(bytes.length, size - 1));
+    }
+
+    private static void putCalibration(ByteBuffer file, double[] coeff, int compression, int channels) {
+        // PnECal[10] holds two endpoints, two tangent pairs and up to four polynomial coefficients.
+        if (coeff == null || coeff.length < 2 || coeff.length > 4) {
+            throw new UnsupportedSpectrum(R.string.srs_calibration_error);
+        }
+        double center = (channels - 1) / 2.0;
+        // Substitute x = compression * (z + center) in a + bx + cx^2 + dx^3.
+        // As with SPE, the first source channel of a group defines its energy.
+        double b = coeff[1] * compression;
+        double c = coeff.length > 2 ? coeff[2] * compression * compression : 0;
+        double d = coeff.length > 3 ? coeff[3] * compression * compression * compression : 0;
+        double[] p = {coeff[0] + center * (b + center * (c + center * d)),
+                b + center * (2 * c + 3 * d * center), c + 3 * d * center, d};
+
+        file.put(200, (byte) coeff.length); // Rang, with kNorm = 0 and Scale = SC_LIN
+        file.position(201);
+        file.putFloat(0);
+        file.putFloat(channels - 1);
+        for (double z : new double[]{-center, center}) {
+            file.putFloat((float) (p[1] + z * (2 * p[2] + 3 * p[3] * z)));
+            file.putFloat((float) (p[0] - z * z * (p[2] + 2 * p[3] * z)));
+        }
+        for (int i = coeff.length - 1; i >= 0; i--) {
+            if (!(Math.abs(p[i]) <= Float.MAX_VALUE)) throw new UnsupportedSpectrum(R.string.srs_calibration_error);
+            file.putFloat((float) p[i]);
+        }
+    }
+}
