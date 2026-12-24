@@ -11,5 +11,7 @@
     <string name="spg_slice_rate">Срез по всем каналам · %1$.2f %2$s</string>
     <string name="spg_save">Сохранить</string>
     <string name="spg_save_title">Сохранить спектр</string>
-    <string name="spg_save_difference">В файл войдут оба исходных спектра. Вычет доступен в предпросмотре.</string>
+    <string name="spg_save_background">Сохранять фон отдельным файлом</string>
+    <string name="spg_saved_pair">Сохранены файлы %1$s и %2$s</string>
+    <string name="spg_save_difference">Срез сохраняется без вычитания фона. Разность видна только на экране.</string>
 </resources>

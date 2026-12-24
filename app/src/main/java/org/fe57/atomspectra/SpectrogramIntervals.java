@@ -236,7 +236,7 @@ final class SpectrogramIntervals {
         sheet.show();
     }
 
-    void describe(SpectrogramSheet sheet, java.util.List<AtomSpectraSpectrogramData.SegmentExportRange> ranges,
+    android.view.View describe(SpectrogramSheet sheet, java.util.List<AtomSpectraSpectrogramData.SegmentExportRange> ranges,
                   boolean bg, EditText fileName, String label) {
         android.widget.LinearLayout row = sheet.row();
         int color = bg ? 0xff70baff : 0xffffcc66;
@@ -259,13 +259,14 @@ final class SpectrogramIntervals {
                 activity.runOnUiThread(() -> {
                     if (activity.isDestroyed() || !sheet.isShowing()) return;
                     value.setText(format(start,end));
-                    if (fileName != null && start != 0 && fileName.getText().toString().equals(activity.getString(R.string.water_xml, label))) {
+                    if (fileName != null && start != 0 && fileName.getText().toString().equals(activity.getString(R.string.water_txt, label))) {
                         String stamp = new SimpleDateFormat("HH-mm", Locale.US).format(new Date(start));
-                        fileName.setText(activity.getString(R.string.water_xml_timed, label, stamp));
+                        fileName.setText(activity.getString(R.string.water_txt_timed, label, stamp));
                     }
                 });
             } catch (IOException ignored) { /* The exporter reports unreadable source files. */ }
         });
+        return row;
     }
 
     void close() { ++generation; worker.shutdownNow(); }

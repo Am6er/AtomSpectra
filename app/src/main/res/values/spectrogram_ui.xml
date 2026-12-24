@@ -17,5 +17,7 @@
     <string name="spg_slice_rate">All channels · Slice %1$.2f %2$s</string>
     <string name="spg_save">Save</string>
     <string name="spg_save_title">Save spectrum</string>
-    <string name="spg_save_difference">The difference is for display only. Saving uses the original slice and baseline spectra.</string>
+    <string name="spg_save_background">Save background as a separate file</string>
+    <string name="spg_saved_pair">Saved %1$s and %2$s</string>
+    <string name="spg_save_difference">The slice is saved without background subtraction. The difference is for display only.</string>
 </resources>

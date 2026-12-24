@@ -1,7 +1,5 @@
 package org.fe57.atomspectra;
 
-import org.fe57.atomspectra.SpectrogramRangeExporter.Selection;
-
 import android.annotation.SuppressLint;
 import android.app.ActionBar;
 import android.app.Activity;
@@ -26,6 +24,7 @@ import org.fe57.atomspectra.AtomSpectraSpectrogramData.Snapshot.Average;
 import android.view.WindowManager;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.TextView;
 
@@ -1409,8 +1408,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         }
         String recording = AtomSpectraSpectrogramData.instance.getRecordingId();
         boolean exportFg = foreground != null && (baseline == null || mode != SpectrogramComparison.Mode.BACKGROUND);
-        boolean exportBg = baseline != null && (foreground == null || mode != SpectrogramComparison.Mode.SLICE);
-        if (!exportFg && !exportBg) return;
+        if (!exportFg && baseline == null) return;
         if (snapshot.source != null && snapshot.source.failure != null) {
             ToastHelper.showToastOnly(this, getString(R.string.spectrogram_load_error, snapshot.source.failure.getMessage()));
             return;
@@ -1434,14 +1432,24 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         if (title.isEmpty()) title = snapshot.firstSuffix();
         if (title.isEmpty()) title = getString(R.string.spg_slice);
         String label = title;
-        fileName.setText(getString(R.string.water_xml, label));
+        fileName.setText(getString(R.string.water_txt, label));
         names.add(fileName);
-        String kind = getString(exportFg && exportBg ? R.string.water_both : exportFg ? R.string.event_sliced : R.string.event_bg);
-        names.note(getString(R.string.water_details, "XML BecqMoni",kind));
-        if (exportFg) intervals.describe(names, foreground, false, fileName, label);
-        if (exportBg) intervals.describe(names, baseline, true, exportFg ? null : fileName, label);
+        names.note(getString(R.string.water_details, "Atom Spectra", "TXT"));
+        intervals.describe(names, exportFg ? foreground : baseline, !exportFg, fileName, label);
+        CheckBox saveBackground = exportFg && baseline != null ? new CheckBox(this) : null;
+        if (saveBackground != null) {
+            saveBackground.setText(R.string.spg_save_background);
+            saveBackground.setTextColor(0xffebedef);
+            saveBackground.setTextSize(14);
+            saveBackground.setMinHeight(names.dp(44));
+            names.add(saveBackground);
+            View backgroundRange = intervals.describe(names, baseline, true, null, label);
+            saveBackground.setChecked(compatible && mode != SpectrogramComparison.Mode.SLICE);
+            backgroundRange.setVisibility(saveBackground.isChecked() ? View.VISIBLE : View.GONE);
+            saveBackground.setOnCheckedChangeListener((box, checked) ->
+                    backgroundRange.setVisibility(checked ? View.VISIBLE : View.GONE));
+        }
         if (mode == SpectrogramComparison.Mode.DIFFERENCE) names.note(getString(R.string.spg_save_difference));
-        if (!compatible && exportBg && exportFg) names.note(getString(R.string.event_bad_grid));
         names.cancelButton();
         names.accept(R.string.spg_save, () -> {
             if (isExportingSpectrum) return;
@@ -1450,11 +1458,12 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 ToastHelper.showToastOnly(this, getString(R.string.spg_selection_outside));
                 return;
             }
-            String name = fileName.getText().toString().trim().replaceFirst("(?i)\\.xml$", "").trim();
+            String name = fileName.getText().toString().trim().replaceFirst("(?i)\\.txt$", "").trim();
             if (name.isEmpty() || name.equals(".") || name.equals("..")) {
                 fileName.setError(getString(R.string.spectrogram_spectrum_export_name_empty_error));
                 return;
             }
+            boolean includeBackground = saveBackground != null && saveBackground.isChecked();
             names.dismiss();
             exportSpectrumCancellationToken = new CancellationToken();
             showSpectrumExportingDialog();
@@ -1469,18 +1478,29 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             isExportingSpectrum = true;
             new Thread(() -> {
                 appContext.sendBroadcast(exportStateChanged);
+                String saved = null;
+                String target = name;
                 try {
                     CancellationToken token = exportSpectrumCancellationToken;
                     SpectrogramArchive source = snapshot.source;
                     if (source != null) source.awaitVerified(token);
-                    Selection background = exportBg ? readSelection(baseline, name, token) : null;
-                    Selection signal = exportFg ? readSelection(foreground, name, token) : background;
-                    saveSelection(source, signal, exportFg ? background : null);
+                    saved = saveSelection(source, exportFg ? foreground : baseline, name, token);
+                    String message;
+                    if (includeBackground) {
+                        target = name + "-bg";
+                        String background = saveSelection(source, baseline, target, token);
+                        message = getString(R.string.spg_saved_pair, saved, background);
+                    } else {
+                        message = getString(R.string.spectrogram_spectrum_export_save_success, saved);
+                    }
+                    ToastHelper.showActionAndLog(this, LogTag.SPECTROGRAM_ACT, message);
                 } catch (Exception e) {
+                    if (saved != null) ToastHelper.showActionAndLog(this, LogTag.SPECTROGRAM_ACT,
+                            getString(R.string.spectrogram_spectrum_export_save_success, saved));
                     if (!exportSpectrumCancellationToken.isCancelled()) {
                         AtomSpectraLog.error(this, LogTag.SPECTROGRAM_ACT, "Cannot export selection", e);
                         ToastHelper.showToastOnly(this, getString(R.string.spectrogram_spectrum_export_save_error,
-                                name, e.getMessage()));
+                                target, e.getMessage()));
                     }
                 } finally {
                     SpectrogramStorage.endExport();
@@ -1488,7 +1508,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                     mainHandler.post(() -> dismissSpectrumExportingDialog());
                     appContext.sendBroadcast(exportStateChanged);
                 }
-            }, "Spectrogram-XML").start();
+            }, "Spectrogram-Export").start();
         });
         names.show();
     }
@@ -1525,25 +1545,20 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         return spgView != null ? spgView.getSnapshot() : null;
     }
 
-    private Selection readSelection(List<AtomSpectraSpectrogramData.SegmentExportRange> ranges,
-                                    String name, CancellationToken token) throws java.io.IOException {
-        return SpectrogramRangeExporter.read(this, ranges, name, token,
+    private String saveSelection(SpectrogramArchive source, List<AtomSpectraSpectrogramData.SegmentExportRange> ranges,
+                                 String name, CancellationToken token) throws java.io.IOException {
+        Spectrum spectrum = SpectrogramRangeExporter.read(this, ranges, name, token,
                 progress -> runOnUiThread(() -> {
                     if (isActive && spectrumExportingDialog != null) spectrumExportingDialog.setMessage(progress);
                 }));
-    }
-
-    private void saveSelection(SpectrogramArchive source, Selection signal, Selection background) throws java.io.IOException {
-        exportSpectrumCancellationToken.check();
         runOnUiThread(() -> {
             if (isActive && spectrumExportingDialog != null)
                 spectrumExportingDialog.setMessage(getString(
-                        R.string.spectrogram_spectrum_export_progress_saving_spectrum, signal.spectrum.getSuffix()));
+                        R.string.spectrogram_spectrum_export_progress_saving_spectrum, name));
         });
-        if (source != null) source.awaitVerified(exportSpectrumCancellationToken);
-        String path = SpectrogramRangeExporter.save(this, signal, background);
-        ToastHelper.showActionAndLog(this, LogTag.SPECTROGRAM_ACT,
-                getString(R.string.spectrogram_spectrum_export_save_success, new java.io.File(path).getName()));
+        if (source != null) source.awaitVerified(token);
+        token.check();
+        return SpectrogramRangeExporter.save(this, spectrum);
     }
 
     private void reduceSpectrumBin() {

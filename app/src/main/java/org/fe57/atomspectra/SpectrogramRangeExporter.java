@@ -15,16 +15,6 @@ import org.fe57.atomspectra.AtomSpectraSpectrogramData.SegmentExportRange;
 
 /** Sums the original integer rows, independently for each selection. */
 final class SpectrogramRangeExporter {
-    static final class Selection {
-        final Spectrum spectrum;
-        final Long startMillis;
-
-        Selection(Spectrum spectrum, Long startMillis) {
-            this.spectrum = spectrum;
-            this.startMillis = startMillis;
-        }
-    }
-
     static final class Sum {
         Long startMillis;
         long[] counts;
@@ -94,7 +84,7 @@ final class SpectrogramRangeExporter {
         });
     }
 
-    static Selection read(Context c, List<SegmentExportRange> ranges, String name,
+    static Spectrum read(Context c, List<SegmentExportRange> ranges, String name,
                          CancellationToken token, ProgressCallback<String> progress) throws IOException {
         Sum sum = new Sum();
         long n = 0;
@@ -119,23 +109,20 @@ final class SpectrogramRangeExporter {
             throw new IOException(c.getString(R.string.spg_incompatible), e);
         }
         token.check();
-        return new Selection(sum.spectrum(c, name), sum.startMillis);
+        return sum.spectrum(c, name);
     }
 
-    static String save(Context c, Selection selected, Selection background) throws IOException {
-        Spectrum signal = selected.spectrum;
+    static String save(Context c, Spectrum spectrum) throws IOException {
         Pair<OutputStreamWriter, Uri> dest = SpectrumFile.prepareOutputFileStream(c,
-                "Bq", 0, signal.getSuffix(), ".xml", "text/xml", false, false, false, false);
-        writeXml(c, dest.first, selected, background);
-        return dest.second.getPath();
+                c.getString(R.string.file_atomspectra_spectrum_prefix), 0, spectrum.getSuffix(),
+                ".txt", "text/plain", false, false, false, false);
+        writeNative(c, dest.first, spectrum);
+        return SpectrogramStorage.displayName(c, dest.second);
     }
 
-    static void writeXml(Context context, OutputStreamWriter stream, Selection selected, Selection background)
-            throws IOException {
-        SpectrumFileBqMoni writer = new SpectrumFileBqMoni();
-        writer.setSelectionStart(selected.startMillis);
-        writer.forSpectrogram().addSpectrum(selected.spectrum);
-        if (background != null) writer.setBackgroundSpectrum(background.spectrum);
+    static void writeNative(Context context, OutputStreamWriter stream, Spectrum spectrum) throws IOException {
+        SpectrumFileAS writer = new SpectrumFileAS();
+        writer.forSpectrogram().addSpectrum(spectrum);
         writer.saveSpectrumAndCloseStream(stream, context);
     }
 }

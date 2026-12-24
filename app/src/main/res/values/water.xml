@@ -24,7 +24,6 @@
     <string name="water_empty">Select</string>
     <string name="water_range">%1$s – %2$s</string>
     <string name="water_saving">Save spectrum</string>
-    <string name="water_both">Slice and background</string>
     <string name="water_verify">2 of 2 · Checking ASWF\nRows checked · %1$,d of %2$,d</string>
     <string name="water_convert">1 of 2 · Converting TXT\nRows read · %1$,d</string>
     <string name="water_import">Import spectrogram</string>
@@ -38,8 +37,8 @@
     <string name="water_scale_sqrt">√ Square root</string>
     <string name="water_scale_log">Logarithmic</string>
     <string name="water_scale_linear">Linear</string>
-    <string name="water_xml">%1$s.xml</string>
-    <string name="water_xml_timed">%1$s %2$s.xml</string>
+    <string name="water_txt">%1$s.txt</string>
+    <string name="water_txt_timed">%1$s %2$s.txt</string>
     <string name="water_reading">%1$s %2$s · %3$s %4$s</string>
     <string name="water_probe">%1$s · %2$s  ›</string>
     <string name="water_values">%1$s / %2$s</string>

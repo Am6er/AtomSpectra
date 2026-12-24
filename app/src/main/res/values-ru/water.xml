@@ -24,7 +24,6 @@
     <string name="water_empty">Выбрать</string>
     <string name="water_range">%1$s – %2$s</string>
     <string name="water_saving">Сохранить спектр</string>
-    <string name="water_both">Срез и фон</string>
     <string name="water_verify">2 из 2 · Проверка ASWF\nПроверено %1$,d из %2$,d строк</string>
     <string name="water_convert">1 из 2 · Преобразование TXT\nПрочитано строк %1$,d</string>
     <string name="water_import">Импорт спектрограммы</string>
@@ -38,8 +37,8 @@
     <string name="water_scale_sqrt">√ Корень</string>
     <string name="water_scale_log">Логарифм</string>
     <string name="water_scale_linear">Линейная</string>
-    <string name="water_xml">%1$s.xml</string>
-    <string name="water_xml_timed">%1$s %2$s.xml</string>
+    <string name="water_txt">%1$s.txt</string>
+    <string name="water_txt_timed">%1$s %2$s.txt</string>
     <string name="water_reading">%1$s %2$s · %3$s %4$s</string>
     <string name="water_probe">%1$s · %2$s  ›</string>
     <string name="water_values">%1$s / %2$s</string>

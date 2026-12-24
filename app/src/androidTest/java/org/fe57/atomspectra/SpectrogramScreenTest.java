@@ -13,8 +13,8 @@ import androidx.test.filters.SdkSuppress;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -103,24 +103,28 @@ public class SpectrogramScreenTest {
         }
     }
 
-    @Test public void singleAndPairedXmlKeepOriginalChannels() throws Exception {
-        for (boolean pair : new boolean[]{false,true}) {
-            long[] signal = new long[1024], reference = new long[1024];
-            signal[88] = 125;
-            reference[88] = 342;
-            SpectrogramRangeExporter.Selection fg = new SpectrogramRangeExporter.Selection(
-                    new Spectrum(1024).setSpectrum(signal).setSpectrumTime(5.5).setSuffix("A & B"),null);
-            SpectrogramRangeExporter.Selection bg = new SpectrogramRangeExporter.Selection(
-                    new Spectrum(1024).setSpectrum(reference).setSpectrumTime(20),null);
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            SpectrogramRangeExporter.writeXml(app,new OutputStreamWriter(out, StandardCharsets.UTF_8),fg,pair ? bg : null);
-            String xml = out.toString("UTF-8");
-            assertTrue(xml.contains("A &amp; B"));
-            assertFalse(xml.contains("<BackgroundSpectrumFile>"));
-            assertTrue(xml.contains(">125<"));
-            assertEquals(pair,xml.contains(">342<"));
-            assertEquals(pair,xml.contains("<BackgroundEnergySpectrum>"));
-            assertEquals(1,xml.split("<ResultData>",-1).length-1);
+    @Test public void sliceAndBackgroundRoundTripAsIndependentNativeSpectra() throws Exception {
+        for (boolean background : new boolean[]{false, true}) {
+            long[] counts = new long[1024];
+            counts[88] = background ? 342 : 125;
+            double[] coefficients = {0, background ? 1.23456789012345 : 1.76543210987654};
+            SpectrogramRangeExporter.Sum sum = new SpectrogramRangeExporter.Sum();
+            sum.add(counts, background ? 20000000 : 5500123, 1700000000000L, coefficients, "Meter");
+            Spectrum original = sum.spectrum(app, background ? "A & B-bg" : "A & B");
+            File file = File.createTempFile("slice", ".txt", app.getCacheDir());
+            try {
+                SpectrogramRangeExporter.writeNative(app, new OutputStreamWriter(
+                        new FileOutputStream(file), StandardCharsets.UTF_8), original);
+                SpectrumFileAS reader = new SpectrumFileAS();
+                reader.loadSpectrum(android.net.Uri.fromFile(file), app);
+                assertEquals(1, reader.spectrumCount());
+                Spectrum loaded = reader.getSpectrum(0);
+                assertArrayEquals(counts, loaded.getDataArray());
+                assertEquals(original.getSpectrumTime(), loaded.getSpectrumTime(), 1e-9);
+                assertEquals(original.getSpectrumDate(), loaded.getSpectrumDate());
+                assertEquals(original.getSuffix(), loaded.getSuffix());
+                assertArrayEquals(coefficients, loaded.getSpectrumCalibration().getCoeffArray(), 0);
+            } finally { file.delete(); }
         }
     }
 
@@ -196,6 +200,7 @@ public class SpectrogramScreenTest {
                     assertEquals(531,plot.regionEdge(true,false));
                 });
                 InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                checkExportOptions(screen, archive);
                 checkSidePanel(screen);
                 screen.onActivity(a -> a.findViewById(R.id.spgLocation).performClick());
                 AtomicBoolean submitted = new AtomicBoolean();
@@ -254,6 +259,29 @@ public class SpectrogramScreenTest {
                     .putInt(SpectrogramUIViewState.CHARTS, charts)
                     .putBoolean(SpectrogramUIViewState.CHARTS_FROM_ZERO, fromZero)
                     .putFloat("spg-split", portrait).putFloat("spg-split-wide", landscape).apply();
+        }
+    }
+
+    private void checkExportOptions(ActivityScenario<AtomSpectraSpectrogram> screen, SpectrogramArchive archive) {
+        for (SpectrogramComparison.Mode mode : SpectrogramComparison.Mode.values()) {
+            screen.onActivity(a -> a.saveComparison(new SpectrogramCompareDialog.State(archive,
+                    new SpectrogramEventFrame.Interval(464, 531, 0, 0),
+                    new SpectrogramEventFrame.Interval(304, 371, 0, 0), null, mode), true));
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            screen.onActivity(a -> {
+                View cancel = find(a.getString(android.R.string.cancel));
+                ArrayList<View> options = new ArrayList<>();
+                cancel.getRootView().findViewsWithText(options, a.getString(R.string.spg_save_background),
+                        View.FIND_VIEWS_WITH_TEXT);
+                assertEquals(mode == SpectrogramComparison.Mode.BACKGROUND ? 0 : 1, options.size());
+                if (!options.isEmpty()) {
+                    android.widget.CheckBox box = (android.widget.CheckBox) options.get(0);
+                    assertEquals(mode != SpectrogramComparison.Mode.SLICE, box.isChecked());
+                    box.performClick();
+                    assertEquals(mode == SpectrogramComparison.Mode.SLICE, box.isChecked());
+                }
+                cancel.performClick();
+            });
         }
     }
 

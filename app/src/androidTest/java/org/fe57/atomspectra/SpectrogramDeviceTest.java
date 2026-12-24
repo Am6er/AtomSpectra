@@ -70,7 +70,7 @@ public class SpectrogramDeviceTest {
         }
         AtomSpectraSpectrogramData.Snapshot snapshot = data.takeSnapshot();
         Spectrum all = SpectrogramRangeExporter.read(app, snapshot.resolveExportRanges(0,0,1,0),
-                "sum", new CancellationToken(), s -> {}).spectrum;
+                "sum", new CancellationToken(), s -> {});
         assertEquals(80, all.getTotalCounts());
         assertEquals(8.5, all.getSpectrumTime(), 0);
 
@@ -84,7 +84,7 @@ public class SpectrogramDeviceTest {
         List<AtomSpectraSpectrogramData.SegmentExportRange> ranges = window.resolveExportRanges(0,0,1,0);
         assertEquals(1, ranges.get(0).fileFromDelta);
         assertEquals(0, ranges.get(1).fileFromDelta);
-        Spectrum partial = SpectrogramRangeExporter.read(app, ranges, "partial", token, s -> {}).spectrum;
+        Spectrum partial = SpectrogramRangeExporter.read(app, ranges, "partial", token, s -> {});
         assertEquals(50, partial.getTotalCounts());
         assertEquals(3.5, partial.getSpectrumTime(), 0);
         token.cancel();
@@ -343,6 +343,6 @@ public class SpectrogramDeviceTest {
             }
         }
         assertEquals(30, SpectrogramRangeExporter.read(app, data.takeSnapshot().resolveExportRanges(0,0,0,1),
-                "sum", new CancellationToken(), ignored -> {}).spectrum.getTotalCounts());
+                "sum", new CancellationToken(), ignored -> {}).getTotalCounts());
     }
 }
