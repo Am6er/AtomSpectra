@@ -14,6 +14,7 @@ final class SpectrogramLevels {
         final SpectrogramArchive.Part part;
         final long from, to, length, modified;
         final int bin, rows;
+        boolean overview;
         final AtomSpectraSpectrogramData data;
 
         Entry(SpectrogramArchive.Part part, long from, long to, int bin, AtomSpectraSpectrogramData data) {
@@ -69,34 +70,49 @@ final class SpectrogramLevels {
         generation++;
     }
 
-    private synchronized void put(Entry entry, int epoch, int budget) {
-        if (epoch != generation || entry.rows > budget) return;
-        while (retained + entry.rows > budget) {
-            // Protect only small complete levels. Several large fitted levels
-            // must not crowd out both detail scales and the next raw window.
-            int victim = 0, protectedRows = 0;
+    synchronized void retainOverview(int budget) {
+        generation++;
+        for (Iterator<Entry> it = pages.iterator(); it.hasNext();) {
+            Entry e = it.next();
+            if (e.from != 0 || e.to != e.part.count || e.bin <= 1) {
+                it.remove();
+                retained -= e.rows;
+            }
+        }
+        shrink(budget);
+    }
+
+    // Keep fitted pages ahead of speculative detail. Apply the same policy when
+    // the available budget shrinks between requests, not just on insertion.
+    private void shrink(int target) {
+        while (retained > target) {
+            int victim = 0, priority = Integer.MAX_VALUE;
             for (int i = 0; i < pages.size(); i++) {
                 Entry e = pages.get(i);
-                if (e.from != 0 || e.to != e.part.count || e.rows > budget / 10
-                        || protectedRows + e.rows > budget / 5) {
-                    victim = i;
-                    break;
-                }
-                protectedRows += e.rows;
+                int rank = e.overview ? 2 : e.from == 0 && e.to == e.part.count
+                        && e.bin > 1 && e.rows <= target / 5 ? 1 : 0;
+                if (rank < priority) { victim = i; priority = rank; }
+                if (priority == 0) break;
             }
             retained -= pages.remove(victim).rows;
         }
+    }
+
+    private synchronized void put(Entry entry, int epoch, int budget) {
+        if (epoch != generation || entry.rows > budget) return;
         retained += entry.rows;
         pages.add(entry);
+        shrink(budget);
     }
 
     private synchronized List<Entry> matching(SpectrogramArchive.Part part, int bin, long from, long to,
                                                int budget) {
         long length = part.file.length(), modified = part.file.lastModified();
+        shrink(budget);
         List<Entry> matches = new ArrayList<>();
         for (Iterator<Entry> it = pages.iterator(); it.hasNext();) {
             Entry e = it.next();
-            if (retained > budget || e.part == part && (e.modified != modified || e.length != length)) {
+            if (e.part == part && (e.modified != modified || e.length != length)) {
                 it.remove();
                 retained -= e.rows;
             } else if (e.part == part && e.bin == bin && e.to > from && e.from < to) {
@@ -148,7 +164,7 @@ final class SpectrogramLevels {
                     Entry built = read(part, cursor, end, bin, token, count -> {
                         int pct = (int) Math.min(100, (offset + count) * 100 / (stop - start));
                         if (pct != previous[0]) progress.accept(previous[0] = pct);
-                    }, overview && first == cursor && last == part.count && first == 0, budget, epoch);
+                    }, overview && cursor == 0 && end == part.count, budget, epoch, source.total);
                     result.appendBins(built.data, 0, built.rows);
                 }
                 cursor = end;
@@ -159,7 +175,8 @@ final class SpectrogramLevels {
     }
 
     private Entry read(SpectrogramArchive.Part part, long from, long to, int bin, CancellationToken token,
-                       ProgressCallback<Long> progress, boolean overview, int budget, int epoch) throws IOException {
+                       ProgressCallback<Long> progress, boolean overview, int budget, int epoch,
+                       long total) throws IOException {
         if (bin == 1) {
             // Reduce borrowed SDK rows immediately. Keep original identities, zero-duration
             // rows and telemetry, which cannot be reconstructed from a grouped spectrum.
@@ -197,6 +214,7 @@ final class SpectrogramLevels {
             else if (step % 2 == 0) step /= 2;
             else break;
         }
+        levels.get(0).overview = overview;
         int[] bins = new int[levels.size()];
         SpectrogramBins.Sink[] sinks = new SpectrogramBins.Sink[levels.size()];
         long[] processed = {0};
@@ -210,11 +228,20 @@ final class SpectrogramLevels {
                 if (e.bin == bin) progress.accept(processed[0] += n);
             };
         }
+        SpectrogramBlockSums cached = part.blocks;
+        SpectrogramBlockSums blocks = overview && (cached == null || !cached.current(part))
+                ? SpectrogramBlockSums.create(part, bin, SpectrogramMemory.cacheBytes() * part.count / total)
+                : null;
         try (SpectrogramReader reader = new SpectrogramReader(part.file, part.version)) {
             if (reader.rows < to) throw new IOException("ASWF history changed");
-            SpectrogramBins.scanLevels(reader, from, to, bins, token, sinks);
+            SpectrogramBins.scanLevels(reader, from, to, bins, token, sinks, true, blocks);
         }
         token.check();
+        if (blocks != null && blocks.current(part)) {
+            synchronized (this) {
+                if (epoch == generation && !token.isCancelled()) part.blocks = blocks;
+            }
+        }
         for (int i = levels.size() - 1; i >= 0; i--) put(levels.get(i), epoch, budget);
         return levels.get(0);
     }

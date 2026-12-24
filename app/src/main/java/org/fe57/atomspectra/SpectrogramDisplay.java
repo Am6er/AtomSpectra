@@ -19,6 +19,7 @@ final class SpectrogramDisplay {
     private final AtomSpectraSpectrogramView plot;
     private final SpectrogramUIViewState state = SpectrogramUIViewState.instance;
     private final Runnable refresh;
+    private final SpectrogramSelectionPreview preview;
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
     private SpectrogramCompareDialog comparison;
     private CancellationToken pending, detail;
@@ -27,9 +28,11 @@ final class SpectrogramDisplay {
 
     private final int[] modes = {R.string.event_signal, R.string.event_change, R.string.event_maxima};
 
-    SpectrogramDisplay(AtomSpectraSpectrogram activity, AtomSpectraSpectrogramView plot, Runnable refresh) {
+    SpectrogramDisplay(AtomSpectraSpectrogram activity, AtomSpectraSpectrogramView plot,
+                       SpectrogramSelectionPreview preview, Runnable refresh) {
         this.activity = activity;
         this.plot = plot;
+        this.preview = preview;
         this.refresh = refresh;
 
     }
@@ -167,15 +170,14 @@ final class SpectrogramDisplay {
         Snapshot page = plot.getSnapshot();
         if (!state.bgSelected || !state.fgSelected || page.source == null) return;
         Interval bg = interval(page, true), fg = interval(page, false);
-        SpectrogramProjection saved = state.lastDifference;
         if (detail != null) detail.cancel();
         CancellationToken token = detail = new CancellationToken();
-        reader.execute(() -> {
+        preview.worker.execute(() -> {
             try {
-                SpectrogramRangeExporter.Sum signal = SpectrogramEventAnalysis.read(
-                        page.source.range(fg.first, fg.last), token, () -> {});
-                SpectrogramRangeExporter.Sum reference = saved != null && bg.first == saved.first && bg.last == saved.last
-                        ? saved.reference : SpectrogramEventAnalysis.read(page.source.range(bg.first, bg.last), token, () -> {});
+                SpectrogramRangeExporter.Sum signal = preview.sums.read(page.source,
+                        page.source.range(fg.first, fg.last), false, token, () -> {});
+                SpectrogramRangeExporter.Sum reference = preview.sums.read(page.source,
+                        page.source.range(bg.first, bg.last), true, token, () -> {});
                 if (!SpectrogramEventAnalysis.compatible(signal, reference) || last >= signal.counts.length) return;
                 SpectrogramBand band = new SpectrogramBand(false, first, last);
                 double a = band.rate(reference.counts, SpectrogramReader.seconds(reference.micros), reference.calibration);
@@ -228,6 +230,7 @@ final class SpectrogramDisplay {
     void sync(Snapshot page) {
         if (source != page.source) {
             cancel();
+            if (detail != null) detail.cancel();
             source = page.source;
         }
         if (!state.bgSelected || !state.backgroundVisible || source == null) state.wantDifference = false;
@@ -254,10 +257,10 @@ final class SpectrogramDisplay {
         CancellationToken token = pending = new CancellationToken();
         loadingFirst = range.first;
         loadingLast = range.last;
-        reader.execute(() -> {
+        preview.worker.execute(() -> {
             try {
-                SpectrogramRangeExporter.Sum reference = SpectrogramEventAnalysis.read(
-                        archive.range(range.first, range.last), token, () -> {});
+                SpectrogramRangeExporter.Sum reference = preview.sums.read(archive,
+                        archive.range(range.first, range.last), true, token, () -> {});
                 if (reference.counts == null) throw new IOException("Empty reference");
                 SpectrogramProjection next = new SpectrogramProjection(1, reference, range.first, range.last);
                 activity.runOnUiThread(() -> {

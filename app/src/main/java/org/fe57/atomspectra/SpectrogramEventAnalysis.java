@@ -30,12 +30,7 @@ final class SpectrogramEventAnalysis {
             token.check();
             try (SpectrogramReader reader = reader(part)) {
                 // The visual timeline includes each stored row. Identity deduplication is export-only.
-                String detector = reader.detector();
-                reader.scanRange(part.fileFromDelta, part.fileToDelta + 1, row -> {
-                    token.check();
-                    sum.add(row, detector);
-                    progress.run();
-                });
+                SpectrogramBlockSums.raw(reader, part.fileFromDelta, part.fileToDelta + 1, sum, token, progress);
             }
         }
         token.check();

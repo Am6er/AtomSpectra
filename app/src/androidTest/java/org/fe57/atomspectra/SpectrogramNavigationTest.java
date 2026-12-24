@@ -2,6 +2,8 @@ package org.fe57.atomspectra;
 
 import android.app.Instrumentation;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.location.Location;
 import android.net.Uri;
 import android.os.SystemClock;
@@ -81,6 +83,78 @@ public class SpectrogramNavigationTest {
             state.visibleChannelsOnly = oldCrop;
             state.cbinPortrait = portrait;
             state.cbinLandscape = landscape;
+            state.onNewRecording("");
+        }
+    }
+
+    @Test public void preparedWindowKeepsSourceIndicesAndFitsOnlyVisibleRows() throws Exception {
+        File file = new File(app.getCacheDir(), "prepared-" + System.nanoTime() + ".aswf");
+        try {
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), 5)) {
+                for (int i = 0; i < 10; i++) writer.write(new long[]{i, 1, 0, 0, 0}, 1000000);
+                writer.complete();
+            }
+            SpectrogramArchive archive = new SpectrogramArchive();
+            CancellationToken token = new CancellationToken();
+            archive.append(new SpectrogramArchive.Part(file, 8, token));
+            AtomSpectraSpectrogramData window = archive.window(3, 5, token, ignored -> {});
+            SpectrogramFrame frame = window.prepare(1, 1);
+            int[] palette = {0xff000000, 0xffffffff};
+            SpectrogramRaster.Style style = new SpectrogramRaster.Style(palette, 0, 1, 0);
+            SpectrogramRaster.Style fitted = style.fitted(frame, 1, 3);
+            assertEquals(1.0 / 5, fitted.invRange, 0);
+            assertEquals(1.0, fitted.fitted(frame, 1, 3, 1, 2).invRange, 0);
+            assertEquals(8, SpectrogramFrame.maximum(new float[]{
+                    9, Float.NaN, Float.NEGATIVE_INFINITY, -8, 3}, 1, 5), 0);
+            assertEquals(7, frame.max, 0);
+            frame.raster = fitted.prepare(frame, token);
+            assertSame(frame.raster, fitted.prepare(frame, token));
+            assertNotSame(frame.raster, style.fitted(frame, 1, 5).prepare(frame, token));
+            AtomSpectraSpectrogramData display = new AtomSpectraSpectrogramData();
+            display.replace(window, archive, 3);
+            AtomSpectraSpectrogramData.Snapshot page = display.takeSnapshot();
+            assertSame(frame, page.frame(1, 1));
+            assertSame(archive, page.source);
+            assertEquals(10, page.totalRows());
+            assertEquals(3, page.firstRow());
+            assertEquals(5, page.rowCount());
+            assertEquals(7, page.globalRow(page.atRow(7)));
+            assertNull(page.atRow(8));
+            assertNotSame(frame, page.frame(2, 1));
+        } finally { file.delete(); }
+    }
+
+    @Test public void selectionKeepsMultiSegmentScaleButNewDataInvalidatesIt() {
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        boolean compact = state.compactGaps;
+        try {
+            state.onNewRecording("");
+            state.compactGaps = false;
+            AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+            for (int i = 1; i <= 2; i++) {
+                data.addWindowSegment(Uri.EMPTY, 8, 0, "device" + i);
+                data.addDelta(new long[]{i, 0}, 1, i * 2000, new double[]{0, 1}, RowTelemetry.EMPTY);
+            }
+            AtomSpectraSpectrogramData.Snapshot first = data.takeSnapshot();
+            AtomSpectraSpectrogramView.SelectionBound zero = AtomSpectraSpectrogramView.SelectionBound.zeroIndex();
+            state.setSelection(zero, zero, zero, zero);
+            instrumentation.runOnMainSync(() -> {
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                plot.layout(0, 0, 900, 1200);
+                plot.renderSpectrogram(first, state, false);
+                assertEquals(2, plot.visibleMaximum(), .001);
+                state.selectRegion(true);
+                plot.renderSpectrogram(first, state, false);
+                assertEquals(2, plot.visibleMaximum(), .001);
+                state.compactGaps = true;
+                plot.renderSpectrogram(first, state, false);
+                assertEquals(2, plot.visibleMaximum(), .001);
+                data.addDelta(new long[]{17, 0}, 1, 5000, new double[]{0, 1}, RowTelemetry.EMPTY);
+                plot.renderSpectrogram(data.takeSnapshot(), state, false);
+                assertEquals(17, plot.visibleMaximum(), .001);
+            });
+        } finally {
+            state.compactGaps = compact;
             state.onNewRecording("");
         }
     }
@@ -201,8 +275,18 @@ public class SpectrogramNavigationTest {
                 source.append(new SpectrogramArchive.Part(file, 8, token));
             }
             SpectrogramMemory.reset();
-            SpectrogramLevels levels = new SpectrogramLevels();
+            SpectrogramLevels levels = source.levels;
             levels.window(source, 0, 586, 66, token, ignored -> {}, true);
+            assertNotNull(source.snapshot().get(0).blocks);
+            assertNotNull(source.snapshot().get(1).blocks);
+            SpectrogramArchive.Range crossing = source.range(23, 555);
+            SpectrogramRangeExporter.Sum directSum = SpectrogramEventAnalysis.read(crossing, token, () -> {});
+            SpectrogramRangeExporter.Sum cachedSum = SpectrogramSelectionSums.readBlocks(
+                    source, crossing, token, () -> {});
+            assertArrayEquals(directSum.counts, cachedSum.counts);
+            assertEquals(directSum.micros, cachedSum.micros);
+            assertEquals(directSum.end, cachedSum.end);
+            assertEquals(directSum.startMillis, cachedSum.startMillis);
             assertEquals(33, levels.pinchBin(source.snapshot().get(0), 29, Integer.MAX_VALUE));
             assertEquals(11, levels.pinchBin(source.snapshot().get(0), 13, Integer.MAX_VALUE));
             assertEquals(3, levels.pinchBin(source.snapshot().get(0), 3, Integer.MAX_VALUE));
@@ -310,6 +394,42 @@ public class SpectrogramNavigationTest {
         fail("Page did not reach row " + end + " with stride " + stride);
     }
 
+    private static void pinchTime(AtomSpectraSpectrogramView plot, float focus) {
+        pinchTime(plot, focus, true);
+    }
+
+    private static void pinchTime(AtomSpectraSpectrogramView plot, float focus, boolean expectZoom) {
+        AtomSpectraSpectrogramData.Snapshot original = plot.getSnapshot();
+        Bitmap before = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
+        Bitmap during = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
+        long start = SystemClock.uptimeMillis();
+        MotionEvent.PointerProperties p = new MotionEvent.PointerProperties(), q = new MotionEvent.PointerProperties();
+        p.id = 0;
+        q.id = 1;
+        MotionEvent.PointerCoords a = new MotionEvent.PointerCoords(), b = new MotionEvent.PointerCoords();
+        a.x = b.x = plot.getWidth() * .5f;
+        for (int i = 0; i <= 76; i++) {
+            int action = i == 0 ? MotionEvent.ACTION_DOWN : i == 1 ? MotionEvent.ACTION_POINTER_DOWN | 256
+                    : i == 75 ? MotionEvent.ACTION_POINTER_UP | 256 : i == 76 ? MotionEvent.ACTION_UP
+                    : MotionEvent.ACTION_MOVE;
+            float span = .075f + .1f * Math.max(0, Math.min(1, (i - 1) / 73f));
+            a.y = (focus - span) * plot.getHeight();
+            b.y = (focus + span) * plot.getHeight();
+            MotionEvent event = MotionEvent.obtain(start, start + i, action, i == 0 || i == 76 ? 1 : 2,
+                    new MotionEvent.PointerProperties[]{p, q}, new MotionEvent.PointerCoords[]{a, b},
+                    0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+            try { plot.dispatchTouchEvent(event); }
+            finally { event.recycle(); }
+            if (i == 1 || i == 64) {
+                Canvas canvas = new Canvas(i == 1 ? before : during);
+                canvas.scale(256f / plot.getWidth(), 256f / plot.getHeight());
+                plot.draw(canvas);
+                assertSame(original, plot.getSnapshot());
+                if (i == 64) assertEquals("Pinch projection before UP", expectZoom, !before.sameAs(during));
+            }
+        }
+    }
+
     @Test public void openFittedZoomAndReachPartialLastGroup() throws Exception {
         android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
         boolean previousAuto = prefs.getBoolean(SpectrogramUIViewState.AUTO_RANGE, false);
@@ -330,8 +450,10 @@ public class SpectrogramNavigationTest {
             SpectrogramUIViewState state = SpectrogramUIViewState.instance;
             state.onNewRecording(archive.id);
             state.resetVerticalScroll(false);
+            int fitted;
             try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
                 waitForPage(0, count);
+                fitted = model.takeSnapshot().stride();
                 double ceiling = state.colorCeiling;
                 assertTrue(ceiling > count / 2.0);
                 screen.onActivity(a -> {
@@ -339,9 +461,25 @@ public class SpectrogramNavigationTest {
                     assertEquals(0, plot.getSnapshot().globalRow(plot.getVisibleStartRow()));
                     assertEquals(count - 1, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
                     assertTrue(plot.getSnapshot().storedRows() < 3073);
+                    // Both gestures finish in one UI turn. The first page cannot be
+                    // published yet, and the second gesture exceeds the old 64-event limit.
+                    pinchTime(plot, .25f);
+                    pinchTime(plot, .70f);
+                });
+                long until = SystemClock.elapsedRealtime() + 15000;
+                while (model.takeSnapshot().stride() == fitted
+                        && SystemClock.elapsedRealtime() < until) SystemClock.sleep(50);
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    long first = plot.getSnapshot().globalRow(plot.getVisibleStartRow());
+                    long last = plot.getSnapshot().globalRow(plot.getVisibleEndRow());
+                    assertTrue(last - first < count * .38);
+                    assertEquals(.43, (first + last) / (2.0 * count), .055);
                     a.applySpectrumBin(4);
                 });
-                waitForMove(0);
+                until = SystemClock.elapsedRealtime() + 15000;
+                while (model.takeSnapshot().stride() != 4 && SystemClock.elapsedRealtime() < until)
+                    SystemClock.sleep(50);
                 screen.onActivity(a -> {
                     assertEquals(4, state.sbin);
                     assertEquals(ceiling, state.colorCeiling, 0);
@@ -359,7 +497,20 @@ public class SpectrogramNavigationTest {
                     touch(plot, MotionEvent.ACTION_MOVE, x, y + 100);
                     touch(plot, MotionEvent.ACTION_UP, x, y + 100);
                     assertTrue(plot.getSnapshot().globalRow(plot.getVisibleEndRow()) < count - 1);
+                    // Finish three more gestures before publishing any page.
+                    // The last one must not overshoot the pending 1:1 scale.
+                    pinchTime(plot, .5f);
+                    pinchTime(plot, .5f);
+                    pinchTime(plot, .4f, false);
                 });
+            }
+            if (SpectrogramMemory.profile() == 0) {
+                assertNotNull(archive.snapshot().get(0).blocks);
+                instrumentation.runOnMainSync(() -> ((AtomSpectraApplication) app.getApplicationContext())
+                        .onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW));
+                assertNull(archive.snapshot().get(0).blocks);
+                assertEquals(fitted - 1, archive.levels.pinchBin(archive.snapshot().get(0),
+                        fitted - 1, Integer.MAX_VALUE));
             }
         } finally {
             prefs.edit().putBoolean(SpectrogramUIViewState.AUTO_RANGE, previousAuto).apply();

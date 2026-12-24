@@ -21,6 +21,8 @@ final class SpectrogramIntervals {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomSpectraSpectrogramView plot;
     private final SpectrogramNavigator navigator;
+    private final SimpleDateFormat minutes = new SimpleDateFormat("HH:mm", Locale.getDefault());
+    private final SimpleDateFormat seconds = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
     private int generation;
 
     SpectrogramIntervals(AtomSpectraSpectrogram activity, SpectrogramNavigator navigator) {
@@ -90,7 +92,7 @@ final class SpectrogramIntervals {
             return;
         }
         long a = plot.sliceTime(first,true), b = plot.sliceTime(last,false);
-        caption(view,bg,format(a,b));
+        caption(view,bg,labelTime(a,b));
         if (a != 0 && b != 0 || worker.isShutdown()) return;
         worker.execute(() -> {
             try {
@@ -98,7 +100,7 @@ final class SpectrogramIntervals {
                 long end = b != 0 ? b : time(source,last,false);
                 activity.runOnUiThread(() -> {
                     if (view.getTag() == label && !activity.isDestroyed()) caption(view, bg,
-                            start == 0 || end == 0 ? "#" + (first+1) + " – #" + (last+1) : format(start,end));
+                            start == 0 || end == 0 ? "#" + (first+1) + " – #" + (last+1) : labelTime(start,end));
                 });
             } catch (IOException | IllegalArgumentException ignored) {
                 // A just-evicted live row may no longer be readable.
@@ -106,9 +108,17 @@ final class SpectrogramIntervals {
         });
     }
 
+    // Called only on the UI thread, including results of off-window time reads.
+    private String labelTime(long start, long end) {
+        if (start == 0 || end == 0) return "—";
+        SimpleDateFormat fmt = end-start < 60000 ? seconds : minutes;
+        return fmt.format(new Date(start)) + " – " + fmt.format(new Date(end));
+    }
+
     private void caption(TextView view, boolean bg, String value) {
         String title = activity.getString(bg ? R.string.event_bg : R.string.spg_slice);
-        caption(view, title, value, bg ? 0xff70baff : 0xffffcc66, true);
+        if ((title + " " + value).equals(view.getContentDescription())) return;
+        caption(view, title, value, bg ? 0xff70baff : 0xffffcc66, view.getCompoundDrawablesRelative()[2] == null);
     }
 
     static void caption(TextView view, String title, String value, int color, boolean editable) {

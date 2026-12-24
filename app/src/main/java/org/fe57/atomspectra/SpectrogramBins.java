@@ -33,23 +33,25 @@ final class SpectrogramBins {
 
     static void scan(SpectrogramReader reader, long from, long to, int bin, CancellationToken token,
                      Sink sink) throws IOException {
-        scanLevels(reader, from, to, new int[]{bin}, token, new Sink[]{sink}, true);
+        scanLevels(reader, from, to, new int[]{bin}, token, new Sink[]{sink}, true, null);
     }
 
     static void scanBand(SpectrogramReader reader, long from, long to, int bin, CancellationToken token,
                          Sink sink) throws IOException {
-        scanLevels(reader, from, to, new int[]{bin}, token, new Sink[]{sink}, false);
+        scanLevels(reader, from, to, new int[]{bin}, token, new Sink[]{sink}, false, null);
     }
 
     // Coarsest first. Every finer level divides its parent exactly. Merge integer
     // counts before display compression, including a partial final group.
     static void scanLevels(SpectrogramReader reader, long from, long to, int[] bins,
                            CancellationToken token, Sink[] sinks) throws IOException {
-        scanLevels(reader, from, to, bins, token, sinks, true);
+        scanLevels(reader, from, to, bins, token, sinks, true, null);
     }
 
-    private static void scanLevels(SpectrogramReader reader, long from, long to, int[] bins,
-                                   CancellationToken token, Sink[] sinks, boolean collectPeaks) throws IOException {
+    static void scanLevels(SpectrogramReader reader, long from, long to, int[] bins,
+                           CancellationToken token, Sink[] sinks, boolean collectPeaks,
+                           SpectrogramBlockSums blocks) throws IOException {
+        String detector = blocks == null ? null : reader.detector();
         SpectrogramBins[] levels = new SpectrogramBins[bins.length];
         for (int i = 0; i < bins.length; i++) {
             if (bins[i] <= 0 || i > 0 && bins[i - 1] % bins[i] != 0)
@@ -70,6 +72,7 @@ final class SpectrogramBins {
                 previousRow[0] = false;
                 return;
             }
+            if (blocks != null) blocks.time(row);
             fine.begin(row.counts.length, row.calibration, row.startMillis);
             if (retainChannelPeaks && !fine.mixed) fine.addRawPeaks(row, fine.size);
             fine.size++;
@@ -105,6 +108,7 @@ final class SpectrogramBins {
                 }
                 // Preserve time coordinates without adding counts across incompatible grids.
                 // Zooming in re-reads the original rows on either side of the change.
+                if (i == 0 && blocks != null) blocks.group(next, b.sums, b.grid, b.mixed, detector);
                 if (b.mixed) Arrays.fill(b.sums, 0);
                 sinks[i].add(b.sums, b.mixed ? 0 : b.duration, b.grid, b.start, row.millis, row.telemetry,
                         b.doses.dose(), b.doses.compensated(), b.gap || b.mixed, b.size,

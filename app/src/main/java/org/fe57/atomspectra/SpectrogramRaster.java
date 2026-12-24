@@ -12,9 +12,14 @@ final class SpectrogramRaster {
         final int[] lut;
         final double min, invRange;
         final int fitWidth;
-        final SpectrogramProjection projection = SpectrogramUIViewState.instance.projection;
+        final SpectrogramProjection projection;
 
         Style(int[] lut, double min, double invRange, int fitWidth) {
+            this(lut, min, invRange, fitWidth, SpectrogramUIViewState.instance.projection);
+        }
+
+        private Style(int[] lut, double min, double invRange, int fitWidth, SpectrogramProjection projection) {
+            this.projection = projection;
             this.lut = lut;
             this.min = min;
             this.invRange = invRange;
@@ -25,6 +30,29 @@ final class SpectrogramRaster {
             return min == low && invRange == inverse && java.util.Arrays.equals(lut, colors);
         }
 
+        // A prediction only. The view verifies the scale against its actual
+        // viewport before drawing, including any intervening layout changes.
+        Style fitted(SpectrogramFrame frame, int first, int end) {
+            return fitted(frame, first, end, 0, Integer.MAX_VALUE);
+        }
+
+        Style fitted(SpectrogramFrame frame, int first, int end, int offset, int columns) {
+            if (frame.traces.size() != 1 || frame.projection != projection) return this;
+            List<SpectrogramFrame.Rate> rows = frame.traces.get(0);
+            float high = 0;
+            for (int i = Math.max(0, first); i < Math.min(end, rows.size()); i++) {
+                float[] values = frame.segments.get(0).get(i);
+                if (columns >= values.length) high = Math.max(high, rows.get(i).maximum);
+                else {
+                    int left = Math.min(offset, values.length - columns);
+                    high = Math.max(high, SpectrogramFrame.maximum(values, left, left + columns));
+                }
+            }
+            if (high <= 0) return this;
+            double low = projection.difference() ? -high : 0;
+            return new Style(lut, low, 1.0 / (high - low), fitWidth, projection);
+        }
+
         int color(float v) {
             if (Float.isNaN(v) || Float.isInfinite(v)) return projection.difference() ? 0xff404040 : Color.BLACK;
             int last = lut.length-1;
@@ -33,6 +61,8 @@ final class SpectrogramRaster {
 
         SpectrogramRaster prepare(SpectrogramFrame frame, CancellationToken token) throws IOException {
             if (lut == null || invRange <= 0) return null;
+            if (frame.raster != null && frame.raster.style.fitWidth == fitWidth
+                    && frame.raster.style.matches(lut, min, invRange)) return frame.raster;
             int count = 0, width = 0;
             int[] starts = new int[frame.segments.size()];
             for (int i = 0; i < starts.length; i++) {

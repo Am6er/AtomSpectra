@@ -30,6 +30,7 @@ final class SpectrogramArchive {
         final SpectrogramReader.Bounds bounds;
         final boolean complete;
         final String detector;
+        volatile SpectrogramBlockSums blocks;
 
         Part(File file, int version, CancellationToken token) throws IOException {
             this(file, version, token, ignored -> {}, null);
@@ -105,6 +106,13 @@ final class SpectrogramArchive {
     }
 
     final CancellationToken lifetime = new CancellationToken();
+    // Keep fitted scales across a return from the main screen. No Activity or View references.
+    final SpectrogramLevels levels = new SpectrogramLevels();
+
+    void clearLevels() {
+        levels.clear();
+        for (Part part : snapshot()) part.blocks = null;
+    }
 
     synchronized SelectionBound anchor(long row, SelectionBound local) {
         for (Part p : parts) {
@@ -152,6 +160,7 @@ final class SpectrogramArchive {
 
     void releaseImports() {
         lifetime.cancel();
+        clearLevels();
         for (Part part : parts) {
             if (part.owned || SpectrogramCatalog.retained(part.file)) SpectrogramStorage.release(part.file);
         }

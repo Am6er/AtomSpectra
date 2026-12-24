@@ -78,13 +78,14 @@ public class AtomSpectraSpectrogramData {
     private AtomSpectraSpectrogramData detached;
     private Snapshot cached;
     private Snapshot held;
-    private SpectrogramFrame prepared;
+    private Snapshot prepared;
     private long detachedStart;
 
     SpectrogramFrame prepare(int channelBin, int timeBin) {
-        Snapshot page = takeSnapshot();
-        prepared = page.frame(channelBin, page.canBinRows(timeBin) ? timeBin : 1);
-        return prepared;
+        Snapshot page = prepared != null ? prepared : takeSnapshot();
+        SpectrogramFrame frame = page.frame(channelBin, page.canBinRows(timeBin) ? timeBin : 1);
+        prepared = page;
+        return frame;
     }
 
     void hold(Snapshot current) {
@@ -202,7 +203,11 @@ public class AtomSpectraSpectrogramData {
             selectionShifts.clear();
             archive = source;
             firstRow = start;
-            prepared = loaded.prepared;
+            // An imported page is immutable. Reuse the segment lists and grid
+            // collected by the worker, binding file coordinates only on publication.
+            if (source != null && !source.live && loaded.prepared != null) {
+                cached = new Snapshot(loaded.prepared, start, source.total, source);
+            } else prepared = loaded.prepared;
             limit = loaded.limit;
         }
     }
@@ -646,8 +651,12 @@ public class AtomSpectraSpectrogramData {
         }
 
         private Snapshot(Snapshot page, long total) {
-            source = page.source;
-            first = page.first;
+            this(page, page.first, total, page.source);
+        }
+
+        private Snapshot(Snapshot page, long first, long total, SpectrogramArchive source) {
+            this.source = source;
+            this.first = first;
             columns = page.columns;
             segments = page.segments;
             selectionShifts = Collections.emptyList();
@@ -1016,7 +1025,7 @@ public class AtomSpectraSpectrogramData {
             selectionShifts.clear();
             Snapshot snapshot = new Snapshot(segmentsData, shifts, detached == null ? firstRow : detachedStart,
                     archive == null ? firstRow + rowCountLocked() : archive.total, archive);
-            snapshot.frame = page.prepared;
+            if (page.prepared != null) snapshot.frame = page.prepared.frame;
             page.prepared = null;
             if (archive != null) cached = snapshot;
             return snapshot;

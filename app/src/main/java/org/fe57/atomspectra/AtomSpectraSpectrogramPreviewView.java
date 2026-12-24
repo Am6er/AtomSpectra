@@ -254,6 +254,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
      * unbinned channel space. Pass -1, -1 to show the full range.
      */
     public void setVisibleChannelRange(int startChannel, int endChannel) {
+        if (visibleStartChannel == startChannel && visibleEndChannel == endChannel) return;
         this.visibleStartChannel = startChannel;
         this.visibleEndChannel = endChannel;
         invalidate();

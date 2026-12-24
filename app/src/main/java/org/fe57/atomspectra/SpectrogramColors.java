@@ -32,8 +32,9 @@ final class SpectrogramColors {
     private final SpectrogramUIViewState state = SpectrogramUIViewState.instance;
     private final SharedPreferences preferences;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private boolean touching, editing, closed;
+    private boolean touching, editing, closed, fitPending;
     private final Runnable fit = () -> {
+        fitPending = false;
         if (!closed && !touching && !editing && state.autoRange) fitVisible();
     };
     private SpectrogramSheet sheet;
@@ -62,6 +63,11 @@ final class SpectrogramColors {
         catch (NumberFormatException e) { return Double.NaN; }
     }
 
+    private int[] shownPalette;
+    private boolean shownDifference;
+    private double shownLow = Double.NaN, shownHigh = Double.NaN;
+    private boolean shownAuto, shownAvailable;
+
     void showScale() {
         TextView low = activity.findViewById(R.id.spgLow), high = activity.findViewById(R.id.spgHigh);
         View ramp = activity.findViewById(R.id.spgRamp);
@@ -70,12 +76,25 @@ final class SpectrogramColors {
         AtomSpectraSpectrogramPreviewView preview = activity.findViewById(R.id.viewSpectrogramPreview);
         if (preview != null) preview.setScale(state.scale);
         boolean available = plot.getSnapshot() != null && plot.getSnapshot().rowCount() > 0;
+        boolean difference = state.projection.difference();
+        int[] palette = plot.paletteColors();
+        boolean newRamp = palette != shownPalette || difference != shownDifference;
+        if (!newRamp && shownLow == plot.colorLow() && shownHigh == plot.colorHigh()
+                && shownAuto == state.autoRange && shownAvailable == available) return;
+        shownPalette = palette;
+        shownDifference = difference;
+        shownLow = plot.colorLow();
+        shownHigh = plot.colorHigh();
+        shownAvailable = available;
+        shownAuto = state.autoRange;
         control.setEnabled(available);
-        String lower = state.projection.difference() ? "−" + number(plot.colorHigh()) : number(plot.colorLow());
+        String lower = difference ? "−" + number(shownHigh) : number(shownLow);
         if (state.autoRange) lower = activity.getString(R.string.water_auto_prefix, lower);
-        low.setText(available ? lower : "—");
-        high.setText(available ? number(plot.colorHigh()) + " " + activity.getString(R.string.water_cps) : "—");
-        ramp.setBackground(gradient());
+        String upper = available ? number(shownHigh) + " " + activity.getString(R.string.water_cps) : "—";
+        if (!available) lower = "—";
+        if (!lower.contentEquals(low.getText())) low.setText(lower);
+        if (!upper.contentEquals(high.getText())) high.setText(upper);
+        if (newRamp) ramp.setBackground(gradient());
     }
 
     private GradientDrawable gradient() {
@@ -84,17 +103,33 @@ final class SpectrogramColors {
         return new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors);
     }
 
+    // A settled file page already has row maxima. Validate the worker's
+    // predicted scale before the first draw, without the pan debounce.
+    void pageReady() {
+        if (closed) return;
+        if (!editing && state.autoRange && plot.fileGestures() && plot.isEnabled()
+                && !plot.scrollingTime() && (!touching || plot.preparedForVisibleScale())) {
+            handler.removeCallbacks(fit);
+            fitPending = false;
+            fitVisible();
+        } else viewportChanged();
+        showScale();
+    }
+
     /** Debounce during motion and wait until the finger is released. */
     void viewportChanged() {
         if (closed) return;
         handler.removeCallbacks(fit);
-        if (state.autoRange && !touching && !editing) handler.postDelayed(fit, 280);
+        fitPending = state.autoRange && !editing;
+        if (fitPending && !touching) handler.postDelayed(fit, plot.fileGestures() ? 120 : 280);
     }
 
     void touch(boolean touching) {
         this.touching = touching;
         handler.removeCallbacks(fit);
-        if (!touching) viewportChanged();
+        // A selection alone does not change the viewport. Preserve a delayed fit
+        // interrupted by DOWN, including the last movement of a preceding pan.
+        if (!touching && fitPending) viewportChanged();
     }
 
     private boolean fitVisible() {
@@ -102,11 +137,13 @@ final class SpectrogramColors {
         if (!plot.isEnabled()) return false;
         double maximum = plot.visibleMaximum();
         if (!(maximum > 0) || Double.isInfinite(maximum)) return false;
+        state.colorFirst = navigator.visibleFirst();
+        state.colorLast = navigator.visibleLast();
+        if (state.colorCeiling == maximum && state.colorBarMinFraction == 0
+                && state.colorBarMaxFraction == 1) return true;
         state.colorCeiling = maximum;
         state.colorBarMinFraction = 0;
         state.colorBarMaxFraction = 1;
-        state.colorFirst = navigator.visibleFirst();
-        state.colorLast = navigator.visibleLast();
         plot.refreshColors();
         showScale();
         return true;

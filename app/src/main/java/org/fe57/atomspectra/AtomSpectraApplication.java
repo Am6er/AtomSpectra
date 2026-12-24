@@ -18,6 +18,16 @@ public class AtomSpectraApplication extends Application implements Application.A
     private final Set<Activity> externalUi = Collections.newSetFromMap(new IdentityHashMap<>());
     private int startedActivities;
     private boolean foreground;
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // The current recording can outlive its viewer on the main screen.
+        if (level != TRIM_MEMORY_UI_HIDDEN && level >= TRIM_MEMORY_RUNNING_LOW) {
+            SpectrogramArchive archive = AtomSpectraSpectrogramData.instance.archive();
+            if (archive != null) archive.clearLevels();
+        }
+    }
+
     private final Runnable backgroundCheck = () -> {
         if (startedActivities == 0 && externalUi.isEmpty() && foreground) {
             foreground = false;

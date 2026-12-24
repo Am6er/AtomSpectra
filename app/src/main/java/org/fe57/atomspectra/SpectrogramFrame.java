@@ -14,8 +14,10 @@ final class SpectrogramFrame {
         final double mean, peak, dose, compensated;
         final int peakRow;
         final boolean gap;
+        final float maximum;
 
-        Rate(AtomSpectraSpectrogramData.SegmentData s, int start, int end, SpectrogramDose doses) {
+        Rate(AtomSpectraSpectrogramData.SegmentData s, int start, int end, SpectrogramDose doses, float maximum) {
+            this.maximum = maximum;
             doses.clear();
             double counts = 0, duration = 0, best = -1;
             int row = start * s.stride;
@@ -46,6 +48,15 @@ final class SpectrogramFrame {
     double max;
     SpectrogramRaster raster;
 
+    static float maximum(float[] values, int first, int end) {
+        float result = 0;
+        for (int x = first; x < end; x++) {
+            float magnitude = Math.abs(values[x]);
+            if (magnitude > result && magnitude < Float.POSITIVE_INFINITY) result = magnitude;
+        }
+        return result;
+    }
+
     SpectrogramFrame(AtomSpectraSpectrogramData.Snapshot snapshot, int channelBin, int timeBin) {
         this.channelBin = channelBin;
         this.timeBin = timeBin;
@@ -60,7 +71,6 @@ final class SpectrogramFrame {
             List<float[]> original = s.getSpectrogram();
             for (int i = 0; i < original.size();) {
                 int end = s.stride > 1 ? i : s.binEnd(rows.size(), timeBin);
-                trace.add(new Rate(s, i, end, doses));
                 int start = i;
                 float[] first = original.get(i);
                 float[] rates;
@@ -118,7 +128,10 @@ final class SpectrogramFrame {
                         java.util.Arrays.fill(rates, Float.NaN);
                     else for (int x = 0; x < bg.length; x++) rates[x] -= bg[x];
                 }
-                for (float v : rates) if (Math.abs(v) > max) max = Math.abs(v);
+                // Use the final displayed values, including the reference subtraction.
+                float maximum = maximum(rates, 0, rates.length);
+                max = Math.max(max, maximum);
+                trace.add(new Rate(s, start, end, doses, maximum));
                 rows.add(rates);
             }
         }

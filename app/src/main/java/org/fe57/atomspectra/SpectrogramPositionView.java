@@ -1,6 +1,7 @@
 package org.fe57.atomspectra;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.util.AttributeSet;
@@ -48,6 +49,7 @@ public final class SpectrogramPositionView extends View {
     private final float dp;
     private final int slop;
     private Trace trace;
+    private Bitmap overview;
     private String start = "", end = "";
     private SpectrogramArchive source;
     private CancellationToken pending;
@@ -114,6 +116,7 @@ public final class SpectrogramPositionView extends View {
                     if (token != pending) return;
                     pending = null;
                     trace = next;
+                    overview = null;
                     SimpleDateFormat day = new SimpleDateFormat("yyyyMMdd", Locale.US);
                     boolean multi = !day.format(new Date(next.start)).equals(day.format(new Date(next.end)));
                     SimpleDateFormat fmt = new SimpleDateFormat(multi ? "dd.MM HH:mm" :
@@ -139,6 +142,7 @@ public final class SpectrogramPositionView extends View {
         if (pending != null) pending.cancel();
         pending = null;
         source = null;
+        overview = null;
         scheduled = false;
         removeCallbacks(retryLive);
         removeCallbacks(retry);
@@ -202,13 +206,22 @@ public final class SpectrogramPositionView extends View {
         canvas.drawRect(Math.min(getWidth() - 2*dp, x(a)), y, Math.max(x(a)+2*dp, x(b+1)), y+3*dp, paint);
     }
 
-    @Override protected void onDraw(Canvas c) {
-        if (total < 1) return;
-        float w = getWidth(), top = 4*dp, base = getHeight() - 23*dp;
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xff0a1116);
-        c.drawRect(0, top, w, base, paint);
-        if (trace != null) {
+    // The trace is immutable until a new overview is published. Only the viewport
+    // and selection markers move during a drag.
+    private void drawOverview(Canvas canvas, float top, float base) {
+        float w = getWidth();
+        int h = (int)Math.ceil(base);
+        if (w <= 0 || h <= 0) return;
+        if (trace == null) {
+            paint.setColor(0xff0a1116);
+            canvas.drawRect(0, top, w, base, paint);
+            return;
+        }
+        if (overview == null || overview.getWidth() != w || overview.getHeight() != h) {
+            overview = Bitmap.createBitmap(getWidth(), h, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(overview);
+            paint.setColor(0xff0a1116);
+            c.drawRect(0, top, w, base, paint);
             float scale = (base - top - 3*dp) / Math.max(.001f, trace.max - trace.min);
             for (int i=0; i<w; i++) {
                 int a = (int) (i * COLUMNS / w), b = Math.min(COLUMNS, (int) Math.ceil((i+1)*COLUMNS/w));
@@ -228,6 +241,14 @@ public final class SpectrogramPositionView extends View {
                 c.drawRect(i, Math.min(y-dp,base-2*dp-(peak-trace.min)*scale),i+1,y,paint);
             }
         }
+        canvas.drawBitmap(overview, 0, 0, null);
+    }
+
+    @Override protected void onDraw(Canvas c) {
+        if (total < 1) return;
+        float w = getWidth(), top = 4*dp, base = getHeight() - 23*dp;
+        paint.setStyle(Paint.Style.FILL);
+        drawOverview(c, top, base);
         long left = dragging ? target : awaiting ? requestedLeft : first;
         float l = Math.min(w-3*dp, x(left)), r = Math.max(l+3*dp,x(left + last-first+1));
         paint.setColor(0x66000000);

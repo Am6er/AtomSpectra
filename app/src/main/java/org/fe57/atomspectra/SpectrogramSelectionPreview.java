@@ -8,13 +8,47 @@ import java.util.concurrent.Executors;
 
 /** Exact off-window preview. A late result must never replace a newer selection. */
 final class SpectrogramSelectionPreview {
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    // Serialize the preview, band readout and difference reference. A second consumer
+    // of an in-flight interval will find the completed sum when its turn arrives.
+    final ExecutorService worker = Executors.newSingleThreadExecutor();
+    final SpectrogramSelectionSums sums = new SpectrogramSelectionSums();
     private CancellationToken pending;
+    private CancellationToken lifetime;
     private String previous;
+    private final Read signalRead = new Read(), backgroundRead = new Read();
+
+    // UI-thread ownership. Replacing the result does not have to interrupt the
+    // worker while it is summing the unchanged half of a new selection.
+    static final class Read {
+        private CancellationToken lifetime, token;
+        private long first, last;
+
+        CancellationToken select(SpectrogramArchive source, SpectrogramArchive.Range range) {
+            if (range == null) {
+                cancel();
+                return null;
+            }
+            if (token != null && lifetime == source.lifetime && first == range.first && last == range.last)
+                return token;
+            cancel();
+            lifetime = source.lifetime;
+            first = range.first;
+            last = range.last;
+            return token = new CancellationToken();
+        }
+
+        void cancel() {
+            if (token != null) token.cancel();
+            token = null;
+        }
+    }
 
     void cancel() {
+        signalRead.cancel();
+        backgroundRead.cancel();
         if (pending != null) pending.cancel();
         pending = null;
+        lifetime = null;
         previous = null;
     }
 
@@ -35,12 +69,15 @@ final class SpectrogramSelectionPreview {
         return result;
     }
 
-    void load(Activity a, AtomSpectraSpectrogramPreviewView view, SpectrogramArchive.Range fg,
-              SpectrogramArchive.Range bg) {
+    void load(Activity a, AtomSpectraSpectrogramPreviewView view, SpectrogramArchive source,
+              SpectrogramArchive.Range fg, SpectrogramArchive.Range bg) {
         boolean hideLast = SpectrogramUIViewState.instance.hideLast;
         String key = key(fg) + "/" + key(bg) + "/" + hideLast;
-        if (key.equals(previous)) return;
-        cancel();
+        if (source.lifetime == lifetime && key.equals(previous)) return;
+        if (pending != null) pending.cancel();
+        CancellationToken readFg = signalRead.select(source, fg);
+        CancellationToken readBg = backgroundRead.select(source, bg);
+        lifetime = source.lifetime;
         previous = key;
         CancellationToken token = new CancellationToken();
         pending = token;
@@ -52,14 +89,14 @@ final class SpectrogramSelectionPreview {
         worker.execute(() -> {
             try {
                 token.check();
-                long total = (fg == null ? 0 : fg.last - fg.first + 1)
-                        + (bg == null ? 0 : bg.last - bg.first + 1);
-                Runnable progress = new Runnable() {
+                long total = sums.prepare(source, fg, bg);
+                Runnable progress = new SpectrogramBlockSums.Progress() {
                     long processed;
                     int previousPercent;
                     long nextUpdate = android.os.SystemClock.uptimeMillis() + 100;
-                    @Override public void run() {
-                        int percent = (int) (++processed * 100.0 / total);
+                    @Override public void advance(long rows) {
+                        processed += rows;
+                        int percent = (int) (processed * 100.0 / total);
                         if (percent == previousPercent || percent >= 100) return;
                         previousPercent = percent;
                         long now = android.os.SystemClock.uptimeMillis();
@@ -71,8 +108,16 @@ final class SpectrogramSelectionPreview {
                         });
                     }
                 };
-                SpectrogramRangeExporter.Sum signal = fg == null ? null : SpectrogramEventAnalysis.read(fg, token, progress);
-                SpectrogramRangeExporter.Sum background = bg == null ? null : SpectrogramEventAnalysis.readReference(bg, token, progress);
+                SpectrogramRangeExporter.Sum signal = fg == null ? null : sums.read(source, fg, false, readFg, progress);
+                token.check();
+                SpectrogramRangeExporter.Sum background = null;
+                if (bg != null) {
+                    try { background = sums.read(source, bg, true, readBg, progress); }
+                    catch (SpectrogramRangeExporter.IncompatibleScale mixed) {
+                        background = new SpectrogramRangeExporter.Sum();
+                    }
+                }
+                token.check();
                 SpectrogramRangeExporter.Sum grid = signal == null ? background : signal;
                 if (grid == null || grid.counts == null) throw new IOException("No rows with positive duration");
                 boolean incompatible = fg != null && bg != null && !SpectrogramEventAnalysis.compatible(signal, background);
@@ -98,6 +143,7 @@ final class SpectrogramSelectionPreview {
                 a.runOnUiThread(() -> {
                     if (token == pending && !a.isDestroyed()) {
                         pending = null;
+                        previous = null;
                         if (a instanceof AtomSpectraSpectrogram) ((AtomSpectraSpectrogram)a).updateExportButton();
                         view.showStatus(a.getString(R.string.spg_preview_unavailable));
                     }
