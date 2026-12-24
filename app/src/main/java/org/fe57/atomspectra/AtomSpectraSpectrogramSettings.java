@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.os.Build;
 import android.os.Bundle;
 import android.view.MenuItem;
 import android.view.View;
@@ -68,6 +67,10 @@ public class AtomSpectraSpectrogramSettings extends Activity {
             ToastHelper.showToastOnly(this, getString(R.string.spg_cache_removed));
         });
         CheckBox sync = findViewById(R.id.spgEarlySync);
+        CheckBox hideLast = findViewById(R.id.spgHideLast);
+        hideLast.setChecked(sp.getBoolean(SpectrogramUIViewState.HIDE_LAST, true));
+        hideLast.setOnCheckedChangeListener((v, checked) ->
+                sp.edit().putBoolean(SpectrogramUIViewState.HIDE_LAST, checked).apply());
         sync.setChecked(sp.getBoolean(SpectrogramRecorder.EARLY_SYNC, false));
         sync.setOnCheckedChangeListener((v, checked) -> sp.edit().putBoolean(SpectrogramRecorder.EARLY_SYNC, checked).apply());
         setupSpgMidnightResetCheckbox();
@@ -75,11 +78,8 @@ public class AtomSpectraSpectrogramSettings extends Activity {
 
         final IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(Constants.ACTION.ACTION_CLOSE_SPECTROGRAM);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            registerReceiver(mCloseReceiver, intentFilter, RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(mCloseReceiver, intentFilter);
-        }
+        androidx.core.content.ContextCompat.registerReceiver(this, mCloseReceiver, intentFilter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     @Override

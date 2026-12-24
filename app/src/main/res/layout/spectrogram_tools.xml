@@ -1,0 +1,15 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/spgControlPanel" android:layout_width="match_parent"
+    android:layout_height="wrap_content" android:gravity="center" android:orientation="horizontal"
+    android:background="@color/colorPrimary">
+    <TextView android:id="@+id/spgTime" style="@style/SpgAction" />
+    <TextView android:id="@+id/spgChannels" style="@style/SpgAction" />
+    <androidx.appcompat.widget.AppCompatTextView android:id="@+id/spgSelect" style="@style/SpgIconAction"
+        android:drawableTop="@drawable/ic_spg_range"
+        android:text="@string/spg_slice" android:textColor="#FFCC66" />
+    <androidx.appcompat.widget.AppCompatTextView android:id="@+id/spgBackground" style="@style/SpgIconAction"
+        android:drawableTop="@drawable/ic_spg_background"
+        android:text="@string/event_bg" android:textColor="#70BAFF" />
+    <androidx.appcompat.widget.AppCompatTextView android:id="@+id/buttonPreviewToggle" style="@style/SpgIconAction"
+        android:drawableTop="@drawable/ic_menu_histogram" android:text="@string/spg_ui_preview" />
+</LinearLayout>

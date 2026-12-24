@@ -382,7 +382,6 @@
     <string name="perm_ask_power_text">Пожалуйста, откройте список исключений питания и добавьте AtomSpectra для корректной работы программы в фоновом режиме.</string>
 
     <string name="perm_no_read_histogram">Нет разрешения на чтение спектра</string>
-    <string name="perm_no_read_spectrogram">Нет разрешения на чтение спектрограммы</string>
     <string name="perm_no_read_background">Нет разрешения на чтение фона</string>
     <string name="perm_no_read_calibration">Нет разрешения на чтение калибровки из файла</string>
     <string name="perm_no_write_histogram">Нет разрешения на запись спектра</string>
@@ -405,7 +404,7 @@
     <string name="file_atomspectra_spectrogram_prefix">Spectrogram</string>
 
     <string name="ask_select_histogram">Выбрать спектр</string>
-    <string name="ask_select_spectrogram">Выбрать спектрограмму</string>
+    <string name="ask_select_spectrogram">Спектрограммы ASWF и TXT</string>
     <string name="ask_select_calibration">Выбрать файл калибровки</string>
     <string name="ask_spectrum_suffix">Выберите суффикс для спектра</string>
     <string name="ask_export_bqmoni">Суффикс для экспорта в Becquerel Monitor</string>
@@ -588,7 +587,7 @@
 
     <string name="spectrogram_activity_title">Atom Spectra Спектрограмма</string>
     <string name="spectrogram_menu">Спектрограмма</string>
-    <string name="spectrogram_load">Загрузить из…</string>
+    <string name="spectrogram_load">Открыть спектрограмму…</string>
     <string name="spectrogram_load_error">ОШИБКА: Не удалось загрузить спектрограмму. %1$s</string>
     <string name="spectrogram_load_success">Спектрограмма загружена успешно.</string>
     <string name="spectrogram_loading_dialog_title">Загрузка спектрограммы…</string>
@@ -642,8 +641,8 @@
     <string name="spectrogram_preview_toggle">Показать или скрыть предпросмотр спектра</string>
     <string name="spectrogram_spectrum_exporting_dialog_title">Экспорт спектра…</string>
     <string name="spectrogram_spectrum_exporting_dialog_default_message">Экспорт…</string>
-    <string name="spectrogram_spectrum_export_dialog_title">Экспорт спектров</string>
-    <string name="spectrogram_spectrum_export_dialog_message">Задайте имена экспортируемых спектров:</string>
+    <string name="spectrogram_spectrum_export_dialog_title">Сохранить спектр</string>
+    <string name="spectrogram_spectrum_export_dialog_message">Выберите спектры и укажите имена файлов.</string>
     <string name="spectrogram_spectrum_export_bg_name_hint">Имя фонового спектра</string>
     <string name="spectrogram_spectrum_export_fg_name_hint">Имя основного спектра</string>
     <string name="spectrogram_spectrum_export_bg_name_default">фон</string>
@@ -698,10 +697,11 @@
         \tРежим отображения спектрограммы (открывается нажатием <annotation foreground="parameter">Изменение</annotation>, когда режим изменения спектра выключен; долгое нажатие «Изменение» или команда <annotation foreground="parameter">Спектрограмма</annotation> → <annotation foreground="parameter">Просмотр</annotation> открывают её независимо от настройки):\n
         \t- Горизонтальный щипок для масштабирования спектрограммы по горизонтали (шкала каналов/энергий). Для применения действия уберите пальцы с экрана.\n
         \t- Вертикальный щипок для масштабирования спектрограммы по вертикали (шкала времени). Для применения действия уберите пальцы с экрана.\n
-        \t- Движение влево/вправо по оси энегрий/каналов спектрограммы для смещения спектрограммы влево/вправо.\n
-        \t- Движение вверх/вниз по оси времени спектрограммы для смещения спектрограммы вверх/вниз.\n
+        \t- Перетаскивайте спектрограмму по вертикали и горизонтали. Нажмите на интересующий участок, чтобы открыть исходную строку.\n
+        \t- Для возврата к общему виду нажмите «Время» → «Показать всю запись». Для перехода по номеру нажмите на диапазон строк.\n
+        \t- Нажмите «Цвет», чтобы увидеть границы шкалы или подобрать их по видимым строкам.\n
         \t- Двойное касание для выбора линейного, квадратичного или логарифмического режима отображения шкалы значений (цвета) спектрограммы (также в меню <annotation foreground="parameter">Шкала</annotation>).\n
-        \t- Длительное нажатие для смены цветовой палитры спектрограммы (также в меню <annotation foreground="parameter">Палитра</annotation>).\n
+        \t- Для выбора среза задержите палец на спектрограмме и проведите вверх или вниз. Для смены палитры используйте меню <annotation foreground="parameter">Палитра</annotation>. Подробнее о срезах и фоне см. раздел 8.\n
         \n
     </string>
     <string name="help_text_part2">
@@ -845,8 +845,17 @@
         \tДельта - разница между двумя последовательными состояниями набираемого спектра. Спектрограмма - список, состоящий из последовательности дельт набираемого спектра. Таким образом, спектрограмма позволяет изучать динамику изменения спектра во времени.\n
         \t- Для сохранения спектрограммы с заданным интервалом времени (длительностью дельты) необходимо установить интервал записи более нуля в параметре <annotation foreground="parameter">Сохр. дельту кажд. N с</annotation> в <annotation foreground="parameter">Спектрограмма</annotation> → <annotation foreground="parameter">Настройки</annotation>. Запись новой спектрограммы начинается каждый раз при начале записи спектра. Имя файла спектрограммы имеет шаблон Spectrogram-«описание-спектра»-«дата_время-начала-записи».txt\n
         \t- Просмотреть записываемую в данный момент спектрограмму можно командой <annotation foreground="parameter">Просмотр</annotation> в подменю <annotation foreground="parameter">Спектрограмма</annotation>. Первая строка спектрограммы отображается по истечении первого интервала записи.\n
-        \t- Просмотреть ранее записанную спектрограмму можно командой <annotation foreground="parameter">Загрузить из…</annotation> в подменю <annotation foreground="parameter">Спектрограмма</annotation>.\n
+        \t- В меню <annotation foreground="parameter">Спектрограмма</annotation> выберите <annotation foreground="parameter">Открыть спектрограмму…</annotation>. Можно выбрать вместе файлы ASWF и TXT. Приложение преобразует TXT в ASWF и сохранит исходный файл. Если подключён тот же прибор и сбор остановлен, для совместимых записей доступна команда <annotation foreground="parameter">Продолжить запись…</annotation>.\n
         \t- В окне спектрограммы в меню можно выбрать цветовую палитру, шкалу значений (цвета) и показ фонового спектра. Эти настройки сохраняются при перезапуске программы.\n
+        \t- Для выбора среза нажмите <annotation foreground="parameter">Срез</annotation> и проведите пальцем по спектрограмме от начала до конца интервала. Отпустите палец, чтобы зафиксировать границы. Так же выберите <annotation foreground="parameter">Фон</annotation> на участке без исследуемого события. Границы среза отмечены янтарными кружками, фона — голубыми. Перемещайте каждый кружок по вертикали для уточнения границы.\n
+        \t- Галочка на кнопке означает, что интервал выбран. Нажмите эту кнопку, чтобы заменить интервал, ввести номера строк или убрать только это выделение. При выборе нового интервала <annotation foreground="parameter">Отмена</annotation> и кнопка возврата сохраняют прежние границы. Для выбора фона из текущего среза нажмите <annotation foreground="parameter">Фон</annotation> и при необходимости откройте <annotation foreground="parameter">Варианты фона</annotation> вверху экрана.\n
+        \t- Нажмите <annotation foreground="parameter">Спектр</annotation> для просмотра выделенного участка. Если задан фон, <annotation foreground="parameter">Срез + Фон</annotation> покажет оба спектра, <annotation foreground="parameter">Срез − Фон</annotation> — разность скоростей счёта с учётом времени накопления, <annotation foreground="parameter">Срез</annotation> — только спектр среза. Коснитесь спектра среза, чтобы развернуть его на весь экран. Касание в этом окне увеличивает участок по каналам, повторное касание возвращает все каналы.\n
+        \t- Нажмите <annotation foreground="parameter">Сохранить</annotation> над спектром или значок дискеты в развёрнутом окне. Исходные спектры среза и фона можно сохранить по отдельности или вместе в файле XML BecqMoni. Разность вычисляется только для отображения.\n
+        \t- Кнопка <annotation foreground="parameter">Режим</annotation> меняет отображение спектрограммы. <annotation foreground="parameter">Исходная</annotation> показывает среднюю скорость счёта, <annotation foreground="parameter">Максимумы</annotation> помогают увидеть короткие всплески, <annotation foreground="parameter">Изменения</annotation> показывают отклонения от фона. Голубой цвет означает снижение, тёплые цвета — рост, серый — отсутствие сопоставимых данных. Если фон не выбран, используется первая десятая часть строк в пределах первого файла.\n
+        \t- Чтобы проследить скорость счёта в заданном диапазоне, откройте <annotation foreground="parameter">Графики…</annotation>, включите <annotation foreground="parameter">Счёт в диапазоне (имп/с)</annotation> и нажмите <annotation foreground="parameter">ОК</annotation>. Выберите исходные каналы или энергию в кэВ и задайте обе границы. Для изменения границ коснитесь самого графика полосы. Для энергий нужна калибровка. График <annotation foreground="parameter">Все каналы</annotation> показывает суммарную скорость счёта.\n
+        \t- Команда <annotation foreground="parameter">Режим</annotation> → <annotation foreground="parameter">Показать график справа</annotation> выводит среднюю скорость счёта по всем каналам и пики. Касание голубой кривой выбирает группу строк, касание оранжевого пика — исходную строку. Нажмите <annotation foreground="parameter">Пик на экране</annotation>, чтобы перейти к наибольшему пику видимого участка в масштабе ×1.\n
+        \t- Коснитесь чисел под правым графиком для ввода границ шкалы. Сдвигайте шкалу по горизонтали или меняйте масштаб двумя пальцами. Двойное касание возвращает автоматический масштаб. Коснитесь знака // на шкале времени, чтобы узнать длительность паузы.\n
+        \t- Для поиска коротких всплесков и постепенного роста скорости счёта в отдельных полосах нажмите <annotation foreground="parameter">События</annotation>. Поиск запускается по вашей команде. Выберите событие в списке, чтобы посмотреть соответствующий участок записи.\n
         \t- Команда <annotation foreground="parameter">Очистить экран</annotation> очищает спектрограмму. Во время записи можно очистить только завершённые сегменты (<annotation foreground="parameter">Очистить только завершённые</annotation>) или всё и начать запись заново (<annotation foreground="parameter">Очистить все и начать заново</annotation>).\n
         \t- Если в спектрограмму записаны координаты GPS, её можно показать на карте командой <annotation foreground="parameter">Показать на карте</annotation>.\n
         \t- Для записи спектрограмм 24/7 предусмотрена опция <annotation foreground="parameter">Новый файл спектрограммы в полночь</annotation> в <annotation foreground="parameter">Спектрограмма</annotation> → <annotation foreground="parameter">Настройки</annotation>, которая позволяет ограничить размер записываемых файлов.\n

@@ -42,6 +42,16 @@ final class SpectrogramMemory {
         return Math.max(1, (int) Math.min(rows(), wanted));
     }
 
+    // A display row contains at most 1024 spectrum floats and, for binned pages,
+    // another 1024 peak floats plus grid, chart and telemetry.
+    // Reserve room for the visible page, the next page, and the raw block cache.
+    static int levelRows() {
+        int profile = profile();
+        if (profile == 2) return 0;
+        long cap = profile == 1 ? 6 * MIB : Math.min(32 * MIB, Runtime.getRuntime().maxMemory() / 8);
+        return (int) (Math.min(cap, free() / 4) / 10240);
+    }
+
     static long cacheBytes() {
         return Math.min(free() / 12, profile() == 2 ? 0 : profile() == 1 ? 2 * MIB : 12 * MIB);
     }

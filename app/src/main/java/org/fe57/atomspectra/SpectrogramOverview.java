@@ -21,6 +21,8 @@ final class SpectrogramOverview {
     static final class Block {
         final long[] counts = new long[COLUMNS];
         final float[] peaks = new float[COLUMNS];
+        long lastGroupWithoutTail;
+        float lastPeakWithoutTail;
         long first, stop, peakRow, peakTime, startTime, endTime, total;
         double duration, max;
         int channels, peakChannel, startToleranceMillis;
@@ -47,7 +49,7 @@ final class SpectrogramOverview {
             double seconds = SpectrogramReader.seconds(row.micros);
             if (seconds == 0) { gap = true; return; }
             duration += seconds;
-            long sum = 0, highest = 0;
+            long sum = 0, highest = 0, tail = 0;
             int channel = 0;
             int width = Math.min(channels, COLUMNS);
             for (int k = 0, i = 0; k < width; k++) {
@@ -57,6 +59,7 @@ final class SpectrogramOverview {
                     int ch = row.nonzero == null ? i : row.nonzero[i];
                     if (ch >= end) break;
                     long value = row.counts[ch];
+                    if (ch == channels - 1 && channels > 1) tail = value;
                     if (value > highest) { highest = value; channel = ch; }
                     n += value;
                     i++;
@@ -66,6 +69,11 @@ final class SpectrogramOverview {
                 if (Long.MAX_VALUE - counts[column] < n) throw new IOException("ASWF overview overflow");
                 counts[column] += n;
                 peaks[column] = Math.max(peaks[column], (float) (n / seconds));
+                if (k == width - 1) {
+                    long visible = n - tail;
+                    lastGroupWithoutTail += visible;
+                    lastPeakWithoutTail = Math.max(lastPeakWithoutTail, (float) (visible / seconds));
+                }
                 sum += n;
             }
             if (Long.MAX_VALUE - total < sum) throw new IOException("ASWF overview overflow");
@@ -83,6 +91,7 @@ final class SpectrogramOverview {
             out.writeLong(startTime); out.writeLong(endTime); out.writeLong(total);
             out.writeDouble(duration); out.writeDouble(max); out.writeInt(channels);
             out.writeInt(peakChannel); out.writeBoolean(gap); out.writeInt(startToleranceMillis);
+            out.writeLong(lastGroupWithoutTail); out.writeFloat(lastPeakWithoutTail);
             out.writeInt(calibration.length);
             for (double c : calibration) out.writeDouble(c);
             for (long n : counts) out.writeLong(n);
@@ -95,6 +104,7 @@ final class SpectrogramOverview {
             b.startTime = in.readLong(); b.endTime = in.readLong(); b.total = in.readLong();
             b.duration = in.readDouble(); b.max = in.readDouble(); b.channels = in.readInt();
             b.peakChannel = in.readInt(); b.gap = in.readBoolean(); b.startToleranceMillis = in.readInt();
+            b.lastGroupWithoutTail = in.readLong(); b.lastPeakWithoutTail = in.readFloat();
             int length = in.readInt();
             if (length < 0 || length > 256) throw new IOException("Invalid overview scale");
             b.calibration = new double[length];
@@ -159,7 +169,7 @@ final class SpectrogramOverview {
     }
 
     private static String key(SpectrogramArchive.Part p, SpectrogramReader r) {
-        return "4/" + p.file.getAbsolutePath() + "/" + p.file.lastModified() + "/" + p.file.length()
+        return "5/" + p.file.getAbsolutePath() + "/" + p.file.lastModified() + "/" + p.file.length()
                 + "/" + r.generation + "/" + r.rows + (r.complete ? "" : "/" + p.snapshotKey);
     }
 
@@ -252,6 +262,32 @@ final class SpectrogramOverview {
         }
     }
 
+    // At coarse zoom reuse the validated summary. Re-read only the two cut blocks so
+    // no counts or peaks from outside the requested interval can enter the graph.
+    static void readWindow(Context c, SpectrogramArchive.Part part, long from, long to,
+                           int resolution, CancellationToken token, Sink sink) throws IOException {
+        try (SpectrogramReader reader = new SpectrogramReader(part.file, part.version)) {
+            long stride = new Builder(reader.rows, sink).stride;
+            if ((reader.complete || part.deferred) && stride <= (to - from) / resolution) {
+                String key = key(part, reader);
+                if (cached(path(c, key), key, reader.rows, token, block -> {
+                    if (block.stop <= from || block.first >= to) return;
+                    if (block.first >= from && block.stop <= to) sink.accept(block);
+                    else scan(reader, Math.max(from, block.first), Math.min(to, block.stop), token, sink);
+                })) return;
+            }
+            scan(reader, from, to, token, sink);
+        }
+    }
+
+    private static void scan(SpectrogramReader reader, long from, long to, CancellationToken token,
+                             Sink sink) throws IOException {
+        Builder builder = new Builder(to - from, sink);
+        builder.index = from;
+        reader.scanRange(from, to, row -> { token.check(); builder.add(row); });
+        builder.finish();
+    }
+
     static void prepare(Context c, SpectrogramArchive archive) {
         if (archive.total == 0) return;
         archive.progress = 0;
@@ -265,19 +301,15 @@ final class SpectrogramOverview {
                     if (part.deferred) {
                         try (SpectrogramReader reader = new SpectrogramReader(part.file, part.version)) {
                             if (reader.rows != part.count) throw new IOException("Recording changed");
-                            String key = key(part, reader);
-                            try (Cache cache = !path(c, key).exists() ? new Cache(c, key, reader.rows) : null) {
-                                Builder builder = cache == null ? null : new Builder(reader.rows, cache::add);
-                                if (builder != null) builder.gapBefore = reader.gapBefore();
-                                bounds = reader.validate(archive.lifetime, 0, n -> {
-                                    int value = (int) ((part.first + n) * 100.0 / archive.total);
-                                    if (archive.progress != value) {
-                                        archive.progress = value;
-                                        AtomSpectraSpectrogramData.notifyUpdated(c);
-                                    }
-                                }, builder == null ? null : builder::add);
-                                if (builder != null) { builder.finish(); cache.publish(); }
-                            }
+                            // The main display shares its own window cache across all three modes.
+                            // Verify the source without computing a second, unused overview.
+                            bounds = reader.validate(archive.lifetime, 0, n -> {
+                                int value = (int) ((part.first + n) * 100.0 / archive.total);
+                                if (archive.progress != value) {
+                                    archive.progress = value;
+                                    AtomSpectraSpectrogramData.notifyUpdated(c);
+                                }
+                            });
                             part.verified = bounds;
                             if (bounds.inconsistent)
                                 ToastHelper.showToastOnly(c, c.getString(R.string.spg_bad_times));

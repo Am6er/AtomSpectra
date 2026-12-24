@@ -1,0 +1,17 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/eventNav" android:layout_width="match_parent"
+    android:layout_height="48dp" android:orientation="horizontal" android:gravity="center_vertical"
+    android:background="#16292F" android:visibility="gone">
+    <ImageButton android:id="@+id/eventPrevious" android:layout_width="52dp" android:layout_height="48dp"
+        android:background="?android:attr/selectableItemBackground" android:src="@drawable/ic_spg_previous"
+        android:contentDescription="@string/search_previous" />
+    <androidx.appcompat.widget.AppCompatTextView android:id="@+id/eventCurrent" style="@style/SpgLink"
+        xmlns:app="http://schemas.android.com/apk/res-auto" app:autoSizeTextType="uniform"
+        app:autoSizeMinTextSize="10sp" app:autoSizeMaxTextSize="14sp" app:autoSizeStepGranularity="1sp"
+        android:layout_width="0dp" android:layout_weight="1" android:textSize="14sp"
+        android:paddingLeft="0dp" android:paddingRight="0dp" android:maxLines="2"
+        android:contentDescription="@string/search_return" />
+    <ImageButton android:id="@+id/eventNext" android:layout_width="52dp" android:layout_height="48dp"
+        android:background="?android:attr/selectableItemBackground" android:src="@drawable/ic_spg_next"
+        android:contentDescription="@string/search_next" />
+</LinearLayout>

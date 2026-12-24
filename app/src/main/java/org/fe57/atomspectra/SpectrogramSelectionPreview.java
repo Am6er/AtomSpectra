@@ -2,9 +2,7 @@ package org.fe57.atomspectra;
 
 import android.app.Activity;
 
-import java.io.File;
 import java.io.IOException;
-import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -22,26 +20,13 @@ final class SpectrogramSelectionPreview {
 
     void close() { cancel(); worker.shutdownNow(); }
 
-    private static SpectrogramRangeExporter.Sum read(SpectrogramArchive.Range range, CancellationToken token,
-                                                     Runnable progress)
-            throws IOException {
-        if (range == null) return null;
-        SpectrogramRangeExporter.Sum sum = new SpectrogramRangeExporter.Sum();
-        for (AtomSpectraSpectrogramData.SegmentExportRange part : range.ranges) {
-            token.check();
-            try (SpectrogramReader reader = new SpectrogramReader(new File(part.spectrogramFileName.getPath()), part.version)) {
-                SpectrogramRangeExporter.sumAswf(reader, part.fileFromDelta, part.fileToDelta + 1, sum, token, progress);
-            }
-        }
-        return sum.counts == null ? null : sum;
-    }
-
-    private static double[] rates(SpectrogramRangeExporter.Sum sum) {
+    static double[] rates(SpectrogramRangeExporter.Sum sum, boolean hideLast) {
         if (sum == null) return null;
         int n = sum.counts.length;
         double[] result = new double[Math.min(AtomSpectraSpectrogramData.CHANNEL_COUNT, n)];
         for (int k = 0, i = 0; k < result.length; k++) {
             int end = (k + 1) * n / result.length;
+            if (hideLast && n > 1 && end == n) end--;
             while (i < end) result[k] += sum.counts[i++];
             result[k] /= SpectrogramReader.seconds(sum.micros);
         }
@@ -50,7 +35,8 @@ final class SpectrogramSelectionPreview {
 
     void load(Activity a, AtomSpectraSpectrogramPreviewView view, SpectrogramArchive.Range fg,
               SpectrogramArchive.Range bg) {
-        String key = key(fg) + "/" + key(bg);
+        boolean hideLast = SpectrogramUIViewState.instance.hideLast;
+        String key = key(fg) + "/" + key(bg) + "/" + hideLast;
         if (key.equals(previous)) return;
         cancel();
         previous = key;
@@ -79,13 +65,12 @@ final class SpectrogramSelectionPreview {
                         });
                     }
                 };
-                SpectrogramRangeExporter.Sum signal = read(fg, token, progress);
-                SpectrogramRangeExporter.Sum background = read(bg, token, progress);
+                SpectrogramRangeExporter.Sum signal = fg == null ? null : SpectrogramEventAnalysis.read(fg, token, progress);
+                SpectrogramRangeExporter.Sum background = bg == null ? null : SpectrogramEventAnalysis.readReference(bg, token, progress);
                 SpectrogramRangeExporter.Sum grid = signal == null ? background : signal;
-                if (grid == null) throw new IOException("No rows with positive duration");
-                if (background != null && (!Arrays.equals(grid.calibration, background.calibration)
-                        || grid.counts.length != background.counts.length)) background = null;
-                double[] front = rates(signal), back = rates(background);
+                if (grid == null || grid.counts == null) throw new IOException("No rows with positive duration");
+                boolean incompatible = fg != null && bg != null && !SpectrogramEventAnalysis.compatible(signal, background);
+                double[] front = rates(signal, hideLast), back = incompatible ? null : rates(background, hideLast);
                 int n = grid.counts.length, m = Math.min(AtomSpectraSpectrogramData.CHANNEL_COUNT, n);
                 int[] channels = new int[m];
                 double[] energies = new double[m];
@@ -96,8 +81,10 @@ final class SpectrogramSelectionPreview {
                 }
                 boolean calibrated = grid.calibration.length >= 2;
                 a.runOnUiThread(() -> {
-                    if (token == pending && !a.isDestroyed())
+                    if (token == pending && !a.isDestroyed()) {
                         view.setSpectra(back, front, calibrated ? energies : null, calibrated ? null : channels);
+                        if (incompatible) view.setReferenceUnavailable();
+                    }
                 });
             } catch (IOException | RuntimeException e) {
                 a.runOnUiThread(() -> {

@@ -9,7 +9,8 @@ import java.util.concurrent.Executors;
 
 /** One reader per request. Never share a cursor with the recorder or a map/export task. */
 final class SpectrogramWindowLoader {
-    private static final int BLOCK = 256;
+    // A block of 256 raw 8192-channel rows cannot fit in a 12 MiB cache.
+    private static final int BLOCK = 64;
     private static final class Block {
         final List<SpectrogramReader.Row> rows = new ArrayList<>();
         long bytes = 128;

@@ -8,4 +8,7 @@
     <string name="spg_resume_unavailable">Перед продолжением включите запись спектрограмм в настройках, выберите тот же прибор и остановите сбор.</string>
     <string name="spg_resume_gap">Непрерывность счётчиков не подтверждена. Будет начата новая часть.</string>
     <string name="spg_last_confirmed">Последняя подтверждённая строка: %1$s</string>
+    <string name="spg_recovery_resume">Восстановить и продолжить</string>
+    <string name="spg_resume_checking">Проверяю файлы перед продолжением записи…</string>
+    <string name="spg_resume_read_error">Не удалось проверить серию. Проверьте доступ к файлам и свободное место на устройстве.</string>
 </resources>

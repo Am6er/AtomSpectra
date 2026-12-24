@@ -1,0 +1,46 @@
+<resources>
+    <string name="spg_slice">Slice</string>
+    <string name="spg_slice_draw">Slice · Drag along time</string>
+    <string name="spg_slice_hint">Hold and drag on the spectrogram, or tap Slice</string>
+    <string name="spg_slice_rows">%1$d–%2$d · Rows %3$,d</string>
+    <string name="spg_slice_cross" translatable="false">×</string>
+    <string name="spg_slice_clear">Clear slice</string>
+    <string name="spg_slice_bounds">Slice boundaries</string>
+    <string name="spg_new_slice">Draw a new slice</string>
+    <string name="spg_position_rows">Rows %1$d–%2$d\nof %3$,d</string>
+    <string name="spg_jump_limit">Row number from 1 to %1$,d</string>
+    <string name="spg_go">Go</string>
+    <string name="spg_end_sample">Telemetry at the end of the group</string>
+    <string name="spg_fixed">Color  %1$s–%2$s cps</string>
+    <string name="spg_fixed_info">Colors stay fixed as you scroll. Values above the limit use the brightest color.\n\nReference rows %1$,d–%2$,d.</string>
+    <string name="spg_manual">The color limits stay fixed as you scroll.</string>
+    <string name="spg_fit_colors">Fit visible rows</string>
+    <string name="spg_max_cps">Upper limit (cps)</string>
+    <string name="spg_min_cps">Lower limit (cps)</string>
+    <string name="spg_time">Time</string>
+    <string name="spg_select">Select</string>
+    <string name="spg_fit">Fit recording</string>
+    <string name="spg_detail">Original rows</string>
+    <string name="spg_group">%1$d rows per line</string>
+    <string name="spg_custom">Enter value…</string>
+    <string name="spg_fit_channels">Fit all channels</string>
+    <string name="spg_zoom_in">Zoom in</string>
+    <string name="spg_zoom_out">Zoom out</string>
+    <string name="spg_jump">Go to row</string>
+    <string name="spg_peaks">Events</string>
+    <string name="spg_whole">Full recording · %1$,d rows</string>
+    <string name="spg_first_row">First row</string>
+    <string name="spg_last_row">Last row</string>
+    <string name="spg_none">No data yet</string>
+    <string name="spg_at_row">Open row %1$,d</string>
+    <string name="spg_graph_limit">Choose up to four charts</string>
+    <string name="spg_view_all">Show full recording</string>
+    <string name="spg_loading">Reading · %1$d%%</string>
+    <string name="spg_select_prompt">Select rows for the spectrum</string>
+    <string name="spg_preparing">Preparing the full recording…</string>
+    <string name="spg_bg_options">Baseline options ▾</string>
+    <string name="spg_slice_options">Slice options ▾</string>
+    <string name="spg_chosen">%1$s ✓</string>
+    <string name="spg_cancel_draw">%1$s · Cancel drawing</string>
+    <string name="spg_region_actions">%1$s · Edit or clear</string>
+</resources>

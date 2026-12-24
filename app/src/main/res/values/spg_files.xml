@@ -20,8 +20,6 @@
     <string name="spg_incompatible_bin">Cannot group across a scale change or a zero-duration row.</string>
     <string name="spg_interrupted_copy">Saved an interrupted ASWF recording for viewing at %1$s</string>
     <string name="spg_damaged_copy">ASWF validation failed. A raw backup was saved to %1$s</string>
-    <string name="spg_expect_txt">Select an Atom Spectra FORMAT 3 spectrogram.</string>
-    <string name="spg_expect_aswf">Select an ASWF spectrogram. To convert TXT, use Import from TXT.</string>
     <string name="spg_position">Position in spectrogram</string>
     <string name="spg_selection_outside">Selection outside the loaded rows. Move the handles to select it again before exporting.</string>
     <string name="spg_no_elapsed">The detector reported more counts without advancing its clock. Saved a zero-duration row, excluded from sums.</string>

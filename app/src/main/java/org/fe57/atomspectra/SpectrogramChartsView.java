@@ -4,10 +4,14 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.util.AttributeSet;
+import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.Locale;
+
+import androidx.core.view.ViewCompat;
 
 public class SpectrogramChartsView extends android.view.View {
     public static final int BAND = 0, ALL = 1, DOSE = 2, COMP = 3;
@@ -28,6 +32,76 @@ public class SpectrogramChartsView extends android.view.View {
 
     private double[] values = new double[0];
     private int[] segmentIds = new int[0];
+    private Runnable bandClickListener;
+    private boolean bandGesture;
+    private boolean bandGestureCancelled;
+    private float bandDownX, bandDownY;
+
+    void setBandClickListener(Runnable listener) {
+        bandClickListener = listener;
+        if (listener != null) {
+            ViewCompat.addAccessibilityAction(this,
+                    getContext().getString(R.string.spg_band_edit_action), (view, arguments) -> {
+                        if ((SpectrogramUIViewState.instance.chartMask & 1) == 0) return false;
+                        listener.run();
+                        return true;
+                    });
+        }
+    }
+
+    private boolean bandLaneAt(float y) {
+        int mask = SpectrogramUIViewState.instance.chartMask;
+        int count = Integer.bitCount(mask);
+        return bandClickListener != null && count > 0 && (mask & 1) != 0
+                && y >= 0 && y < (float) getHeight() / count;
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN && bandLaneAt(event.getY())) {
+            bandGesture = true;
+            bandGestureCancelled = false;
+            bandDownX = event.getX();
+            bandDownY = event.getY();
+            setPressed(true);
+            return true;
+        }
+        if (bandGesture) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE: {
+                    float slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                    if (Math.abs(event.getX() - bandDownX) > slop
+                            || Math.abs(event.getY() - bandDownY) > slop) bandGestureCancelled = true;
+                    setPressed(!bandGestureCancelled);
+                    return true;
+                }
+                case MotionEvent.ACTION_UP: {
+                    boolean click = !bandGestureCancelled && bandLaneAt(event.getY());
+                    setPressed(false);
+                    if (click) performClick();
+                    bandGesture = false;
+                    return true;
+                }
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    bandGestureCancelled = true;
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    bandGesture = false;
+                    setPressed(false);
+                    return true;
+                default:
+                    return true;
+            }
+        }
+        return super.onTouchEvent(event);
+    }
+
+    @Override public boolean performClick() {
+        if (!bandGesture || bandClickListener == null) return super.performClick();
+        playSoundEffect(android.view.SoundEffectConstants.CLICK);
+        sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED);
+        bandClickListener.run();
+        return true;
+    }
 
     private void ensureCapacity(int size) {
         if (values.length < size) {
@@ -46,12 +120,19 @@ public class SpectrogramChartsView extends android.view.View {
         if (pending != null) pending.cancel();
         page = null;
         pending = null;
+        setContentDescription(null);
     }
 
     private void refresh(AtomSpectraSpectrogramData.Snapshot snapshot, SpectrogramBand band) {
         if (snapshot == page && requested == band) return;
         page = snapshot;
         requested = band;
+        if (bandClickListener != null) {
+            String description = getContext().getString(R.string.spg_band_accessibility,
+                    number(band.low), number(band.upperChannel(snapshot.originalChannels())),
+                    getContext().getString(band.energy ? R.string.spg_kev : R.string.spg_channel));
+            if (!android.text.TextUtils.equals(description, getContentDescription())) setContentDescription(description);
+        }
         if (pending != null) pending.cancel();
         boolean stale = false;
         for (AtomSpectraSpectrogramData.SegmentData s : snapshot.getSegments()) {
@@ -96,6 +177,7 @@ public class SpectrogramChartsView extends android.view.View {
 
     public SpectrogramChartsView(Context context, AttributeSet attrs) {
         super(context, attrs);
+        paint.setStrokeWidth(Math.max(1f, getResources().getDisplayMetrics().density));
     }
 
     public void bind(AtomSpectraSpectrogramView plot) {
@@ -135,7 +217,7 @@ public class SpectrogramChartsView extends android.view.View {
         int mask = SpectrogramUIViewState.instance.chartMask;
         int count = Integer.bitCount(mask);
         if (count == 0) return;
-        ensureCapacity(snapshot.rowCount());
+        ensureCapacity(snapshot.storedRows());
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
         if ((mask & (1 << BAND)) != 0) refresh(snapshot, state.band);
         int lane = 0;
@@ -153,9 +235,9 @@ public class SpectrogramChartsView extends android.view.View {
                  s <= last.segmentIndex && s < snapshot.getSegments().size(); s++) {
                 run++;
                 AtomSpectraSpectrogramData.SegmentData segment = snapshot.getSegments().get(s);
-                int size = segment.getRowCount();
-                for (int r = s == first.segmentIndex ? first.rowIndex : 0;
-                     r < size && (s != last.segmentIndex || r <= last.rowIndex); r++) {
+                int size = segment.chart.size();
+                for (int r = s == first.segmentIndex ? segment.stored(first.rowIndex) : 0;
+                     r < size && (s != last.segmentIndex || r <= segment.stored(last.rowIndex)); r++) {
                     double v = value(type, snapshot, s, r);
                     if (segment.chart.get(r).gap) run++;
                     segmentIds[rowCount] = run;
@@ -169,19 +251,49 @@ public class SpectrogramChartsView extends android.view.View {
             paint.setColor(color);
             paint.setTextSize(12 * getResources().getDisplayMetrics().scaledDensity);
             String title = getContext().getString(LABELS[type]);
+            boolean compactBand = type == BAND
+                    && getWidth() / getResources().getDisplayMetrics().density < 200;
+            String details = "";
             if (type == BAND) {
-                title += " " + number(requested.low) + "–" + number(requested.high) + " "
+                title += " " + number(requested.low) + "–" + number(requested.upperChannel(snapshot.originalChannels())) + " "
                         + getContext().getString(requested.energy ? R.string.spg_kev : R.string.spg_channel);
                 if (pending != null) title += " …";
             }
             if (Double.isFinite(min)) {
-                title += String.format(Locale.getDefault(), "  %.3g–%.3g", min, max);
-                if (type == BAND || type == ALL) title += " " + getContext().getString(R.string.spg_cps);
+                String range = String.format(Locale.getDefault(), "%.3g–%.3g", min, max);
+                if (compactBand) {
+                    details = range + " " + getContext().getString(R.string.spg_cps);
+                } else {
+                    title += "  " + range;
+                    if (type == BAND || type == ALL) title += " " + getContext().getString(R.string.spg_cps);
+                }
             } else if (type != BAND || pending == null) title += " —";
+            String edit = type == BAND && bandClickListener != null
+                    ? getContext().getString(R.string.spg_band_edit) : "";
+            if (compactBand && !edit.isEmpty()) details += details.isEmpty() ? edit : " · " + edit;
+            float titleSize = (compactBand ? 10 : 12) * getResources().getDisplayMetrics().scaledDensity;
+            paint.setTextSize(titleSize);
             float width = paint.measureText(title);
-            if (width > getWidth() - 8 && getWidth() > 8)
-                paint.setTextSize(paint.getTextSize() * (getWidth() - 8) / width);
+            float editWidth = edit.isEmpty() || compactBand ? 0
+                    : paint.measureText(edit) + 12 * getResources().getDisplayMetrics().density;
+            float titleWidth = getWidth() - 8 - editWidth;
+            if (width > titleWidth && titleWidth > 8)
+                paint.setTextSize(titleSize * titleWidth / width);
             canvas.drawText(title, 4, top + paint.getTextSize(), paint);
+            float titleLines = 1;
+            if (compactBand && !details.isEmpty()) {
+                paint.setTextSize(titleSize);
+                float detailWidth = paint.measureText(details);
+                if (detailWidth > getWidth() - 8 && getWidth() > 8)
+                    paint.setTextSize(titleSize * (getWidth() - 8) / detailWidth);
+                canvas.drawText(details, 4, top + titleSize * 2, paint);
+                titleLines = 2;
+            } else if (editWidth > 0) {
+                paint.setTextSize(titleSize);
+                paint.setColor(0xff68e0ea);
+                canvas.drawText(edit, getWidth() - 4 - paint.measureText(edit), top + titleSize, paint);
+            }
+            paint.setColor(color);
             if (!Double.isFinite(min)) continue;
             double base = scaled(type, min, state.scale);
             double span = Math.max(1e-12, scaled(type, max, state.scale) - base);
@@ -195,7 +307,7 @@ public class SpectrogramChartsView extends android.view.View {
                     continue;
                 }
                 float x = 4 + (getWidth() - 8) * (float) i / Math.max(1, rowCount - 1);
-                float y = bottom - 4 - Math.max(1, bottom - top - paint.getTextSize() - 8)
+                float y = bottom - 4 - Math.max(1, bottom - top - titleSize * titleLines - 8)
                         * (float) ((scaled(type, v, state.scale) - base) / span);
                 if (previousSegment == segmentIds[i]) {
                     lines[n++] = previousX;

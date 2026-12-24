@@ -149,19 +149,17 @@
         android:orderInCategory="104"
         android:title="@string/spectrogram_menu">
         <menu>
-            <item android:id="@+id/action_spectrogram_catalog"
-                android:icon="@drawable/ic_menu_open" android:orderInCategory="399"
-                android:title="@string/spg_catalog" />
             <item
                 android:id="@+id/action_spectrogram_load"
                 android:icon="@drawable/ic_menu_open"
                 android:orderInCategory="400"
                 android:title="@string/spectrogram_load" />
             <item
-                android:id="@+id/action_spectrogram_import"
-                android:icon="@drawable/ic_menu_open"
+                android:id="@+id/action_spectrogram_resume"
+                android:icon="@drawable/ic_menu_play"
+                android:visible="false"
                 android:orderInCategory="401"
-                android:title="@string/spg_picker_import" />
+                android:title="@string/spg_resume_menu" />
             <item
                 android:id="@+id/action_spectrogram_view"
                 android:icon="@drawable/ic_menu_visibility"

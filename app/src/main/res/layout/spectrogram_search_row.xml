@@ -1,0 +1,27 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:paddingTop="10dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:paddingLeft="12dp" android:paddingRight="12dp">
+        <TextView android:id="@+id/hitType" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:textSize="15sp" android:textStyle="bold" />
+        <TextView android:id="@+id/hitRows" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:gravity="end" android:textSize="13sp" android:textColor="#B5C3C9" />
+    </LinearLayout>
+    <TextView android:id="@+id/hitTime" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginLeft="12dp" android:layout_marginRight="12dp" android:layout_marginTop="4dp"
+        android:textSize="16sp" android:textColor="#FFFFFF" />
+    <TextView android:id="@+id/hitRate" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginLeft="12dp" android:layout_marginRight="12dp" android:layout_marginTop="3dp"
+        android:textSize="14sp" android:textColor="#CCDADE" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+        <TextView android:id="@+id/hitCompare" style="@style/SpgLink"
+            android:layout_width="0dp" android:layout_weight="1.7" />
+        <TextView android:id="@+id/hitGraph" style="@style/SpgLink"
+            android:layout_width="0dp" android:layout_weight="1.25" android:visibility="gone"
+            android:paddingLeft="2dp" android:paddingRight="2dp" android:text="@string/search_graph" />
+        <TextView android:id="@+id/hitOpen" style="@style/SpgLink"
+            android:layout_width="0dp" android:layout_weight="1" android:textColor="#FFCC66"
+            android:text="@string/event_open" />
+    </LinearLayout>
+</LinearLayout>

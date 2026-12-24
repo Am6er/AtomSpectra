@@ -4,6 +4,12 @@ import java.util.Arrays;
 
 /** Inclusive interval on the original channel grid. Display binning never changes the integral. */
 final class SpectrogramBand {
+    static final SpectrogramBand FULL = new SpectrogramBand(false, 0, Integer.MAX_VALUE);
+
+    double upperChannel(int channels) {
+        return this == FULL ? Math.max(0, channels - 1) : high;
+    }
+
     final boolean energy;
     final double low, high;
     private volatile EnergyMask cached;
@@ -52,14 +58,49 @@ final class SpectrogramBand {
     /** One scalar per row, shared with snapshots while the live window moves. */
     static final class Rates {
         final double total;
+        final float lastGroupWithoutTail;
+        /** Maximum per displayed channel group among the original rows in this time bin. */
+        final float[] peaks;
+        final float lastPeakWithoutTail;
+        /** Highest all-channel rate and the zero-based source-row offset within the bin. */
+        final double peakCps;
+        final int peakOffset;
         final boolean gap;
         private volatile Result band;
 
-        Rates(long total, double duration, long[] counts, double[] calibration, boolean gap) {
+        Rates(long total, double duration, long[] counts, double[] calibration, boolean gap,
+              float lastGroupWithoutTail) {
+            this(total, duration, counts, calibration, gap, lastGroupWithoutTail,
+                    null, lastGroupWithoutTail, duration > 0 ? total / duration : Double.NaN, 0);
+        }
+
+        Rates(long total, double duration, long[] counts, double[] calibration, boolean gap,
+              float lastGroupWithoutTail, float[] peaks, float lastPeakWithoutTail,
+              double peakCps, int peakOffset) {
+            this.lastGroupWithoutTail = lastGroupWithoutTail;
+            this.peaks = peaks == null ? null : peaks.clone();
+            this.lastPeakWithoutTail = peaks == null ? lastGroupWithoutTail : lastPeakWithoutTail;
+            this.peakOffset = peakOffset;
             this.gap = gap;
             this.total = duration > 0 ? total / duration : Double.NaN;
-            update(SpectrogramUIViewState.instance.band, counts, duration, calibration);
+            this.peakCps = peaks == null ? this.total : peakCps;
+            SpectrogramBand request = SpectrogramUIViewState.instance.band;
+            if (request == FULL) band = new Result(request, this.total);
+            else update(request, counts, duration, calibration);
         }
+
+        private Rates(Rates original) {
+            total = original.total;
+            lastGroupWithoutTail = original.lastGroupWithoutTail;
+            peaks = original.peaks;
+            lastPeakWithoutTail = original.lastPeakWithoutTail;
+            peakCps = original.peakCps;
+            peakOffset = original.peakOffset;
+            band = original.band;
+            gap = false;
+        }
+
+        Rates withoutGap() { return new Rates(this); }
 
         boolean matches(SpectrogramBand request) { return band.request == request; }
         double value(SpectrogramBand request) {

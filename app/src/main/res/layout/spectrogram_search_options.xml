@@ -1,0 +1,35 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:fadeScrollbars="false" android:scrollbars="vertical">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:paddingLeft="16dp"
+        android:paddingRight="16dp" android:paddingBottom="16dp">
+        <TextView style="@style/SearchHeading" android:text="@string/search_types" />
+        <CheckBox android:id="@+id/searchBursts" style="@style/SearchChoice" android:text="@string/search_bursts" />
+        <TextView style="@style/SearchHint" android:text="@string/search_fast_hint" />
+        <CheckBox android:id="@+id/searchGrowth" style="@style/SearchChoice" android:text="@string/search_growth" />
+        <TextView style="@style/SearchHint" android:text="@string/search_slow_hint" />
+        <LinearLayout android:id="@+id/searchGroupOptions" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginTop="12dp">
+            <CheckBox android:id="@+id/searchGroupBursts" style="@style/SearchChoice"
+                android:text="@string/search_group_bursts" />
+            <TextView android:id="@+id/searchGap" style="@style/SpgLink"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:minHeight="48dp" android:gravity="center" android:textSize="15sp"
+                android:background="@drawable/spg_gap_button" />
+        </LinearLayout>
+        <TextView style="@style/SearchHeading" android:text="@string/search_sensitivity" />
+        <RadioGroup android:id="@+id/searchSensitivity" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:orientation="horizontal">
+            <RadioButton android:id="@+id/searchLow" style="@style/SearchRadio" android:text="@string/search_low" />
+            <RadioButton android:id="@+id/searchMedium" style="@style/SearchRadio" android:text="@string/search_medium" />
+            <RadioButton android:id="@+id/searchHigh" style="@style/SearchRadio" android:text="@string/search_high" />
+        </RadioGroup>
+        <TextView style="@style/SearchHeading" android:text="@string/search_area" />
+        <RadioGroup android:layout_width="match_parent" android:layout_height="wrap_content">
+            <RadioButton android:id="@+id/searchWhole" style="@style/SearchChoice" />
+            <RadioButton android:id="@+id/searchSlice" style="@style/SearchChoice" />
+        </RadioGroup>
+        <TextView android:id="@+id/searchSliceHint" style="@style/SearchHint" android:text="@string/search_no_slice" />
+    </LinearLayout>
+</ScrollView>

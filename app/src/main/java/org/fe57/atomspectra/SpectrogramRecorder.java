@@ -59,6 +59,7 @@ final class SpectrogramRecorder {
     private double bytesPerSecond;
     private String seriesId;
     private File resumeFile;
+    private SpectrogramStorage.ReadLease resumeLease;
     private boolean interrupted;
     private boolean gapBefore;
 
@@ -69,10 +70,27 @@ final class SpectrogramRecorder {
     }
 
     synchronized void requestResume(File file) {
-        if (!worker.isShutdown()) enqueue(() -> {
+        requestResume(file, null);
+    }
+
+    synchronized void requestResume(File file, SpectrogramStorage.ReadLease lease) {
+        if (worker.isShutdown()) {
+            if (lease != null) lease.close();
+            return;
+        }
+        queued = true;
+        enqueue(() -> {
+            releaseResume();
+            resumeLease = lease;
             resumeFile = file;
             seriesId = SpectrogramCatalog.id(context, file);
         });
+    }
+
+    private void releaseResume() {
+        if (resumeLease != null) resumeLease.close();
+        resumeLease = null;
+        resumeFile = null;
     }
 
     synchronized boolean acceptingFrames() { return accepting; }
@@ -167,6 +185,7 @@ final class SpectrogramRecorder {
                 closeFile(e instanceof InvalidFrame);
                 listener.failed(e);
             } finally {
+                releaseResume();
                 slots.release();
             }
         }
@@ -204,7 +223,7 @@ final class SpectrogramRecorder {
         enqueue(() -> {
             closeFile();
             seriesId = null;
-            resumeFile = null;
+            releaseResume();
             interrupted = false;
             gapBefore = false;
             failed = false;
@@ -222,7 +241,7 @@ final class SpectrogramRecorder {
         accepting = false;
         enqueue(() -> {
             try { closeFile(); }
-            finally { finished.run(); }
+            finally { releaseResume(); finished.run(); }
         });
         worker.shutdown();
     }
@@ -415,8 +434,9 @@ final class SpectrogramRecorder {
         java.util.Map<Integer, byte[]> fields =
                 AswfRowMapper.fields(counts, elapsed, calibration, frame.profile, frame.fix, frame.pressure, frame.temperature);
         // Wall time and detector live time need not advance at the same rate.
+        long startMillis = base.getSpectrumDate();
         fields.put(5, java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                .putLong(base.getSpectrumDate() * 10000L).array());
+                .putLong(startMillis * 10000L).array());
         aswf8.Spectrum row = aswf8.Spectrum.of(now * 10000L, durationUs, 1, sequence, 0,
                 counts, null, fields);
         try {
@@ -437,7 +457,7 @@ final class SpectrogramRecorder {
                             && tail.durationUs == durationUs && Arrays.equals(tail.counts, counts)) {
                         base = next;
                         AtomSpectraSpectrogramData.instance.addDelta(counts, elapsed, now, calibration,
-                                RowTelemetry.decode(fields, true));
+                                RowTelemetry.decode(fields, true), startMillis);
                         listener.updated();
                     }
                 }
@@ -455,7 +475,7 @@ final class SpectrogramRecorder {
         if (durationUs == 0) ToastHelper.showToastAndLog(context, LogTag.SERVICE,
                 context.getString(R.string.spg_no_elapsed));
         AtomSpectraSpectrogramData.instance.addDelta(counts, elapsed, now, calibration,
-                RowTelemetry.decode(fields, true));
+                RowTelemetry.decode(fields, true), startMillis);
         listener.updated();
     }
 

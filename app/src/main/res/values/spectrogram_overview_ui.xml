@@ -1,0 +1,34 @@
+<resources>
+    <string name="event_single_row">Row %1$,d</string>
+    <string name="event_back">Back</string>
+    <string name="event_compare_reset">Channels %1$d–%2$d · Tap to zoom out</string>
+    <string name="event_interval">%1$s · %2$s</string>
+    <string name="event_signal">Original</string>
+    <string name="event_change">Changes</string>
+    <string name="event_maxima">Maxima</string>
+    <string name="event_bg">Baseline</string>
+    <string name="event_bg_pick">Baseline · Drag along time</string>
+    <string name="event_bg_default">Start of recording (about 10%)</string>
+    <string name="event_bg_use">Use the current slice as baseline</string>
+    <string name="event_bg_draw">Draw a new baseline</string>
+    <string name="event_bad_grid">Detector or calibration mismatch. Choose a range with a single scale.</string>
+    <string name="event_rows">Rows %1$,d–%2$,d</string>
+    <string name="event_mean">Mean</string>
+    <string name="event_maximum">Max</string>
+    <string name="event_compare">Compare</string>
+    <string name="event_open">Open slice</string>
+    <string name="event_auto">Auto-scale to visible interval</string>
+    <string name="event_low">Lower limit</string>
+    <string name="event_high">Upper limit</string>
+    <string name="event_invalid_limits">Enter two nonnegative limits, upper greater than lower</string>
+    <string name="event_band">Channels %1$d–%2$d</string>
+    <string name="event_sliced">Slice</string>
+    <string name="event_milliseconds">%1$d ms</string>
+    <string name="event_gap_time">Total gap duration in this interval · %1$s</string>
+    <string name="event_gap_info">Recording boundary, scale change or zero acquisition time.</string>
+    <string name="event_rate_total">All channels</string>
+    <string name="event_compare_help">Tap a spectrum to zoom in on channels</string>
+    <string name="event_time_unknown">Time not available</string>
+    <string name="event_no_data">No data to compare</string>
+    <string name="event_rates">%1$s · %2$.2f → %3$.2f %4$s</string>
+</resources>

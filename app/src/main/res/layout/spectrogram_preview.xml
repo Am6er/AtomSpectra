@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/spgPreviewPanel" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:orientation="vertical">
+    <LinearLayout android:id="@+id/spgPreviewActions" android:layout_width="match_parent"
+        android:layout_height="48dp" android:gravity="center_vertical" android:orientation="horizontal"
+        android:background="#101416" android:baselineAligned="false">
+        <TextView android:id="@+id/spgPreviewName" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:paddingStart="12dp" android:paddingEnd="4dp" />
+        <org.fe57.atomspectra.SpectrogramComparison android:id="@+id/spgComparison"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:visibility="gone" />
+        <androidx.appcompat.widget.AppCompatTextView android:id="@+id/buttonExportSpectrum"
+            android:layout_height="match_parent" android:layout_width="wrap_content" android:minWidth="48dp"
+            android:paddingStart="6dp" android:paddingEnd="6dp" android:gravity="center" android:focusable="true"
+            android:background="?android:attr/selectableItemBackground" android:textSize="13sp"
+            android:textColor="#68E0EA" android:text="@string/spg_save" android:contentDescription="@string/spg_save_title" />
+    </LinearLayout>
+    <org.fe57.atomspectra.AtomSpectraSpectrogramPreviewView android:id="@+id/viewSpectrogramPreview"
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+</LinearLayout>

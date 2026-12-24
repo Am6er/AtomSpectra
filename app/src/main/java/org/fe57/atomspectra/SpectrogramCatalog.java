@@ -123,75 +123,62 @@ final class SpectrogramCatalog {
         return copy;
     }
 
-    interface OpenSeries { void open(File last); }
+    static synchronized List<File> lastSeries(Context c, File last) {
+        String id = id(c, last);
+        if (id == null || id.startsWith(ORIGINAL)) return Collections.emptyList();
+        List<File> parts = files(c, id);
+        return !parts.isEmpty() && last.equals(parts.get(parts.size() - 1)) ? parts : Collections.emptyList();
+    }
 
-    static void show(Activity a, OpenSeries callback) {
-        initialize(a);
-        List<String> ids = new ArrayList<>(prefs(a).getAll().keySet());
-        Collections.sort(ids, (x, y) -> prefs(a).getString(y, "").compareTo(prefs(a).getString(x, "")));
+    static List<File> localFiles(Context c) {
+        initialize(c);
+        List<File> result = new ArrayList<>();
+        for (String id : prefs(c).getAll().keySet()) {
+            for (File file : files(c, id)) {
+                if (file.isFile() && !SpectrogramStorage.hasReceipt(c, file)) result.add(file);
+            }
+        }
+        return result;
+    }
+
+    // Only the last part can be continued. Do not query a document provider under the catalog lock.
+    static List<File> resumable(Context c, String identity) {
+        initialize(c);
+        List<File> result = new ArrayList<>();
+        if (identity == null) return result;
+        for (String id : prefs(c).getAll().keySet()) {
+            if (id.startsWith(ORIGINAL)) continue;
+            List<File> parts = files(c, id);
+            if (parts.isEmpty()) continue;
+            File last = parts.get(parts.size() - 1);
+            if (!last.getName().startsWith("Spectrogram-") && !last.getName().startsWith("Recovered-")) continue;
+            if (SpectrogramStorage.canResume(c, parts, identity)) result.add(last);
+        }
+        Collections.sort(result, Collections.reverseOrder());
+        return result;
+    }
+
+    static void showResume(Activity a, List<File> candidates) {
+        if (candidates.isEmpty()) return;
         List<String> labels = new ArrayList<>();
-        for (String id : ids) {
-            List<File> parts = files(a, id);
-            labels.add(parts.isEmpty() ? id : a.getString(R.string.spg_series, parts.get(0).getName(), parts.size()));
+        for (File file : candidates) {
+            List<File> parts = lastSeries(a, file);
+            labels.add(parts.size() < 2 ? file.getName() : a.getString(R.string.spg_series,
+                    parts.get(0).getName(), parts.size()));
         }
-        AlertDialog.Builder list = new AlertDialog.Builder(a).setTitle(R.string.spg_catalog)
-                .setNegativeButton(android.R.string.cancel, null);
-        if (ids.isEmpty()) list.setMessage(R.string.spg_catalog_empty);
-        else {
-            AlertDialog dialog = list.create();
-            dialog.setView(new SpectrogramSearch(a, labels, false, false, "", new SpectrogramSearch.Listener() {
-                @Override public void query(String text) {}
-                @Override public boolean checked(int i) { return false; }
-                @Override public void choose(int i, boolean checked) {
-                    dialog.dismiss();
-                    actions(a, ids.get(i), callback);
-                }
-            }).view);
-            dialog.show();
-            return;
-        }
-        list.show();
-    }
-
-    private static void actions(Activity a, String id, OpenSeries callback) {
-        List<File> parts = files(a, id);
-        if (parts.isEmpty()) return;
-        File last = parts.get(parts.size() - 1);
-        AlertDialog.Builder dialog = new AlertDialog.Builder(a).setTitle(R.string.spg_catalog)
-                .setMessage(prefs(a).getString(id, ""))
-                .setPositiveButton(R.string.spg_view_local, (d, i) -> callback.open(last))
-                .setNegativeButton(R.string.spg_delete_local, (d, i) ->
-                        new AlertDialog.Builder(a).setMessage(R.string.spg_delete_confirm)
-                                .setPositiveButton(R.string.spg_delete_local, (dd, ii) -> remove(a, id, parts))
-                                .setNegativeButton(android.R.string.cancel, null).show());
-        if (last.getName().startsWith("Spectrogram-") || last.getName().startsWith("Recovered-"))
-            dialog.setNeutralButton(R.string.spg_continue_local, (d, i) -> AtomSpectraService.requestResume(a, last));
+        AlertDialog dialog = new AlertDialog.Builder(a).setTitle(R.string.spg_resume_menu)
+                .setNegativeButton(android.R.string.cancel, null).create();
+        dialog.setView(new SpectrogramSearch(a, labels, false, false, "", new SpectrogramSearch.Listener() {
+            @Override public void query(String text) {}
+            @Override public boolean checked(int i) { return false; }
+            @Override public void choose(int i, boolean checked) {
+                dialog.dismiss();
+                new AlertDialog.Builder(a).setTitle(R.string.spg_continue_local).setMessage(labels.get(i))
+                        .setPositiveButton(R.string.spg_continue_local,
+                                (d, w) -> AtomSpectraService.requestResume(a, candidates.get(i)))
+                        .setNegativeButton(android.R.string.cancel, null).show();
+            }
+        }).view);
         dialog.show();
-    }
-
-    private static void remove(Activity a, String id, List<File> parts) {
-        synchronized (SpectrogramStorage.class) {
-            if (AtomSpectraService.isRecording() || SpectrogramRecorder.hasPendingWork()
-                    || id.equals(AtomSpectraSpectrogramData.instance.getRecordingId())
-                    || !parts.equals(files(a, id))) {
-                ToastHelper.showToastOnly(a, a.getString(R.string.spg_in_use));
-                return;
-            }
-            if (SpectrogramStorage.busy(parts)) {
-                ToastHelper.showToastOnly(a, a.getString(R.string.spg_in_use));
-                return;
-            }
-            synchronized (SpectrogramCatalog.class) {
-                for (File file : parts) {
-                    if (file.exists() && !file.delete()) {
-                        ToastHelper.showToastOnly(a, a.getString(R.string.spg_delete_failed));
-                        return;
-                    }
-                    SpectrogramStorage.forget(a, file);
-                    retained.remove(file);
-                }
-                prefs(a).edit().remove(id).apply();
-            }
-        }
     }
 }

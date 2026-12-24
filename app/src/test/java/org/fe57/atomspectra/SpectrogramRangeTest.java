@@ -4,6 +4,59 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SpectrogramRangeTest {
+    @Test public void comparisonUsesAllVisibleRowsAndChecksDetectorIdentity() throws Exception {
+        AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+        data.addWindowSegment(null, 8, 0, "A");
+        for (int count : new int[]{10, 10, 40}) {
+            data.addRow(new SpectrogramReader.Row(new long[]{count,0}, new double[]{0,1},
+                    1000000, 10000000, 1, count, java.util.Collections.emptyMap(), true), true);
+        }
+        data.addWindowSegment(null, 8, 0, "B");
+        data.addDelta(new long[]{100,0}, 1, 0, new double[]{0,1}, RowTelemetry.EMPTY);
+        AtomSpectraSpectrogramData.Snapshot snapshot = data.takeSnapshot();
+        assertEquals(20, snapshot.average(0,0,0,2).rates[0], 0);
+        assertFalse(snapshot.comparable(snapshot.average(0,0,0,2), snapshot.average(1,0,1,0)));
+        assertTrue(snapshot.comparable(snapshot.average(0,0,0,1), snapshot.average(0,2,0,2)));
+    }
+
+    @Test public void signedDifferenceUsesExposureAndDoesNotMutateSpectra() throws Exception {
+        SpectrogramRangeExporter.Sum fg = new SpectrogramRangeExporter.Sum();
+        SpectrogramRangeExporter.Sum bg = new SpectrogramRangeExporter.Sum();
+        fg.add(new long[]{10, 4, 2}, 2000000, 0, new double[]{0, 1}, "A");
+        bg.add(new long[]{10, 40, 10}, 10000000, 0, new double[]{0, 1}, "A");
+        double[] a = SpectrogramEventAnalysis.rates(fg), b = SpectrogramEventAnalysis.rates(bg);
+        assertArrayEquals(new double[]{4, -2, 0}, AtomSpectraSpectrogramPreviewView.subtract(a, b), 0);
+        assertArrayEquals(new double[]{5, 2, 1}, a, 0);
+        assertArrayEquals(new double[]{1, 4, 1}, b, 0);
+    }
+
+    @Test public void hidingOverflowPreservesNeighboursRawCountsAndCalibration() throws Exception {
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        boolean previous = state.hideLast;
+        try {
+            long[] row = new long[8192];
+            row[8190] = 8;
+            row[8191] = 1000000000;
+            AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+            data.addWindowSegment(null, 8, 0);
+            data.addDelta(row, 2, 1, new double[]{1, 3}, RowTelemetry.EMPTY);
+            data.addDelta(row, 2, 2, new double[]{1, 3}, RowTelemetry.EMPTY);
+            AtomSpectraSpectrogramData.Snapshot snapshot = data.takeSnapshot();
+            state.hideLast = true;
+            assertEquals(4, snapshot.frame(1,1).segments.get(0).get(0)[1023], 0);
+            assertEquals(4, snapshot.frame(4,2).segments.get(0).get(0)[255], 0);
+            assertEquals(4, snapshot.average(0,0,0,1).rates[1023], 0);
+            assertEquals(1 + 3 * 8191, snapshot.channelToEnergy(0,0,1023), 0);
+            SpectrogramRangeExporter.Sum sum = new SpectrogramRangeExporter.Sum();
+            sum.add(row, 2000000, 1, new double[]{1,3}, "A");
+            assertEquals(4, SpectrogramSelectionPreview.rates(sum, true)[1023], 0);
+            assertEquals(500000004, SpectrogramSelectionPreview.rates(sum, false)[1023], 0);
+            assertEquals(1000000008, sum.total);
+            state.hideLast = false;
+            assertEquals(500000004, snapshot.frame(4,2).segments.get(0).get(0)[255], 8);
+        } finally { state.hideLast = previous; }
+    }
+
     @Test public void allBinsUseSameBoundaries() {
         for (int n : new int[]{5,1024,1033,8192,65536}) {
             AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();

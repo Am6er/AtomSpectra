@@ -17,6 +17,20 @@ public class SpectrogramBandTest {
         assertTrue(Double.isNaN(energy.rate(counts, 0, new double[]{0, .25})));
     }
 
+    @Test public void fullBandAndFittedImageKeepOriginalEdgeChannels() {
+        long[] counts = new long[8192];
+        counts[8191] = 8;
+        assertEquals(8191, SpectrogramBand.FULL.upperChannel(counts.length), 0);
+        assertEquals(4, SpectrogramBand.FULL.rate(counts, 2, null), 0);
+        float[] row = new float[512];
+        for (int i = 0; i < row.length; i++) {
+            row[i] = 42;
+            int pixel = ((i + 1) * 270 - 1) / row.length;
+            assertEquals(42, AtomSpectraSpectrogramView.pixelPeak(row, pixel, 270), 0);
+            row[i] = 0;
+        }
+    }
+
     @Test public void nonMonotoneGridAndDisplayTransforms() {
         SpectrogramBand band = new SpectrogramBand(true, 1, 1);
         assertEquals(8, band.rate(new long[]{3, 10, 5}, 1, new double[]{1, -2, 1}), 0);

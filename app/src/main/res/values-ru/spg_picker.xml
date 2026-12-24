@@ -1,5 +1,5 @@
 <resources>
-    <string name="spg_picker_import">Импортировать из TXT…</string>
+    <string name="spg_on_device">На устройстве · %1$s</string>
     <string name="spg_picker_up">На уровень выше</string>
     <string name="spg_picker_empty">В этой папке нет подходящих файлов.</string>
     <string name="spg_picker_open">Открыть (%1$d)</string>

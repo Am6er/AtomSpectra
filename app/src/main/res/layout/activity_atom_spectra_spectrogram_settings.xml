@@ -1,77 +1,54 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="#FF000000"
-    android:orientation="vertical"
-    tools:context=".AtomSpectraSpectrogramSettings">
-
-    <ScrollView
-        android:layout_width="match_parent"
-        android:layout_height="match_parent">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:padding="8dp"
-            android:showDividers="middle">
-
-            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:id="@+id/spgRecordLocation" android:text="@string/spg_record_location" android:textColor="#FFFFFF" />
-            <Button android:id="@+id/spgRetryPublish" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:text="@string/spg_retry_publish" />
-            <Button android:id="@+id/spgMemory" android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
-            <Button android:id="@+id/spgRemoveCache" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:text="@string/spg_remove_cache" />
-            <CheckBox android:id="@+id/spgEarlySync" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:text="@string/spg_early_sync"
-                android:textColor="#FFFFFFFF" />
-            <CheckBox
-                android:id="@+id/spgMidnightReset"
-                android:layout_width="fill_parent"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="@string/settings_spg_midnight_reset"
-                android:textColor="#FFFFFFFF" />
-
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/decAutosaveNameButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:minHeight="24dp"
-                    android:onClick="onClick_spgDeltaDuration_minus"
-                    android:text="@string/minus" />
-
-                <TextView
-                    android:id="@+id/spgDeltaDurationText"
-                    android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
-                    android:layout_weight="80"
-                    android:gravity="center"
-                    android:text="..."
-                    android:textColor="#FFFFFF"
-                    tools:ignore="HardcodedText" />
-
-                <Button
-                    android:id="@+id/incAutosaveNameButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:minHeight="24dp"
-                    android:onClick="onClick_spgDeltaDuration_plus"
-                    android:text="@string/plus" />
-            </LinearLayout>
-
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:background="#FF101010"
+    android:fillViewport="true" tools:context=".AtomSpectraSpectrogramSettings">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="16dp">
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/spg_ui_recording" android:textColor="@color/colorDivider"
+            android:textSize="18sp" android:paddingBottom="8dp" />
+        <TextView android:id="@+id/spgRecordLocation" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="@string/spg_record_location"
+            android:textColor="#FFFFFFFF" android:textSize="14sp" android:paddingBottom="8dp" />
+        <Button android:id="@+id/spgRetryPublish" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="@string/spg_retry_publish" />
+        <CheckBox android:id="@+id/spgEarlySync" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="48dp"
+            android:text="@string/spg_early_sync" android:textColor="#FFFFFFFF" />
+        <CheckBox android:id="@+id/spgMidnightReset" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="48dp"
+            android:text="@string/settings_spg_midnight_reset" android:textColor="#FFFFFFFF" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center" android:orientation="horizontal">
+            <Button android:id="@+id/decAutosaveNameButton" android:layout_width="48dp"
+                android:layout_height="48dp" android:onClick="onClick_spgDeltaDuration_minus"
+                android:text="@string/minus" />
+            <TextView android:id="@+id/spgDeltaDurationText" android:layout_width="0dp"
+                android:layout_height="wrap_content" android:layout_weight="1"
+                android:gravity="center" android:textColor="#FFFFFFFF" />
+            <Button android:id="@+id/incAutosaveNameButton" android:layout_width="48dp"
+                android:layout_height="48dp" android:onClick="onClick_spgDeltaDuration_plus"
+                android:text="@string/plus" />
         </LinearLayout>
-    </ScrollView>
-</LinearLayout>
+        <View android:layout_width="match_parent" android:layout_height="1dp"
+            android:layout_marginTop="16dp" android:layout_marginBottom="16dp"
+            android:background="#FF404040" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/spg_display" android:textColor="@color/colorDivider"
+            android:textSize="18sp" android:paddingBottom="8dp" />
+        <CheckBox android:id="@+id/spgHideLast" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="48dp"
+            android:text="@string/spg_hide_last" android:textColor="#FFFFFFFF" />
+        <View android:layout_width="match_parent" android:layout_height="1dp"
+            android:layout_marginTop="16dp" android:layout_marginBottom="16dp"
+            android:background="#FF404040" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/spg_ui_storage" android:textColor="@color/colorDivider"
+            android:textSize="18sp" android:paddingBottom="8dp" />
+        <Button android:id="@+id/spgMemory" android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+        <Button android:id="@+id/spgRemoveCache" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="@string/spg_remove_cache" />
+    </LinearLayout>
+</ScrollView>

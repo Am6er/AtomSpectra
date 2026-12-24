@@ -9,7 +9,6 @@ import org.fe57.atomspectra.AtomSpectraSpectrogramView.SelectionBound;
 import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -38,6 +37,8 @@ public class AtomSpectraSpectrogramData {
         // this offset.
         private long evictedRowCount;
         private long fileStart;
+        private int stride = 1, rawRows;
+        private final ArrayList<Long> binStarts = new ArrayList<>();
         private int version;
         private String detector = "";
         private final ArrayList<SpectrogramBand.Rates> chart = new ArrayList<>();
@@ -80,9 +81,10 @@ public class AtomSpectraSpectrogramData {
     private SpectrogramFrame prepared;
     private long detachedStart;
 
-    void prepare(int channelBin, int timeBin) {
+    SpectrogramFrame prepare(int channelBin, int timeBin) {
         Snapshot page = takeSnapshot();
         prepared = page.frame(channelBin, page.canBinRows(timeBin) ? timeBin : 1);
+        return prepared;
     }
 
     void hold(Snapshot current) {
@@ -276,30 +278,96 @@ public class AtomSpectraSpectrogramData {
         return segments.isEmpty() ? null : segments.get(segments.size() - 1);
     }
 
+    void addBin(int stride, long[] counts, double seconds, double[] grid, long start, long end,
+                RowTelemetry last, boolean gap, int rows) {
+        addBin(stride, counts, seconds, grid, start, end, last, gap, rows,
+                null, 0, 0, 0);
+    }
+
+    void addBin(int stride, long[] counts, double seconds, double[] grid, long start, long end,
+                RowTelemetry last, boolean gap, int rows, float[] peaks,
+                float lastPeakWithoutTail, double peakCps, int peakOffset) {
+        Segment s = lastSegment();
+        if (s.rowCount() == 0) s.baseDate = start;
+        limit = Integer.MAX_VALUE;
+        s.stride = stride;
+        s.rawRows += rows;
+        addDelta(counts, seconds, end, grid, last, null, gap, start,
+                peaks, lastPeakWithoutTail, peakCps, peakOffset);
+    }
+
+    // Display groups are immutable after construction. A shifted page can share the
+    // spectra and metadata of its overlap, but owns its own row lists and file offsets.
+    void appendBins(AtomSpectraSpectrogramData source, int first, int end) {
+        Segment src = source.lastSegment(), dst = lastSegment();
+        if (dst.rowCount() == 0) dst.baseDate = first == 0 ? src.baseDate : src.binStarts.get(first);
+        limit = Integer.MAX_VALUE;
+        dst.stride = src.stride;
+        dst.rawRows += src.stride == 1 ? end - first :
+                Math.min(src.rawRows, end * src.stride) - first * src.stride;
+        dst.binStarts.addAll(src.binStarts.subList(first, end));
+        dst.spectrogram.addAll(src.spectrogram.subList(first, end));
+        dst.timestamps.addAll(src.timestamps.subList(first, end));
+        dst.durations.addAll(src.durations.subList(first, end));
+        dst.mapPoints.addAll(src.mapPoints.subList(first, end));
+        dst.chart.addAll(src.chart.subList(first, end));
+        // The previous row is deliberately unknown at a raw window's left edge.
+        // Other joins retain the gap determined from the preceding file timestamp.
+        if (src.stride == 1 && dst.chart.size() == end - first && dst.chart.get(0).gap)
+            dst.chart.set(0, dst.chart.get(0).withoutGap());
+        dst.grids.addAll(src.grids.subList(first, end));
+        dst.telemetry.addAll(src.telemetry.subList(first, end));
+        dst.identities.addAll(src.identities.subList(first, end));
+    }
+
     void addRow(SpectrogramReader.Row row, boolean indexed) {
+        Segment segment = lastSegment();
+        long previous = segment.timestamps.isEmpty() ? 0 : segment.timestamps.get(segment.rowCount() - 1);
+        addRow(row, indexed, previous);
+    }
+
+    void addRow(SpectrogramReader.Row row, boolean indexed, long previous) {
         // Imported windows never evict rows while loading. Record the start
         // of the first displayed interval, even when it is a mid-file slice.
-        if (lastSegment().rowCount() == 0) lastSegment().baseDate = row.startMillis;
+        Segment segment = lastSegment();
+        if (segment.rowCount() == 0) segment.baseDate = row.startMillis;
         addDelta(row.counts, SpectrogramReader.seconds(row.micros), row.millis, row.calibration,
-                row.telemetry, indexed ? row.identity : null, row);
+                row.telemetry, indexed ? row.identity : null, row.gapAfter(previous), row.startMillis);
     }
 
     void addDelta(long[] channels, double duration, long timestamp, double[] calibration, RowTelemetry telemetry) {
-        addDelta(channels, duration, timestamp, calibration, telemetry, null, null);
+        addDelta(channels, duration, timestamp, calibration, telemetry, null, false, 0);
+    }
+
+    void addDelta(long[] channels, double duration, long timestamp, double[] calibration, RowTelemetry telemetry,
+                  long start) {
+        addDelta(channels, duration, timestamp, calibration, telemetry, null, false, start);
     }
 
     private void addDelta(long[] channels, double duration, long timestamp,
-                          double[] calibration, RowTelemetry telemetry, Long identity, SpectrogramReader.Row original) {
+                          double[] calibration, RowTelemetry telemetry, Long identity, boolean gap, long start) {
+        addDelta(channels, duration, timestamp, calibration, telemetry, identity, gap, start,
+                null, 0, 0, 0);
+    }
+
+    private void addDelta(long[] channels, double duration, long timestamp,
+                          double[] calibration, RowTelemetry telemetry, Long identity, boolean gap, long start,
+                          float[] peaks, float lastPeakWithoutTail, double peakCps, int peakOffset) {
         int n = channels.length;
         int m = Math.min(CHANNEL_COUNT, n);
         if (m == 0 || duration < 0) throw new IllegalArgumentException("Invalid spectrum");
         float[] rates = new float[m];
+        float lastGroupWithoutTail = 0;
         long total = 0;
         for (int k = 0, i = 0; k < m; k++) {
             long sum = 0;
             int end = (k + 1) * n / m;
             while (i < end) sum += channels[i++];
             rates[k] = duration == 0 ? 0 : (float) (sum / duration);
+            if (k == m - 1 && duration > 0) {
+                // Subtract in integer space, before a large overflow channel can round away its neighbours.
+                lastGroupWithoutTail = n > 1 ? (float) ((sum - channels[n - 1]) / duration) : rates[k];
+            }
             total += sum;
         }
         MapPoint point = new MapPoint(telemetry.latitude, telemetry.longitude, total, timestamp, duration);
@@ -309,14 +377,14 @@ public class AtomSpectraSpectrogramData {
             Grid grid = current.grids.isEmpty() ? null : current.grids.get(current.grids.size() - 1);
             if (grid == null || !grid.matches(n, calibration)) grid = new Grid(n, calibration);
             current.grids.add(grid);
-            long previous = current.timestamps.isEmpty() ? 0 : current.timestamps.get(current.timestamps.size() - 1);
-            boolean gap = original != null && original.gapAfter(previous);
-            current.chart.add(new SpectrogramBand.Rates(total, duration, channels, calibration, gap));
+            current.chart.add(new SpectrogramBand.Rates(total, duration, channels, calibration, gap,
+                    lastGroupWithoutTail, peaks, lastPeakWithoutTail, peakCps, peakOffset));
             current.identities.add(identity);
             current.telemetry.add(telemetry);
             current.spectrogram.add(rates);
             current.durations.add((float) duration);
             current.timestamps.add(timestamp);
+            current.binStarts.add(start);
             current.mapPoints.add(point);
             if (detached == null) cached = null;
             prepared = null;
@@ -345,6 +413,7 @@ public class AtomSpectraSpectrogramData {
         oldest.identities.remove(0);
         oldest.spectrogram.remove(0);
         oldest.durations.remove(0);
+        oldest.binStarts.remove(0);
         oldest.baseDate = oldest.timestamps.remove(0);
         oldest.mapPoints.remove(0);
         oldest.evictedRowCount++;
@@ -376,9 +445,26 @@ public class AtomSpectraSpectrogramData {
     private int rowCountLocked() {
         int total = 0;
         for (Segment segment : segments) {
-            total += segment.rowCount();
+            total += segment.stride == 1 ? segment.rowCount() : segment.rawRows;
         }
         return total;
+    }
+
+    boolean usesFile(File file) {
+        synchronized (spectrogramSync) {
+            if (archive != null) {
+                for (SpectrogramArchive.Part part : archive.snapshot()) if (file.equals(part.file)) return true;
+            }
+            for (Segment segment : segments)
+                if (segment.spectrogramFileName != null && file.getPath().equals(segment.spectrogramFileName.getPath())) return true;
+            return false;
+        }
+    }
+
+    void discardUnusedCopy(File file, String proof) {
+        synchronized (spectrogramSync) {
+            if (!usesFile(file)) SpectrogramStorage.discardVerified(file, proof);
+        }
     }
 
     private void releaseSegments() {
@@ -438,6 +524,8 @@ public class AtomSpectraSpectrogramData {
         private final String baseSuffix;
         private final Uri spectrogramFileName;
         private final long offset;
+        final int stride;
+        private final int rawRows;
         private final int version;
         final String detector;
         final List<SpectrogramBand.Rates> chart;
@@ -450,12 +538,15 @@ public class AtomSpectraSpectrogramData {
         private final List<float[]> spectrogram;
         private final List<Long> timestamps;
         private final List<Float> durations;
+        private final List<Long> binStarts;
 
         private SegmentData(Segment segment) {
             baseDate = segment.baseDate;
             baseSuffix = segment.baseSuffix;
             this.spectrogramFileName = segment.spectrogramFileName;
             this.offset = segment.fileStart + segment.evictedRowCount;
+            stride = segment.stride;
+            rawRows = stride == 1 ? segment.rowCount() : segment.rawRows;
             this.version = segment.version;
             this.detector = segment.detector;
             this.grids = new ArrayList<>(segment.grids);
@@ -465,6 +556,15 @@ public class AtomSpectraSpectrogramData {
             this.spectrogram = Collections.unmodifiableList(new ArrayList<>(segment.spectrogram));
             this.timestamps = Collections.unmodifiableList(new ArrayList<>(segment.timestamps));
             this.durations = Collections.unmodifiableList(new ArrayList<>(segment.durations));
+            binStarts = new ArrayList<>(segment.binStarts);
+        }
+
+        // A grouped row has exact timestamps only at its outer edges.
+        long boundaryTime(int row, boolean start) {
+            int i = stored(row);
+            if (!start) return row == Math.min(rawRows, (i + 1) * stride) - 1 ? timestamps.get(i) : 0;
+            if (row != i * stride) return 0;
+            return binStarts.get(i);
         }
 
         public List<float[]> getSpectrogram() {
@@ -479,8 +579,14 @@ public class AtomSpectraSpectrogramData {
             return durations;
         }
 
-        public int getRowCount() {
-            return spectrogram.size();
+        // SelectionBound and all file ranges stay in original row coordinates.
+        public int getRowCount() { return rawRows; }
+        int stored(int row) { return row / stride; }
+        private Grid grid(int row) { return grids.get(stored(row)); }
+
+        boolean matchesReference(int stored, SpectrogramRangeExporter.Sum reference) {
+            return java.util.Objects.equals(detector, reference.device)
+                    && grids.get(stored).matches(reference.counts.length, reference.calibration);
         }
 
         void refreshBand(SpectrogramBand band, CancellationToken token) throws IOException {
@@ -491,6 +597,13 @@ public class AtomSpectraSpectrogramData {
             try (SpectrogramReader reader = new SpectrogramReader(new File(spectrogramFileName.getPath()), version)) {
                 if (reader.rows < offset + end) throw new IOException("ASWF history changed");
                 int[] index = {from};
+                if (stride > 1) {
+                    SpectrogramBins.scanBand(reader, offset + from * stride, offset + Math.min(rawRows, end * stride),
+                            stride, token, (counts, duration, calibration, start, last, telemetry, gap, n,
+                                            peaks, tail, peakCps, peakOffset) ->
+                                    chart.get(index[0]++).update(band, counts, duration, calibration));
+                    return;
+                }
                 reader.readRange(offset + from, offset + end, row -> {
                     token.check();
                     chart.get(index[0]++).update(band, row.counts, SpectrogramReader.seconds(row.micros), row.calibration);
@@ -499,6 +612,7 @@ public class AtomSpectraSpectrogramData {
         }
 
         // Keep groups aligned to the original file when the page begins mid-bin.
+        long fileBin(int bin, int size) { return offset / size + bin; }
         int timeBin(int row, int size) { return ((int) (offset % size) + row) / size; }
         int binStart(int bin, int size) { return Math.max(0, bin * size - (int) (offset % size)); }
         int binEnd(int bin, int size) {
@@ -524,8 +638,14 @@ public class AtomSpectraSpectrogramData {
 
         private SpectrogramFrame frame;
 
+        void installFrame(SpectrogramFrame prepared) {
+            frame = prepared;
+        }
+
         SpectrogramFrame frame(int x, int y) {
-            if (frame == null || frame.channelBin != x || frame.timeBin != y)
+            if (frame == null || frame.channelBin != x || frame.timeBin != y
+                    || frame.projection != SpectrogramUIViewState.instance.projection
+                    || frame.hideLast != SpectrogramUIViewState.instance.hideLast)
                 frame = new SpectrogramFrame(this, x, y);
             return frame;
         }
@@ -631,7 +751,16 @@ public class AtomSpectraSpectrogramData {
             return segments.isEmpty() ? "" : segments.get(0).baseSuffix;
         }
 
+        int stride() { return segments.isEmpty() ? 1 : segments.get(0).stride; }
+
+        int storedRows() {
+            int n = 0;
+            for (SegmentData s : segments) n += s.chart.size();
+            return n;
+        }
+
         boolean canBinRows(int size) {
+            if (stride() > 1) return size == stride();
             if (size <= 1) return true;
             for (SegmentData segment : segments) {
                 for (int i = 0; i < segment.getRowCount(); i++) {
@@ -656,13 +785,18 @@ public class AtomSpectraSpectrogramData {
         }
 
         public double[] averageSpectrum(int bound1Segment, int bound1Row, int bound2Segment, int bound2Row) {
-            Average average = average(bound1Segment, bound1Row, bound2Segment, bound2Row);
+            Average average = average(bound1Segment, bound1Row, bound2Segment, bound2Row, false);
             return average == null ? null : average.rates;
         }
 
         Average average(int bound1Segment, int bound1Row, int bound2Segment, int bound2Row) {
+            return average(bound1Segment, bound1Row, bound2Segment, bound2Row, SpectrogramUIViewState.instance.hideLast);
+        }
+
+        private Average average(int bound1Segment, int bound1Row, int bound2Segment, int bound2Row, boolean hideLast) {
             int rowCount = rowCount();
-            if (rowCount == 0) {
+            // Arbitrary partial bins must be read exactly from the archive by SpectrogramSelectionPreview.
+            if (rowCount == 0 || stride() > 1) {
                 return null;
             }
 
@@ -714,10 +848,8 @@ public class AtomSpectraSpectrogramData {
                         : segment.getRowCount() - 1;
                 toSegmentRow = Constants.MinMax(toSegmentRow, 0, segment.getRowCount() - 1);
 
-                HashSet<Long> seen = new HashSet<>();
+                // Match the timeline and the full-screen comparison. Only export deduplicates identities.
                 for (int i = fromSegmentRow; i <= toSegmentRow; i++) {
-                    Long id = segment.identities.get(i);
-                    if (id != null && !seen.add(id)) continue;
                     if (segment.durations.get(i) <= 0) continue;
                     Grid g = segment.grids.get(i);
                     if (scale == null) {
@@ -732,9 +864,11 @@ public class AtomSpectraSpectrogramData {
                     double duration = segment.durations.get(i);
                     float[] row = segment.spectrogram.get(i);
                     totalDuration += duration;
-                    for (int k = 0; k < row.length; k++) {
+                    int drawn = hideLast ? row.length - 1 : row.length;
+                    for (int k = 0; k < drawn; k++) {
                         result[k] += row[k] * duration;
                     }
+                    if (hideLast) result[drawn] += segment.chart.get(i).lastGroupWithoutTail * duration;
                 }
             }
 
@@ -750,23 +884,29 @@ public class AtomSpectraSpectrogramData {
         }
 
         boolean sameGrid(int s, int r, int other, int index) {
-            Grid a = segments.get(s).grids.get(r);
-            Grid b = segments.get(other).grids.get(index);
+            Grid a = segments.get(s).grid(r);
+            Grid b = segments.get(other).grid(index);
             return a.matches(b.channels, b.coefficients);
         }
 
+        boolean comparable(Average signal, Average background) {
+            return signal != null && background != null
+                    && java.util.Objects.equals(segments.get(signal.segment).detector, segments.get(background.segment).detector)
+                    && sameGrid(signal.segment, signal.row, background.segment, background.row);
+        }
+
         public boolean hasCalibration(int segment, int row) {
-            return segments.get(segment).grids.get(row).coefficients.length >= 2;
+            return segments.get(segment).grid(row).coefficients.length >= 2;
         }
 
         public int originalChannel(int segment, int row, int bin) {
-            int n = segments.get(segment).grids.get(row).channels;
+            int n = segments.get(segment).grid(row).channels;
             int m = Math.min(n, CHANNEL_COUNT);
             return (Math.min(m - 1, bin) + 1) * n / m - 1;
         }
 
         public int binForChannel(int segment, int row, int channel) {
-            int n = segments.get(segment).grids.get(row).channels;
+            int n = segments.get(segment).grid(row).channels;
             return ((Math.max(0, Math.min(channel, n - 1)) + 1) * Math.min(n, CHANNEL_COUNT) - 1) / n;
         }
 
@@ -775,7 +915,7 @@ public class AtomSpectraSpectrogramData {
         }
 
         double energy(int segment, int row, int x) {
-            double[] c = segments.get(segment).grids.get(row).coefficients;
+            double[] c = segments.get(segment).grid(row).coefficients;
             if (c.length < 2) return x;
             double y = 0;
             for (int i = c.length - 1; i >= 0; i--) y = y * x + c[i];

@@ -13,6 +13,7 @@ final class SpectrogramRecovery {
     static final class Info {
         final long visibleRows, confirmedRows, incompleteBytes, session, sequence;
         final boolean ambiguous, complete, repairOnly;
+        final String identity;
         Info(aswf8.AswfReader reader, boolean repairOnly) throws IOException {
             this.repairOnly = repairOnly;
             visibleRows = reader.rowCount();
@@ -20,6 +21,7 @@ final class SpectrogramRecovery {
             incompleteBytes = reader.incompleteTailBytes();
             ambiguous = reader.ambiguousTail();
             complete = reader.isComplete();
+            identity = nativeIdentity(reader);
             if (visibleRows == 0) { session = sequence = -1; }
             else {
                 aswf8.Spectrum last = reader.readRow(visibleRows - 1);
@@ -56,12 +58,25 @@ final class SpectrogramRecovery {
         return driver + ":" + serial.toUpperCase(java.util.Locale.ROOT);
     }
 
-    static boolean sameDevice(File file, String identity) throws IOException {
+    private static String nativeIdentity(aswf8.AswfReader reader) throws IOException {
+        org.json.JSONObject meta = reader.metadata();
+        org.json.JSONObject original = meta.optJSONObject("original");
+        if (reader.mask() != 15 || !"native".equals(meta.optString("source"))
+                || !"segment".equals(meta.optString("kind")) || original == null
+                || meta.optLong("base_us", -1) < 0 || meta.optJSONArray("calibration") == null
+                || reader.baseline() == null) return null;
+        String identity = original.optString("device_id", "");
+        return identity.isEmpty() ? null : identity;
+    }
+
+    static String nativeIdentity(File file) throws IOException {
         try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
-            org.json.JSONObject original = reader.metadata().optJSONObject("original");
-            return reader.isComplete() && original != null && identity != null
-                    && identity.equals(original.optString("device_id", null));
+            return reader.isComplete() ? nativeIdentity(reader) : null;
         }
+    }
+
+    static boolean sameDevice(File file, String identity) throws IOException {
+        return identity != null && identity.equals(nativeIdentity(file));
     }
 
     /** A cumulative device snapshot reconstructed from the file's baseline and rows. */

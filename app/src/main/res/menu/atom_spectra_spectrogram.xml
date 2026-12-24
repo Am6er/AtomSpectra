@@ -5,7 +5,6 @@
         android:id="@+id/action_spectrogram_palette"
         android:icon="@drawable/ic_menu_palette"
         android:orderInCategory="90"
-        android:showAsAction="never"
         android:title="@string/spectrogram_palette">
         <menu>
             <group
@@ -34,7 +33,6 @@
         android:id="@+id/action_spectrogram_scale"
         android:icon="@drawable/ic_menu_scale"
         android:orderInCategory="91"
-        android:showAsAction="never"
         android:title="@string/spectrogram_scale">
         <menu>
             <group
@@ -57,14 +55,12 @@
         android:id="@+id/action_spectrogram_spectrum_bin"
         android:icon="@drawable/ic_spg_spectrum_bin_inc"
         android:orderInCategory="92"
-        android:showAsAction="never"
         android:title="@string/spectrogram_spectrum_bin" />
 
     <item
         android:id="@+id/action_spectrogram_channel_bin"
         android:icon="@drawable/ic_spg_channel_bin_inc"
         android:orderInCategory="93"
-        android:showAsAction="never"
         android:title="@string/spectrogram_channel_bin">
         <menu>
             <group
@@ -79,7 +75,6 @@
         android:checkable="true"
         android:checked="true"
         android:orderInCategory="95"
-        android:showAsAction="never"
         android:title="@string/background_show" />
 
     <item
@@ -88,14 +83,12 @@
         android:checkable="true"
         android:checked="false"
         android:orderInCategory="96"
-        android:showAsAction="never"
         android:title="@string/spectrogram_compact_gaps" />
 
     <item
         android:id="@+id/action_spectrogram_clear"
         android:icon="@drawable/ic_menu_delete"
         android:orderInCategory="99"
-        android:showAsAction="never"
         android:title="@string/spectrogram_clear" />
 
     <item
@@ -103,18 +96,15 @@
         android:icon="@drawable/ic_menu_map"
         android:enabled="false"
         android:orderInCategory="100"
-        android:showAsAction="never"
         android:title="@string/spectrogram_view_map" />
 
     <item
         android:id="@+id/action_spectrogram_settings"
         android:icon="@drawable/ic_menu_tune"
         android:orderInCategory="101"
-        android:showAsAction="never"
         android:title="@string/spectrogram_settings" />
 
     <item android:id="@+id/action_spg_charts" android:icon="@drawable/ic_menu_charts" android:title="@string/spg_charts" />
-    <item android:id="@+id/action_spg_overview" android:orderInCategory="80" android:title="@string/spg_overview" />
-    <item android:id="@+id/action_spg_follow" android:orderInCategory="81" android:title="@string/spg_follow" />
-    <item android:id="@+id/action_spg_range" android:orderInCategory="82" android:title="@string/spg_range" />
+    <item android:id="@+id/action_spg_follow" android:icon="@drawable/ic_spg_follow" android:orderInCategory="81" android:title="@string/spg_follow" />
+    <item android:id="@+id/action_spg_range" android:icon="@drawable/ic_spg_range" android:orderInCategory="82" android:title="@string/spg_range" />
 </menu>

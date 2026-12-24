@@ -14,8 +14,7 @@ import java.util.Locale;
 
 /**
  * Lightweight spectrum preview rendering two CPS line plots overlayed on the same axes.
- * Used by {@link AtomSpectraSpectrogram} to compare a "background" region (green) against
- * a "source" region (white), both averaged over a row range from the spectrogram.
+ * Compares a blue background with an amber slice, each averaged over its own row range.
  *
  * <p>The X axis can be clipped to a sub-range of channels via
  * {@link #setVisibleChannelRange(int, int)} so it stays in lockstep with the spectrogram's
@@ -24,8 +23,46 @@ import java.util.Locale;
  */
 @SuppressLint({"DefaultLocale", "DrawAllocation"})
 public class AtomSpectraSpectrogramPreviewView extends View {
-    private static final int COLOR_BACKGROUND = 0xFF44E044; // green
-    private static final int COLOR_SOURCE = Color.WHITE;
+    private int backgroundColor = 0xFF44E044;
+    private float tapX = -1;
+    private int bandFirst = -1, bandLast = -1;
+
+    void highlightBand(int first, int last) {
+        bandFirst = first;
+        bandLast = last;
+        invalidate();
+    }
+
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) tapX = event.getX();
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override public boolean performClick() {
+        boolean clicked = super.performClick();
+        tapX = -1;
+        return clicked;
+    }
+
+    int tappedChannel(int count) {
+        if (tapX < 0) return count / 2;
+        int left = axisMargin();
+        return Math.round((tapX-left)*(count-1)/Math.max(1, getWidth()-left-dpToPx(MARGIN_RIGHT_DP)));
+    }
+
+    private int axisMargin() {
+        float width = paintText.measureText(getResources().getString(R.string.spg_cps));
+        if (mode == SpectrogramComparison.Mode.DIFFERENCE)
+            width = Math.max(width, paintText.measureText("−0.000"));
+        return Math.max(dpToPx(MARGIN_LEFT_DP), (int) Math.ceil(width) + dpToPx(4));
+    }
+    private int sourceColor = Color.WHITE;
+
+    void setCurveColors(int baseline, int signal) {
+        backgroundColor = baseline;
+        sourceColor = signal;
+        invalidate();
+    }
     private static final int COLOR_GRID = 0xFF303030;
     private static final int COLOR_AXIS = 0xFF707070;
     private static final int COLOR_LABEL = 0xFFB0B0B0;
@@ -39,6 +76,11 @@ public class AtomSpectraSpectrogramPreviewView extends View {
 
     private double[] background;
     private double[] foreground;
+    private double[] difference;
+    private SpectrogramComparison.Mode mode = SpectrogramComparison.Mode.OVERLAY;
+    private boolean hideLast;
+    private boolean missingReference;
+    boolean canCombine() { return !missingReference && foreground != null && background != null; }
     private double[] energies;
     private int[] channels;
     private String scale = AtomSpectraSpectrogramView.SCALE_SQRT;
@@ -89,8 +131,33 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         this.channels = channels;
         this.background = background;
         this.foreground = foreground;
+        missingReference = false;
+        difference = null;
         this.energies = energies;
         invalidate();
+    }
+
+    void setMode(SpectrogramComparison.Mode mode) {
+        if (this.mode == mode) return;
+        this.mode = mode;
+        invalidate();
+    }
+
+    void setReferenceUnavailable() {
+        missingReference = true;
+        invalidate();
+    }
+
+    void hideLastRawChannel(boolean hide) {
+        hideLast = hide;
+        invalidate();
+    }
+
+    static double[] subtract(double[] signal, double[] baseline) {
+        if (signal.length != baseline.length) throw new IllegalArgumentException("Different channel grids");
+        double[] net = new double[signal.length];
+        for (int i = 0; i < net.length; i++) net[i] = signal[i] - baseline[i];
+        return net;
     }
 
     void showStatus(String message) {
@@ -122,16 +189,15 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         if (viewWidth <= 0 || viewHeight <= 0) {
             return;
         }
-        if (status != null) {
+        if (status != null || missingReference && mode != SpectrogramComparison.Mode.SLICE) {
             paintText.setTextAlign(Paint.Align.CENTER);
-            canvas.drawText(status, viewWidth / 2f,
+            canvas.drawText(status != null ? status : getResources().getString(R.string.event_no_data), viewWidth / 2f,
                     (viewHeight - paintText.ascent() - paintText.descent()) / 2f, paintText);
             return;
         }
 
         String cpsUnit = getResources().getString(R.string.spg_cps);
-        int marginLeft = Math.max(dpToPx(MARGIN_LEFT_DP),
-                (int) Math.ceil(paintText.measureText(cpsUnit)) + dpToPx(4));
+        int marginLeft = axisMargin();
         int marginRight = dpToPx(MARGIN_RIGHT_DP);
         int marginTop = dpToPx(MARGIN_TOP_DP);
         int marginBottom = dpToPx(MARGIN_BOTTOM_DP);
@@ -146,13 +212,28 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             return;
         }
 
-        int channelCount = foreground != null ? foreground.length : background != null ? background.length : 0;
+        boolean signed = mode == SpectrogramComparison.Mode.DIFFERENCE && foreground != null && background != null;
+        if (signed && difference == null) difference = subtract(foreground, background);
+        double[] front = signed ? difference : foreground;
+        double[] back = mode == SpectrogramComparison.Mode.OVERLAY || front == null ? background : null;
+        int channelCount = front != null ? front.length : back != null ? back.length : 0;
         if (channelCount == 0) return;
         int startCh = (visibleStartChannel < 0) ? 0 : Math.max(0, visibleStartChannel);
         int endCh = (visibleEndChannel < 0) ? (channelCount - 1) : Math.min(channelCount - 1, visibleEndChannel);
         if (startCh >= channelCount) return;
         if (endCh < startCh) return;
         int chSpan = endCh - startCh;
+        // Keep the physical channel axis and zoom mapping unchanged.
+        int lastDrawn = hideLast && channelCount > 1 ? Math.min(channelCount - 2, endCh) : endCh;
+        if (bandFirst >= 0 && bandLast >= startCh && bandFirst <= endCh) {
+            float scale = plotWidth / (float) (chSpan + 1);
+            float left = plotLeft + (Math.max(bandFirst, startCh) - startCh) * scale;
+            float right = plotLeft + (Math.min(bandLast, endCh) - startCh + 1) * scale;
+            canvas.save();
+            canvas.clipRect(left, plotTop, right, plotBottom);
+            canvas.drawColor(0x3868e0ea);
+            canvas.restore();
+        }
 
         // grid + axes
         int hLines = 1;
@@ -168,26 +249,13 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         canvas.drawLine(plotLeft, plotTop, plotLeft, plotBottom, paintAxis);
         canvas.drawLine(plotLeft, plotBottom, plotRight, plotBottom, paintAxis);
 
-        if (background == null && foreground == null) {
-            return;
-        }
-
         double maxCpsValue = 0;
         double minNonZeroCpsValue = Double.MAX_VALUE;
-        if (background != null) {
-            for (int i = startCh; i <= endCh && i < background.length; i++) {
-                double val = background[i];
-                if (val > maxCpsValue) {
-                    maxCpsValue = val;
-                }
-                if (val < minNonZeroCpsValue && val > 0) {
-                    minNonZeroCpsValue = val;
-                }
-            }
-        }
-        if (foreground != null) {
-            for (int i = startCh; i <= endCh && i < foreground.length; i++) {
-                double val = foreground[i];
+        for (int curve = 0; curve < 2; curve++) {
+            double[] values = curve == 0 ? back : front;
+            if (values == null) continue;
+            for (int i = startCh; i <= lastDrawn && i < values.length; i++) {
+                double val = Math.abs(values[i]);
                 if (val > maxCpsValue) {
                     maxCpsValue = val;
                 }
@@ -218,15 +286,27 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         paintText.setTextAlign(Paint.Align.RIGHT);
         canvas.drawText(formatCps(maxCpsValue), plotLeft - dpToPx(2), plotTop + paintText.getTextSize(), paintText);
         canvas.drawText(cpsUnit, plotLeft - dpToPx(2), plotTop + paintText.getTextSize() * 2, paintText);
-        canvas.drawText("0", plotLeft - dpToPx(2), plotBottom, paintText);
+        if (signed) {
+            float zero = plotTop + plotHeight / 2f;
+            canvas.drawText("0", plotLeft - dpToPx(2), zero + paintText.getTextSize() / 3, paintText);
+            canvas.drawText("−" + formatCps(maxCpsValue), plotLeft - dpToPx(2), plotBottom, paintText);
+        } else canvas.drawText("0", plotLeft - dpToPx(2), plotBottom, paintText);
 
-        if (background != null) {
-            paintLine.setColor(COLOR_BACKGROUND);
-            drawSpectrum(canvas, background, startCh, endCh, chSpan, plotLeft, plotTop, plotWidth, plotHeight, maxCpsValue, minNonZeroCpsValue);
+        if (lastDrawn < startCh) return;
+        if (back != null) {
+            paintLine.setColor(backgroundColor);
+            // Keep the baseline visible under a nearly identical slice without shifting either curve.
+            if (front != null) paintLine.setStrokeWidth(dpToPx(2.6f));
+            drawSpectrum(canvas, back, startCh, lastDrawn, chSpan, plotLeft, plotTop, plotWidth, plotHeight, maxCpsValue, minNonZeroCpsValue, false);
+            paintLine.setStrokeWidth(dpToPx(STROKE_WIDTH_DP));
         }
-        if (foreground != null) {
-            paintLine.setColor(COLOR_SOURCE);
-            drawSpectrum(canvas, foreground, startCh, endCh, chSpan, plotLeft, plotTop, plotWidth, plotHeight, maxCpsValue, minNonZeroCpsValue);
+        if (front != null) {
+            paintLine.setColor(sourceColor);
+            drawSpectrum(canvas, front, startCh, lastDrawn, chSpan, plotLeft, plotTop, plotWidth, plotHeight, maxCpsValue, minNonZeroCpsValue, signed);
+        }
+        if (signed) {
+            float zero = plotTop + plotHeight / 2f;
+            canvas.drawLine(plotLeft, zero, plotRight, zero, paintAxis);
         }
     }
 
@@ -236,30 +316,33 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         if (energies != null && channel >= 0 && channel < energies.length && Double.isFinite(energies[channel])) {
             label = Math.round(energies[channel]) + " " + getResources().getString(R.string.spg_kev);
         } else {
-            label = (channels == null ? channel : channels[channel]) + " " + getResources().getString(R.string.spg_channel);
+            int original = channels == null ? channel : channels[channel];
+            if (channels != null && align == Paint.Align.LEFT)
+                original = channel == 0 ? 0 : channels[channel - 1] + 1;
+            if (channels != null && align == Paint.Align.CENTER && original < channels[channels.length - 1])
+                original++;
+            label = original + " " + getResources().getString(R.string.spg_channel);
         }
         canvas.drawText(label, x, y, paintText);
     }
 
     private void drawSpectrum(Canvas canvas, double[] values, int startCh, int endCh, int chSpan,
                               int plotLeft, int plotTop, int plotWidth, int plotHeight,
-                              double maxValue, double minNonZeroValue) {
+                              double maxValue, double minNonZeroValue, boolean signed) {
         if (startCh >= values.length) return;
-        if (chSpan == 0) {
-            float x = plotLeft + plotWidth / 2f;
-            float y = plotTop + plotHeight * (1f - (float) scaledRatio(values[startCh], maxValue, minNonZeroValue));
-            canvas.drawLine(x, plotTop + plotHeight, x, y, paintLine);
-            canvas.drawCircle(x, y, dpToPx(2), paintLine);
-            return;
-        }
-
+        float zero = plotTop + plotHeight * (signed ? .5f : 1f);
+        float amplitude = zero - plotTop;
         float prevX = 0, prevY = 0;
         boolean hasPrev = false;
         for (int ch = startCh; ch <= endCh && ch < values.length; ch++) {
             double v = values[ch];
-            float x = plotLeft + plotWidth * (ch - startCh) / (float) chSpan;
-            float y = plotTop + plotHeight * (1f - (float) scaledRatio(v, maxValue, minNonZeroValue));
-            if (hasPrev) {
+            float x = plotLeft + (chSpan == 0 ? plotWidth / 2f : plotWidth * (ch - startCh) / (float) chSpan);
+            double ratio = scaledRatio(Math.abs(v), maxValue, minNonZeroValue);
+            float y = zero - amplitude * (float) Math.copySign(ratio, v);
+            if (startCh == endCh) {
+                canvas.drawLine(x, zero, x, y, paintLine);
+                canvas.drawCircle(x, y, dpToPx(2), paintLine);
+            } else if (hasPrev) {
                 canvas.drawLine(prevX, prevY, x, y, paintLine);
             }
             prevX = x;
@@ -305,7 +388,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         } else if (v >= 1) {
             return String.format(Locale.US, "%.2f", v);
         }
-        return String.format(Locale.US, "%.3f", v);
+        return String.format(Locale.US, v > 0 && v < .001 ? "%.1g" : "%.3f", v);
     }
 
     private int dpToPx(float dp) {

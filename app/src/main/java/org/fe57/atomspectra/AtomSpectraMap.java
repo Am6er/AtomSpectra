@@ -135,13 +135,14 @@ public class AtomSpectraMap extends Activity {
 
         mapMode = getIntent().getIntExtra(EXTRA_MAP_MODE, MODE_SPECTRUM);
         if (mapMode == MODE_SPECTROGRAM) {
+            SpectrogramStorage.beginExport();
             SpectrogramArchive.Range range = AtomSpectraSpectrogramData.instance.takeMapRange();
             SpectrogramArchive source = AtomSpectraSpectrogramData.instance.archive();
             if (range != null) {
                 boolean follow = source != null && source.live && range.recordingId.equals(source.id)
                         && !SpectrogramUIViewState.instance.fgSelected;
                 archivePayload = new MapArchivePayload(range, follow ? source : null);
-            }
+            } else SpectrogramStorage.endExport();
         }
         webView = findViewById(R.id.map_webview);
         setupWebView();
@@ -326,7 +327,10 @@ public class AtomSpectraMap extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (archivePayload != null) archivePayload.cancel();
+        if (archivePayload != null) {
+            archivePayload.cancel();
+            SpectrogramStorage.endExport();
+        }
         mainHandler.removeCallbacks(trackRefreshRunnable);
         mainHandler.removeCallbacks(locationRefreshRunnable);
         if (webView != null) {

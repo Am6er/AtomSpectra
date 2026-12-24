@@ -20,8 +20,6 @@
     <string name="spg_incompatible_bin">Нельзя объединять строки при смене шкалы или нулевой длительности.</string>
     <string name="spg_interrupted_copy">Незавершённая запись ASWF сохранена для просмотра в %1$s</string>
     <string name="spg_damaged_copy">ASWF не прошёл проверку. Резервная копия исходных байтов сохранена в %1$s</string>
-    <string name="spg_expect_txt">Выберите спектрограмму Atom Spectra в формате FORMAT 3.</string>
-    <string name="spg_expect_aswf">Выберите спектрограмму ASWF. Для преобразования TXT используйте «Импортировать из TXT…».</string>
     <string name="spg_position">Положение в спектрограмме</string>
     <string name="spg_selection_outside">Выделение вышло за пределы загруженных строк. Перед экспортом выберите его заново с помощью маркеров.</string>
     <string name="spg_no_elapsed">Прибор передал новые импульсы без изменения времени. Строка сохранена с нулевой длительностью. В сумму она не входит.</string>

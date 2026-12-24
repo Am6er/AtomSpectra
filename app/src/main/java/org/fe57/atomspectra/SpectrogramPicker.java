@@ -24,7 +24,7 @@ final class SpectrogramPicker {
     static final int TREE_REQUEST = 8316;
     private static final String STATE = "spgPicker";
     interface Callback {
-        void open(List<Uri> files, boolean importTxt);
+        void open(List<Uri> files);
     }
     private static final class Entry {
         final String id, name;
@@ -40,7 +40,6 @@ final class SpectrogramPicker {
     }
 
     private final Activity activity;
-    private final boolean importTxt;
     private final Callback callback;
     private final ArrayList<String> path = new ArrayList<>();
     private final LinkedHashSet<Uri> selected = new LinkedHashSet<>();
@@ -53,14 +52,15 @@ final class SpectrogramPicker {
     private int generation;
     private boolean destroyed, choosing, active = true;
 
-    SpectrogramPicker(Activity activity, boolean importTxt, Callback callback) {
+    SpectrogramPicker(Activity activity, Callback callback) {
         this.activity = activity;
-        this.importTxt = importTxt;
         this.callback = callback;
     }
 
-    static boolean matches(String name, boolean importTxt) {
-        return name != null && name.toLowerCase(Locale.ROOT).endsWith(importTxt ? ".txt" : ".aswf");
+    static boolean matches(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".aswf") || lower.endsWith(".txt");
     }
 
     void show() {
@@ -71,7 +71,14 @@ final class SpectrogramPicker {
                 return;
             } catch (RuntimeException ignored) { }
         }
-        chooseTree();
+        showDeviceFiles();
+    }
+
+    void showDeviceFiles() {
+        tree = Uri.EMPTY;
+        path.clear();
+        path.add("");
+        display();
     }
 
     private void setTree(Uri uri) {
@@ -112,7 +119,6 @@ final class SpectrogramPicker {
     void save(Bundle out) {
         if (!active) return;
         Bundle state = new Bundle();
-        state.putBoolean("import", importTxt);
         state.putString("query", query);
         state.putBoolean("choosing", choosing);
         if (tree != null) state.putString("tree", tree.toString());
@@ -127,7 +133,7 @@ final class SpectrogramPicker {
         if (saved == null || !saved.containsKey(STATE)) return null;
         Bundle state = saved.getBundle(STATE);
         if (state == null) return null;
-        SpectrogramPicker picker = new SpectrogramPicker(activity, state.getBoolean("import"), callback);
+        SpectrogramPicker picker = new SpectrogramPicker(activity, callback);
         picker.query = state.getString("query", "");
         String tree = state.getString("tree");
         if (tree != null) picker.tree = Uri.parse(tree);
@@ -161,6 +167,7 @@ final class SpectrogramPicker {
         cancelQuery();
         final int request = generation;
         final Uri currentTree = tree;
+        final boolean root = path.size() == 1;
         final String parent = path.get(path.size() - 1);
         final CancellationSignal cancellation = new CancellationSignal();
         signal = cancellation;
@@ -175,10 +182,10 @@ final class SpectrogramPicker {
                     for (File child : children) {
                         cancellation.throwIfCanceled();
                         boolean dir = child.isDirectory();
-                        if (dir || (child.isFile() && matches(child.getName(), importTxt)))
+                        if (dir || (child.isFile() && matches(child.getName())))
                             entries.add(new Entry(currentTree, child.getPath(), child.getName(), dir));
                     }
-                } else {
+                } else if (!Uri.EMPTY.equals(currentTree)) {
                     Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(currentTree, parent);
                     String[] columns = {COLUMN_DOCUMENT_ID, COLUMN_MIME_TYPE, COLUMN_DISPLAY_NAME};
                     try (Cursor cursor = activity.getContentResolver().query(children, columns, null, null, null, cancellation)) {
@@ -191,9 +198,15 @@ final class SpectrogramPicker {
                             String id = cursor.getString(idColumn);
                             boolean dir = MIME_TYPE_DIR.equals(cursor.getString(typeColumn));
                             String name = cursor.getString(nameColumn);
-                            if (id != null && (dir || matches(name, importTxt)))
+                            if (id != null && (dir || matches(name)))
                                 entries.add(new Entry(currentTree, id, name == null ? "" : name, dir));
                         }
+                    }
+                }
+                if (root) {
+                    for (File file : SpectrogramCatalog.localFiles(activity)) {
+                        entries.add(new Entry(Uri.fromFile(file), file.getPath(),
+                                activity.getString(R.string.spg_on_device, file.getName()), false));
                     }
                 }
                 Collections.sort(entries, (a, b) -> a.directory != b.directory
@@ -204,8 +217,10 @@ final class SpectrogramPicker {
             final boolean error = failed;
             activity.runOnUiThread(() -> {
                 if (destroyed || request != generation) return;
-                if (error) {
+                if (error && !Uri.EMPTY.equals(currentTree)) {
                     Toast.makeText(activity, R.string.spg_picker_unavailable, Toast.LENGTH_LONG).show();
+                    showDeviceFiles();
+                } else if (Uri.EMPTY.equals(currentTree) && entries.isEmpty()) {
                     tree = null;
                     path.clear();
                     chooseTree();
@@ -223,11 +238,11 @@ final class SpectrogramPicker {
             labels[i + offset] = entry.directory ? "▸ " + entry.name : entry.name;
         }
         AlertDialog.Builder builder = new AlertDialog.Builder(activity)
-                .setTitle(importTxt ? R.string.spg_picker_import : R.string.ask_select_spectrogram)
+                .setTitle(R.string.ask_select_spectrogram)
                 .setNegativeButton(android.R.string.cancel, (d, w) -> active = false)
                 .setPositiveButton(activity.getString(R.string.spg_picker_open, selected.size()), (d, w) -> {
                     active = false;
-                    if (!selected.isEmpty()) callback.open(new ArrayList<>(selected), importTxt);
+                    if (!selected.isEmpty()) callback.open(new ArrayList<>(selected));
                 })
                 .setNeutralButton(R.string.spg_picker_folder, (d, w) -> chooseTree());
         if (labels.length == 0) {

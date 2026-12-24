@@ -184,7 +184,7 @@ public class SpectrogramDeviceTest {
         data.clear();
         try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
             CountDownLatch loaded = new CountDownLatch(1);
-            screen.onActivity(a -> new SpectrogramLoader(a).open(Collections.singletonList(Uri.fromFile(txt)), true,
+            screen.onActivity(a -> new SpectrogramLoader(a).open(Collections.singletonList(Uri.fromFile(txt)),
                     loaded::countDown, () -> {}));
             assertTrue(loaded.await(15, TimeUnit.SECONDS));
             assertEquals(3, data.rowCount());
@@ -203,6 +203,35 @@ public class SpectrogramDeviceTest {
         } finally {
             txt.delete();
         }
+    }
+
+    @Test public void mixedSelectionUsesContentsAndPreservesBothSources() throws Exception {
+        File txt = File.createTempFile("legacy", ".aswf", app.getCacheDir());
+        File binary = File.createTempFile("binary", ".txt", app.getCacheDir());
+        assertTrue(binary.delete());
+        try (FileOutputStream stream = new FileOutputStream(txt)) {
+            stream.write(("FORMAT: 3\ncomment\n0\n0\n0\n0\nname\ndevice\n1\n5\n1\n0\n3\n0\n0\n0\n0\n0\n"
+                    + "1000\n0\n30\n1\n1\t2\t0\t0\t5\n").getBytes(StandardCharsets.UTF_8));
+        }
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(binary.getPath(), 5)) {
+            writer.write(aswf8.Spectrum.of(30000000L, 1000000, 1, 0, 0,
+                    new long[]{4, 3, 0, 0, 1}, null, Collections.emptyMap()));
+            writer.complete();
+        }
+        data.clear();
+        try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            CountDownLatch loaded = new CountDownLatch(1);
+            screen.onActivity(a -> new SpectrogramLoader(a).open(java.util.Arrays.asList(
+                    Uri.fromFile(binary), Uri.fromFile(txt)), loaded::countDown, () -> {}));
+            assertTrue(loaded.await(15, TimeUnit.SECONDS));
+            assertEquals(2, data.rowCount());
+            assertEquals(1, SpectrogramCatalog.files(app, data.getRecordingId()).size());
+            assertEquals(binary, data.archive().snapshot().get(1).file);
+        } finally { data.clear(); }
+        assertEquals(0, SpectrogramReader.version(txt));
+        assertEquals(8, SpectrogramReader.version(binary));
+        assertTrue(txt.delete());
+        assertTrue(binary.delete());
     }
 
     @Test public void oversizedDeltaClosesPreviousRowsAndStopsGeneration() throws Exception {

@@ -1,10 +1,10 @@
 <resources>
     <string name="spg_speed">Скорость (м/с)</string>
-    <string name="spg_energy">Энергия (кэВ)</string>
     <string name="spg_dose">Мощность дозы (мкЗв/ч)</string>
     <string name="spg_window_rows">Строки %1$,d–%2$,d из %3$,d</string>
     <string name="spg_invalid">Введите допустимый диапазон</string>
     <string name="spg_band">Полоса</string>
+    <string name="spg_band_chart">Счёт в диапазоне (имп/с)</string>
     <string name="spg_charts">Графики…</string>
     <string name="spg_comp">Энергокомпенсированная мощность дозы (мкЗв/ч)</string>
     <string name="spg_alt">Высота (м)</string>
@@ -23,8 +23,8 @@
     <string name="spg_cps">имп/с</string>
     <string name="spg_channel">кан.</string>
     <string name="spg_kev">кэВ</string>
-    <string name="spg_channel_range">Исходные каналы 0–%1$d</string>
     <string name="spg_search">Поиск по имени</string>
     <string name="spg_no_matches">Совпадений нет</string>
     <string name="spg_import_close">При закрытии приложения импорт отменится.</string>
+    <string name="spg_energy">Энергия (кэВ)</string>
 </resources>

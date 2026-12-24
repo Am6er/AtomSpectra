@@ -382,7 +382,6 @@
     <string name="perm_ask_power_text">Please go to a battery exclusion list and add AtomSpectra in order to work properly in the background.</string>
 
     <string name="perm_no_read_histogram">No permission to read a spectrum</string>
-    <string name="perm_no_read_spectrogram">No permission to read a spectrogram</string>
     <string name="perm_no_read_background">No permission to read a background</string>
     <string name="perm_no_read_calibration">No permission to read a calibration file</string>
     <string name="perm_no_write_histogram">No permission to write a spectrum</string>
@@ -405,7 +404,7 @@
     <string name="file_atomspectra_spectrogram_prefix">Spectrogram</string>
 
     <string name="ask_select_histogram">Select a spectrum</string>
-    <string name="ask_select_spectrogram">Select a spectrogram</string>
+    <string name="ask_select_spectrogram">ASWF and TXT spectrograms</string>
     <string name="ask_select_calibration">Select a calibration file</string>
     <string name="ask_spectrum_suffix">File suffix for a spectrum</string>
     <string name="ask_export_bqmoni">File suffix to export data to Becquerel Monitor</string>
@@ -589,7 +588,7 @@
 
     <string name="spectrogram_activity_title">Atom Spectra Spectrogram</string>
     <string name="spectrogram_menu">Spectrogram</string>
-    <string name="spectrogram_load">Load from…</string>
+    <string name="spectrogram_load">Open spectrogram…</string>
     <string name="spectrogram_load_error">ERROR: Unable to load spectrogram. %1$s</string>
     <string name="spectrogram_load_success">Spectrogram loaded successfully.</string>
     <string name="spectrogram_loading_dialog_title">Loading spectrogram…</string>
@@ -643,8 +642,8 @@
     <string name="spectrogram_preview_toggle">Show or hide the spectrum preview</string>
     <string name="spectrogram_spectrum_exporting_dialog_title">Exporting spectrum…</string>
     <string name="spectrogram_spectrum_exporting_dialog_default_message">Exporting…</string>
-    <string name="spectrogram_spectrum_export_dialog_title">Export spectra</string>
-    <string name="spectrogram_spectrum_export_dialog_message">Set names for the exported spectra:</string>
+    <string name="spectrogram_spectrum_export_dialog_title">Save spectrum</string>
+    <string name="spectrogram_spectrum_export_dialog_message">Choose the spectra and enter file names.</string>
     <string name="spectrogram_spectrum_export_bg_name_hint">Background spectrum name</string>
     <string name="spectrogram_spectrum_export_fg_name_hint">Foreground spectrum name</string>
     <string name="spectrogram_spectrum_export_bg_name_default">background</string>
@@ -698,10 +697,11 @@
         \tSpectrogram display mode (opens by tapping <annotation foreground="parameter">Change</annotation> when spectrum change mode is disabled; a long tap on Change or <annotation foreground="parameter">Spectrogram</annotation> → <annotation foreground="parameter">View</annotation> opens it regardless of the setting):\n
         \t- Use a horizontal pinch to scale the spectrogram horizontally (channel/energy). Take the fingers off the screen to apply a pinch.\n
         \t- Use a vertical pinch to scale the spectrogram vertically (time). Take the fingers off the screen to apply a pinch.\n
-        \t- Use a left/right swipe along the energy/channel axis of the spectrogram to shift the spectrogram left/right.\n
-        \t- Use an up/down swipe along the time axis of the spectrogram to shift the spectrogram up/down.\n
+        \t- Drag the spectrogram vertically or horizontally. Tap a group to open an original row.\n
+        \t- Choose Time → Show full recording to zoom out. Tap the row range to jump to a row.\n
+        \t- Tap Color to see the scale limits or fit them to the visible rows.\n
         \t- Use a double tap to select linear, quadratic or logarithmic mode for displaying the value (color) scale of the spectrogram (also in the <annotation foreground="parameter">Scale</annotation> menu).\n
-        \t- Use a long tap to switch color palette of the spectrogram (also in the <annotation foreground="parameter">Palette</annotation> menu).\n
+        \t- Hold the spectrogram and drag vertically to select a slice. Use the <annotation foreground="parameter">Palette</annotation> menu to change the colors. See section 8 for slices and baselines.\n
         \n
     </string>
     <string name="help_text_part2"><big><annotation foreground="caption">2. Spectra output:</annotation></big>\n
@@ -840,8 +840,17 @@
         \tA delta is the difference between two subsequent states of the collected spectrum. A spectrogram is a list consisting of a sequence of deltas of the collected spectrum. Thus, a spectrogram allows one to study the dynamics of spectrum change over time.\n
         \t- To save a spectrogram with a specified time interval (delta duration), set the recording interval to a value greater than zero in the <annotation foreground="parameter">Save delta every N sec</annotation> parameter of <annotation foreground="parameter">Spectrogram</annotation> - <annotation foreground="parameter">Settings</annotation>. A new spectrogram is started each time a spectrum recording begins. The spectrogram file name has the template Spectrogram-"spectrum-description"-"date_time-of-recording-start".txt\n
         \t- You can view the currently recording spectrogram using the <annotation foreground="parameter">View</annotation> command in the <annotation foreground="parameter">Spectrogram</annotation> submenu. The first line of the spectrogram appears once the first recording interval elapses.\n
-        \t- You can view a previously recorded spectrogram using the command <annotation foreground="parameter">Load from…</annotation> in the submenu <annotation foreground="parameter">Spectrogram</annotation>.\n
+        \t- Choose <annotation foreground="parameter">Open spectrogram…</annotation> in the <annotation foreground="parameter">Spectrogram</annotation> menu. You can select ASWF and TXT files together. The app converts TXT to ASWF and keeps the original file. When the same device is connected and acquisition is stopped, <annotation foreground="parameter">Continue recording…</annotation> appears for compatible recordings.\n
         \t- In the spectrogram window the menu lets you choose the color palette, the value (color) scale and whether to show the background spectrum. These settings are kept after the program restarts.\n
+        \t- Tap <annotation foreground="parameter">Slice</annotation> and drag vertically across the time interval on the spectrogram. Lift your finger to set the boundaries. Use <annotation foreground="parameter">Baseline</annotation> the same way to mark an interval without the event. Drag the amber circles to adjust the slice or the blue circles to adjust the baseline.\n
+        \t- A check mark indicates a selected interval. Tap that button to replace the interval, enter row numbers or clear just that selection. <annotation foreground="parameter">Cancel</annotation> or Back keeps the previous interval while drawing a replacement. To use the current slice as a baseline, tap <annotation foreground="parameter">Baseline</annotation> and, if needed, open <annotation foreground="parameter">Baseline options</annotation> at the top.\n
+        \t- Tap <annotation foreground="parameter">Spectrum</annotation> to view the selection. With a baseline, <annotation foreground="parameter">Slice + BG</annotation> shows both spectra, <annotation foreground="parameter">Slice − BG</annotation> shows the difference in count rates adjusted for acquisition time, and <annotation foreground="parameter">Slice</annotation> shows only the slice. Tap the slice spectrum to view it full screen. Tap again to zoom into a channel range and once more to show all channels.\n
+        \t- Tap <annotation foreground="parameter">Save</annotation> above the spectrum or the disk icon in the expanded view. Save the original slice and baseline separately or together in a BecqMoni XML file. The difference is for display only.\n
+        \t- Use <annotation foreground="parameter">Mode</annotation> to change the spectrogram display. <annotation foreground="parameter">Original</annotation> shows the mean count rate, <annotation foreground="parameter">Maxima</annotation> preserves brief spikes, and <annotation foreground="parameter">Changes</annotation> shows deviations from the baseline. Blue indicates a decrease, warm colors an increase, and gray unavailable data. Without a selected baseline the app uses the first tenth of the rows, limited to the first file.\n
+        \t- To track the count rate within a range, open <annotation foreground="parameter">Charts…</annotation>, select <annotation foreground="parameter">Count rate in a band (cps)</annotation> and tap <annotation foreground="parameter">OK</annotation>. Choose original channels or energy in keV and enter both limits. Tap the band chart itself to edit the range. Energy requires calibration. <annotation foreground="parameter">All channels</annotation> shows the total count rate.\n
+        \t- Use <annotation foreground="parameter">Mode</annotation> → <annotation foreground="parameter">Show rate chart on the right</annotation> to display the mean rate and peaks for all channels. Tap the blue curve to select a group of rows or an orange peak for its source row. <annotation foreground="parameter">Peak on screen</annotation> opens the strongest visible peak at ×1.\n
+        \t- Tap the numbers below the right chart to edit the scale limits. Drag horizontally or pinch to change the scale. Double tap to restore automatic scaling. Tap // on the time axis to check the duration of a pause.\n
+        \t- Tap <annotation foreground="parameter">Events</annotation> to search for brief spikes and gradual increases in individual bands. The search runs on request. Select a result to inspect the corresponding interval.\n
         \t- The <annotation foreground="parameter">Clear screen</annotation> command clears the spectrogram. While recording you can clear completed segments only (<annotation foreground="parameter">Clear completed only</annotation>) or everything and restart the recording (<annotation foreground="parameter">Clear all and restart</annotation>).\n
         \t- If GPS coordinates are recorded in the spectrogram, it can be shown on a map with <annotation foreground="parameter">View on map</annotation>.\n
         \t- To record spectrogram data 24/7, there is an option <annotation foreground="parameter">New spectrogram file at midnight</annotation> in <annotation foreground="parameter">Spectrogram</annotation> - <annotation foreground="parameter">Settings</annotation>, which allows you to limit the size of the recorded files.\n

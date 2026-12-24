@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spg_band_dialog_title">CPS graph range</string>
+    <string name="spg_band_explanation">The CPS graph uses counts from this interval of the original spectrum.</string>
+    <string name="spg_band_channels">Original channels (0–%1$d)</string>
+    <string name="spg_band_no_calibration">No energy calibration is available in this recording. Select original channels instead.</string>
+    <string name="spg_band_lower">Lower limit</string>
+    <string name="spg_band_upper">Upper limit</string>
+    <string name="spg_band_all_channels">Use all channels · 0–%1$d</string>
+    <string name="spg_band_apply">Apply</string>
+    <string name="spg_band_invalid_number">Enter a valid number.</string>
+    <string name="spg_band_invalid_order">The upper limit must be at least the lower limit.</string>
+    <string name="spg_band_invalid_channels">Enter whole channel numbers from 0 to %1$d.</string>
+    <string name="spg_band_edit">Edit</string>
+    <string name="spg_band_edit_action">Edit CPS graph range</string>
+    <string name="spg_band_accessibility">CPS graph range %1$s to %2$s %3$s. Use the edit action to change it.</string>
+</resources>

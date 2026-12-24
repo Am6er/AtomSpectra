@@ -82,6 +82,8 @@ final class SpectrogramArchive {
 
     String id = java.util.UUID.randomUUID().toString();
     volatile boolean live;
+    // UI-thread only, scoped to this open recording. Never persisted with the measurement.
+    SpectrogramSearchDialog.State search;
     volatile IOException failure;
     volatile int progress = -1;
     void awaitVerified(CancellationToken token) throws IOException {
@@ -150,7 +152,7 @@ final class SpectrogramArchive {
     void releaseImports() {
         lifetime.cancel();
         for (Part part : parts) {
-            if (part.owned) SpectrogramStorage.release(part.file);
+            if (part.owned || SpectrogramCatalog.retained(part.file)) SpectrogramStorage.release(part.file);
         }
     }
 

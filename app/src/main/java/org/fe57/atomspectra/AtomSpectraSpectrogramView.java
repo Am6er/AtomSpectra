@@ -205,6 +205,26 @@ public class AtomSpectraSpectrogramView extends View {
     private float COLOR_BAR_MARGIN_TOP_DP = 4f;
 
     private int POINT_SIZE_PX = POINT_SIZE_DP;
+    private int lineHeight = 1;
+    private float displayLineHeight = 1;
+    private boolean fitChannels;
+
+    private boolean reading;
+
+    void setReading(boolean value) {
+        if (reading == value) return;
+        reading = value;
+        setEnabled(!value);
+        invalidate();
+    }
+
+    boolean fitsStoredLines(int lines) {
+        return lines <= spectrogramPlotHeightPx(getHeight());
+    }
+
+    int linesPerScreen() {
+        return Math.max(1, spectrogramPlotHeightPx(getHeight()) / Math.max(1, POINT_SIZE_PX));
+    }
     private int TIME_AXIS_WIDTH_PX = (int) TIME_AXIS_WIDTH_DP;
     private int TIMESTAMP_MARGIN_LEFT_PX = (int) TIMESTAMP_MARGIN_LEFT_DP;
     private int TEXT_FONT_SIZE_PX = (int) TEXT_FONT_SIZE_DP;
@@ -219,7 +239,6 @@ public class AtomSpectraSpectrogramView extends View {
     private int COLOR_BAR_HEIGHT_PX = (int) COLOR_BAR_HEIGHT_DP;
     private int COLOR_BAR_MARGIN_TOP_PX = (int) COLOR_BAR_MARGIN_TOP_DP;
 
-    private int TIMESTAMP_EACH_BINS = 25;
 
     // gap band appearance
     private static final int GAP_BAND_COLOR = 0xFF000000;
@@ -235,9 +254,12 @@ public class AtomSpectraSpectrogramView extends View {
     public static final int HANDLE_COLOR_BAR_MIN = 5;
     public static final int HANDLE_COLOR_BAR_MAX = 6;
 
-    private static final int HANDLE_COLOR_BG = 0xFF44E044; // green
-    private static final int HANDLE_COLOR_FG = Color.WHITE;
-    private static final int GUIDE_LINE_ALPHA = 110;
+    private static final int HANDLE_COLOR_BG = 0xff70baff;
+    private boolean pickingBackground;
+    private boolean signed;
+    private SpectrogramFrame displayFrame;
+    private final SpectrogramRatePlot ratePlot = new SpectrogramRatePlot(this);
+    private static final int HANDLE_COLOR_FG = 0xffffcc66;
 
     // cps data
     private AtomSpectraSpectrogramData.Snapshot snapshot = null; // data currently rendered, selection indices refer to it
@@ -270,7 +292,7 @@ public class AtomSpectraSpectrogramView extends View {
 
     // pre-calculated virtual layout, as all segments be rendered into plain image without virtual scroll
     // answers if current virtual row belongs to segment or gap (and which exactly)
-    private static final class VirtualRowMeta {
+    static final class VirtualRowMeta {
         final int segmentIndex; // references segmentsData[segmentIndex]
         final int segmentRowBinIndex; // references segmentsBinData[segmentIndex][segmentRowBinIndex]
         final int gapIndex; // references gapsMeta[gapIndex]
@@ -317,6 +339,313 @@ public class AtomSpectraSpectrogramView extends View {
     private int draggingSelectionHandle = HANDLE_NONE;
     private int verticalOffsetPx = 0;
     private int horizontalOffsetPx = 0;
+    private final android.widget.OverScroller inertia = new android.widget.OverScroller(getContext());
+    private android.view.VelocityTracker velocity;
+    private int flingY;
+    private int deferredFling, lastFlingStep;
+    private long deferredSince;
+    private int previewLine, savedOffset;
+    private boolean savedFollow;
+    private int selectionLines;
+    private boolean fitSelectionOnLayout;
+    private SelectionBound previewCenter;
+    private long restoredCenter = -1;
+
+    void restoreOnLayout(long center, boolean showSelection) {
+        restoredCenter = center;
+        fitSelectionOnLayout = showSelection;
+    }
+
+    void previewVisibilityChanged(boolean show) {
+        stopMotion();
+        fitSelectionOnLayout = show;
+        if (show) previewCenter = captureViewportCenterAnchor();
+    }
+
+    int linePixels() { return Math.max(1, lineHeight); }
+
+    boolean scrollingTime() {
+        return isDragging && !lockVerticalMove || !inertia.isFinished() || deferredFling != 0;
+    }
+
+    void stopMotion() {
+        inertia.forceFinished(true);
+        deferredFling = lastFlingStep = 0;
+        deferredSince = 0;
+        if (velocity != null) velocity.recycle();
+        velocity = null;
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        endPinch();
+        cancelSlice();
+        stopMotion();
+        super.onDetachedFromWindow();
+    }
+
+    @Override public void computeScroll() {
+        if (!drawableWindow || !inertia.computeScrollOffset() && deferredFling == 0) return;
+        int y = inertia.getCurrY();
+        int step = y - flingY + deferredFling;
+        flingY = y;
+        if (step != 0) {
+            int move = coastStep(step);
+            if (move == 0) return;
+            deferredFling = step - move;
+            lastFlingStep = Math.abs(move);
+            scrollTime(move);
+        }
+        postInvalidateOnAnimation();
+    }
+
+    // Only the inertial tail can slow down. Direct finger movement and the true
+    // ends of the recording keep their usual semantics. Carry unused distance
+    // over to the next page, limiting acceleration when the back buffer arrives.
+    private int coastStep(int step) {
+        if (!fileGestures() || spectrumBinning > 2) return step;
+        long now = android.os.SystemClock.uptimeMillis();
+        int limit = Math.abs(step);
+        if (deferredFling != 0) limit = Math.min(limit, lastFlingStep + Math.max(2, lineHeight));
+        if (step < 0 ? snapshot.firstRow() > 0
+                : snapshot.firstRow() + snapshot.rowCount() < snapshot.totalRows()) {
+            int remaining = step < 0 ? verticalOffsetPx :
+                    (virtualRowsMeta.length - spectrogramPlotHeightPx(getHeight()) / lineHeight)
+                            * lineHeight - verticalOffsetPx;
+            // Leave roughly twelve frames for a pending read before hitting the edge.
+            if (remaining <= lineHeight && deferredSince != 0 && now - deferredSince > 450) {
+                inertia.forceFinished(true);
+                deferredFling = 0;
+                deferredSince = 0;
+                return 0;
+            }
+            limit = Math.min(limit, Math.max(1, remaining / 12));
+        }
+        if (limit == Math.abs(step)) deferredSince = 0;
+        else if (deferredSince == 0) deferredSince = now;
+        return step < 0 ? -limit : limit;
+    }
+
+    private void scrollTime(int dy) {
+        previewCenter = null;
+        int before = verticalOffsetPx;
+        verticalOffsetPx += dy;
+        updateViewport();
+        if (stateChangedListener != null)
+            stateChangedListener.onTimePan(dy, dy - (verticalOffsetPx - before));
+        invalidate();
+    }
+
+    // Temporarily change only the projection of known groups. The old page is
+    // authoritative for selection/export until the requested scale is ready.
+    void previewZoom(int scale, SelectionBound anchor, boolean fromPinch) {
+        if (anchor == null || !drawableWindow || virtualRowsMeta.length == 0) return;
+        if (fromPinch) {
+            // Keep the floating-point projection until the worker publishes the next scale.
+            pinchX = false;
+            pinchFactor = projectedGroupHeight(scale) / displayLineHeight;
+            invalidate();
+            return;
+        }
+        int px = Math.max(1, Math.round(POINT_SIZE_PX * (float) spectrumBinning / scale));
+        if (px == lineHeight || px > 16 * POINT_SIZE_PX
+                || (long) px * virtualRowsMeta.length < spectrogramPlotHeightPx(getHeight())) return;
+        savedOffset = verticalOffsetPx;
+        savedFollow = autoScroll;
+        previewLine = px;
+        centerOn(anchor);
+    }
+
+    void clearZoomPreview() {
+        if (!pinching && !pinchX && pinchFactor != 1) endPinch();
+        if (previewLine == 0) return;
+        previewLine = 0;
+        verticalOffsetPx = savedOffset;
+        autoScroll = savedFollow;
+        updateViewport();
+        invalidate();
+    }
+
+    private void fitSelectedInterval() {
+        selectionLines = 0;
+        if (!drawableWindow || snapshot == null || boundViewState == null
+                || !boundViewState.fgSelected && !boundViewState.bgSelected) return;
+        SelectionBound left = boundViewState.fgSelected ? fgLeftHandleRow : bgLeftHandleRow;
+        SelectionBound right = boundViewState.fgSelected ? fgRightHandleRow : bgRightHandleRow;
+        if (left == null || right == null || snapshot.outside(left) || snapshot.outside(right)) return;
+        long lo = snapshot.globalRow(left), hi = snapshot.globalRow(right);
+        long first = snapshot.globalRow(visibleStartRow), last = snapshot.globalRow(visibleEndRow);
+        if (Math.min(lo, hi) >= first && Math.max(lo, hi) <= last) return;
+        selectionLines = Math.abs(virtualIndex(left) - virtualIndex(right)) + 3;
+        centerOn(snapshot.atRow(lo + (hi - lo) / 2));
+    }
+
+    // A pinch only changes the projection of the current immutable page. The
+    // selected source rows and the frame used for export stay untouched.
+    private float pinchSpan, pinchFocus, pinchFactor = 1;
+    private boolean pinchX, pinching, pinchTail;
+    private float projectedOffset = Float.NaN;
+    private android.animation.ValueAnimator channelSnap;
+
+    boolean fileGestures() {
+        return snapshot != null && snapshot.source != null && !snapshot.source.live;
+    }
+
+    private float plotWidth() {
+        return Math.max(1, getWidth()-TIME_AXIS_WIDTH_PX-PADDING_RIGHT_PX);
+    }
+
+    private float startChannelBin() {
+        // A coarse manual group can already show the whole spectrum. Start the
+        // gesture at its displayed scale, even when each group spans many pixels.
+        float fit = snapshot.channelCount() / Math.max(1f, (float)Math.floor(plotWidth()/POINT_SIZE_PX));
+        return fitChannels ? fit : Math.min(fit, channelBinning);
+    }
+
+    private float columnOrigin() {
+        return firstColumn + (horizontalOffsetPx % POINT_SIZE_PX) / (float) POINT_SIZE_PX;
+    }
+
+    int channelBinAt(float x) {
+        float fraction = (x - TIME_AXIS_WIDTH_PX) / plotWidth();
+        int column = (int) (columnOrigin() + fraction * (lastColumn - firstColumn + 1));
+        return Math.max(firstColumn, Math.min(column, (snapshot.channelCount() - 1) / channelBinning));
+    }
+
+    private float pinchColumnStart(float span) {
+        float count = (snapshot.channelCount()+channelBinning-1)/channelBinning;
+        float oldSpan = lastColumn-firstColumn+1;
+        return Math.max(0, Math.min(count-span, columnOrigin() + (oldSpan-span)*pinchFocus));
+    }
+
+    void endPinch() {
+        if (channelSnap != null) {
+            channelSnap.cancel();
+            channelSnap = null;
+        }
+        pinching = false;
+        pinchFactor = 1;
+        invalidate();
+    }
+
+    // Keep the focus fixed while settling onto a supported channel group.
+    // The worker prepares that group in parallel with this short transition.
+    private void snapChannels(float factor) {
+        if (Math.abs(factor - pinchFactor) < .04f * factor) return;
+        channelSnap = android.animation.ValueAnimator.ofFloat(pinchFactor, factor);
+        channelSnap.setDuration(100);
+        channelSnap.addUpdateListener(animation -> {
+            pinchFactor = (float) animation.getAnimatedValue();
+            invalidate();
+        });
+        channelSnap.start();
+    }
+
+    boolean snappingChannels() {
+        return channelSnap != null && channelSnap.isRunning();
+    }
+
+    private void beginPinch(MotionEvent e) {
+        endPinch();
+        stopMotion();
+        isDragging = false;
+        draggingSelectionHandle = draggingColorBarHandle = HANDLE_NONE;
+        if (stateChangedListener != null) stateChangedListener.onStopPan();
+        float dx = Math.abs(e.getX(1)-e.getX()), dy = Math.abs(e.getY(1)-e.getY());
+        pinchX = dx > dy;
+        pinchSpan = Math.max(1, Math.max(dx, dy));
+        float focus = pinchX ? ((e.getX()+e.getX(1))/2 - TIME_AXIS_WIDTH_PX)/plotWidth()
+                : ((e.getY()+e.getY(1))/2 - PADDING_TOP_PX)/spectrogramPlotHeightPx(getHeight());
+        pinchFocus = Math.max(0, Math.min(1, focus));
+        pinchFactor = 1;
+        pinching = true;
+    }
+
+    private void movePinch(MotionEvent e) {
+        float span = pinchX ? Math.abs(e.getX(1)-e.getX()) : Math.abs(e.getY(1)-e.getY());
+        float factor = Math.max(.125f, Math.min(8, span/pinchSpan));
+        if (pinchX) {
+            float count = (snapshot.channelCount()+channelBinning-1)/channelBinning;
+            pinchFactor = Math.max((lastColumn-firstColumn+1)/count, Math.min(startChannelBin(), factor));
+        } else {
+            pinchFactor = Math.min(spectrumBinning, factor);
+        }
+        invalidate();
+    }
+
+    // Fit mode may stretch a small number of groups to fill the plot. A detail
+    // page uses the normal row pitch. Use it for both the anchor and preview.
+    private float projectedGroupHeight(int next) {
+        float pitch = POINT_SIZE_PX * (float) spectrumBinning / next;
+        return Math.max(pitch, (float) spectrogramPlotHeightPx(getHeight()) / virtualRowsMeta.length);
+    }
+
+    boolean canReplayZoomTouch(int next) {
+        // A very large zoom-out can expose rows outside the available page.
+        // The temporary image then has a different pitch or origin. Never apply
+        // coordinates from that image to the new data.
+        if (!drawableWindow || virtualRowsMeta.length == 0 || !gapsMeta.isEmpty()) return false;
+        int height = spectrogramPlotHeightPx(getHeight());
+        float pitch = POINT_SIZE_PX * (float) spectrumBinning / next;
+        float remaining = pitch * virtualRowsMeta.length - height;
+        if (remaining < 0) return false;
+        float offset = timeOffset(pitch);
+        return (offset > 0 || snapshot.firstRow() == 0)
+                && (offset < remaining || snapshot.firstRow() + snapshot.rowCount() == snapshot.totalRows());
+    }
+
+    private float timeOffset(float height) {
+        int plot = spectrogramPlotHeightPx(getHeight());
+        float anchor = (verticalOffsetPx + pinchFocus*plot)/displayLineHeight;
+        return Math.max(0, Math.min(virtualRowsMeta.length*height-plot, anchor*height-pinchFocus*plot));
+    }
+
+    private void finishPinch() {
+        pinching = false;
+        if (pinchFactor > .92f && pinchFactor < 1.08f || stateChangedListener == null) {
+            endPinch();
+            return;
+        }
+        if (pinchX) {
+            int visible = Math.max(1, (int)plotWidth()/POINT_SIZE_PX);
+            int next = channelGroup(snapshot.channelCount(), visible, startChannelBin()/pinchFactor);
+            float span = next == 0 ? snapshot.channelCount() : visible * next;
+            snapChannels(startChannelBin() * visible / span);
+            boolean alreadyFull = (long) visible * channelBinning >= snapshot.channelCount();
+            if (next == (fitChannels ? 0 : channelBinning) || next == 0 && alreadyFull) {
+                if (!snappingChannels()) endPinch();
+                return;
+            }
+            int offset = next == 0 ? 0 : Math.round(pinchColumnStart(span/channelBinning)*channelBinning/next);
+            stateChangedListener.onChannelPinch(next, offset*POINT_SIZE_PX);
+        } else {
+            int lines = Math.max(1, Math.min(linesPerScreen(), SpectrogramMemory.rows()));
+            long fit = 1 + (snapshot.totalRows() - 1) / lines;
+            int limit = (int) Math.min(SpectrogramUIViewState.MAX_SBIN, Math.max(fit, spectrumBinning));
+            int next = Math.max(1, Math.min(limit, Math.round(spectrumBinning/pinchFactor)));
+            if (next == spectrumBinning) { endPinch(); return; }
+            float h = projectedGroupHeight(next);
+            int center = (int)((timeOffset(h)+spectrogramPlotHeightPx(getHeight())*.5f)/h);
+            SelectionBound anchor = nearestAnchor(center);
+            long focus = anchor == null ? -1 : snapshot.globalRow(anchor);
+            endPinch();
+            stateChangedListener.onTimePinch(next, focus);
+        }
+    }
+
+    static int channelGroup(int columns, int visible, float requested) {
+        float fit = (float)columns/visible;
+        int group = 0;
+        float distance = Math.abs(fit-requested);
+        for (int bin : SpectrogramUIViewState.cbinValues()) {
+            float delta = Math.abs(bin-requested);
+            if (bin < fit && delta < distance) {
+                group = bin;
+                distance = delta;
+            }
+        }
+        return group;
+    }
+
     private float lastTouchY;
     private float lastTouchX;
     private boolean isDragging;
@@ -406,6 +735,9 @@ public class AtomSpectraSpectrogramView extends View {
     private String statusLabel = "";
     private String rowCountLabel = "";
     private final Paint acquisitionPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private Paint axisPaint, channelCaptionPaint;
+    private final Paint erasePaint = new Paint();
+    private String channelCaption;
 
     private final int[] tilePixels = new int[TILE * TILE];
 
@@ -414,8 +746,16 @@ public class AtomSpectraSpectrogramView extends View {
 
     public interface OnSpectrogramStateChangedListener {
         void onRowSelectionChanged();
+        default void onSliceChanged() {}
         default void onViewportChanged() {}
-        default void onTimePan(int dy) {}
+        default void onTimePan(int dy, int overflow) {}
+        default void onStopPan() {}
+        default void onTimePinch(int group, long focus) {}
+        default void onChannelPinch(int group, int offset) {}
+        default void onColorChanged() {}
+        default void onRateSelection(long first, long last) {}
+        default void onRateAxis(boolean peak) {}
+        default void onBandSelection(int from, int to) {}
 
         void onVisibleChannelsChanged(int startChannel, int endChannel);
     }
@@ -473,10 +813,10 @@ public class AtomSpectraSpectrogramView extends View {
     public SelectionBound getVisibleStartRow() { return visibleStartRow; }
     public SelectionBound getVisibleEndRow() { return visibleEndRow; }
     public SelectionBound rowAt(float y) {
-        if (virtualRowsMeta == null || virtualRowsMeta.length == 0 || visibleStartRow == null || visibleEndRow == null) return null;
+        if (previewLine != 0 || virtualRowsMeta == null || virtualRowsMeta.length == 0 || visibleStartRow == null || visibleEndRow == null) return null;
         // Taps report actual rows. Only drag handles snap to the nearest row in a gap.
-        if (y < PADDING_TOP_PX || y >= spectrogramPlotBottomYpx(getHeight()) || POINT_SIZE_PX <= 0) return null;
-        int index = ((int) (y - PADDING_TOP_PX) + snappedVerticalOffsetPx()) / POINT_SIZE_PX;
+        if (y < PADDING_TOP_PX || y >= spectrogramPlotBottomYpx(getHeight()) || lineHeight <= 0) return null;
+        int index = (int) ((y - PADDING_TOP_PX + snappedVerticalOffsetPx()) / displayLineHeight);
         if (index >= virtualRowsMeta.length || virtualRowsMeta[index].gapIndex >= 0) return null;
         VirtualRowMeta meta = virtualRowsMeta[index];
         SelectionBound hit = new SelectionBound(meta.segmentIndex, timeBinStart(meta));
@@ -488,9 +828,20 @@ public class AtomSpectraSpectrogramView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        if (reading || !drawableWindow) canvas.drawColor(Color.BLACK);
+        if (reading) {
+            Paint paint = newAxisPaint();
+            paint.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText(getResources().getString(R.string.spg_preparing), getWidth() / 2f, getHeight() / 2f, paint);
+            return;
+        }
         if (drawableWindow) drawWindow(canvas);
         else renderEmptyView(canvas, getWidth(), getHeight());
-        drawAcquisitionLabels(canvas);
+        if (snapshot == null || snapshot.source == null || snapshot.source.live) drawAcquisitionLabels(canvas);
+        else if (drawableWindow) {
+            canvas.drawText(channelCaption, dpToPx(3),
+                    axisLabelYpx(channelAxisBaselineYpx(getHeight())), channelCaptionPaint);
+        }
     }
 
     @Override
@@ -498,7 +849,19 @@ public class AtomSpectraSpectrogramView extends View {
         super.onLayout(changed, left, top, right, bottom);
 
         if (changed) {
-            this.updateViewport();
+            updateViewport();
+            if (restoredCenter >= 0 && drawableWindow && snapshot != null) {
+                long center = restoredCenter;
+                restoredCenter = -1;
+                if (!boundViewState.fitTime) centerOn(snapshot.atRow(center));
+            }
+            if (fitSelectionOnLayout) {
+                fitSelectionOnLayout = false;
+                fitSelectedInterval();
+            } else if (previewCenter != null && boundViewState != null && !boundViewState.previewVisible) {
+                centerOn(previewCenter);
+                previewCenter = null;
+            }
         }
     }
 
@@ -509,30 +872,235 @@ public class AtomSpectraSpectrogramView extends View {
                 && y >= PADDING_TOP_PX;
     }
 
+    // Keep edits separate from the committed selection until ACTION_UP. Paging,
+    // a second finger, and an interrupted gesture must never export a draft.
+    private SpectrogramSlice slice;
+    private boolean armed, movedHandle, edgeScheduled;
+    private int traceFirst = -1, traceLast;
+    private float dragY, grabOffset;
+    private long consumedDown = -1;
+    private final Runnable hold = () -> beginSlice(true);
+    private final Runnable edgeScroll = new Runnable() {
+        @Override public void run() {
+            edgeScheduled = false;
+            if (slice == null || !drawableWindow || reading || previewLine != 0) return;
+            int margin = dpToPx(18);
+            float distance = dragY < PADDING_TOP_PX + margin ? dragY - PADDING_TOP_PX - margin
+                    : Math.max(0, dragY - spectrogramPlotBottomYpx(getHeight()) + margin);
+            if (distance == 0 || distance < 0 && snapshot.globalRow(visibleStartRow) == 0
+                    || distance > 0 && snapshot.globalRow(visibleEndRow) == snapshot.totalRows() - 1) return;
+            int speed = Math.max(1, Math.min(dpToPx(8), Math.round(Math.abs(distance) / 5)));
+            scrollTime(distance < 0 ? -speed : speed);
+            moveSlice();
+        }
+    };
+
+    boolean sliceArmed() { return armed; }
+    boolean pickingBackground() { return pickingBackground; }
+    boolean drawingSlice() { return slice != null; }
+    boolean consumedSliceTouch(MotionEvent e) { return consumedDown == e.getDownTime(); }
+    boolean sliceTarget(MotionEvent e) {
+        if (armed || ratePlot.contains(e.getX(), e.getY())) return true;
+        int h = pickNearestHandle(e.getX(), e.getY());
+        return h == HANDLE_FG_LEFT || h == HANDLE_FG_RIGHT || h == HANDLE_BG_LEFT || h == HANDLE_BG_RIGHT;
+    }
+
+    void armSlice(boolean background) {
+        if (snapshot == null || snapshot.source == null || reading || previewLine != 0) return;
+        stopMotion();
+        if (stateChangedListener != null) stateChangedListener.onStopPan();
+        pickingBackground = background;
+        armed = true;
+        sliceChanged();
+    }
+
+    void cancelSlice() {
+        removeCallbacks(hold);
+        removeCallbacks(edgeScroll);
+        edgeScheduled = false;
+        if (slice == null && !armed) return;
+        if (slice != null && stateChangedListener != null) stateChangedListener.onStopPan();
+        slice = null;
+        armed = false;
+        pickingBackground = false;
+        sliceChanged();
+    }
+
+    private void sliceChanged() {
+        invalidate();
+        if (stateChangedListener != null) stateChangedListener.onSliceChanged();
+    }
+
+    long sliceFirst() {
+        return regionEdge(false, true);
+    }
+
+    long sliceLast() {
+        return regionEdge(false, false);
+    }
+
+    long regionEdge(boolean bg, boolean first) {
+        if (slice != null && bg == pickingBackground) return first ? slice.first : slice.last;
+        if (snapshot == null || boundViewState == null || (bg
+                ? !boundViewState.bgSelected || !backgroundHandlesVisible : !boundViewState.fgSelected)) return -1;
+        long a = snapshot.globalRow(bg ? bgLeftHandleRow : fgLeftHandleRow);
+        long b = snapshot.globalRow(bg ? bgRightHandleRow : fgRightHandleRow);
+        return first ? Math.min(a, b) : Math.max(a, b);
+    }
+
+    long sliceTime(long global, boolean start) {
+        SelectionBound row = snapshot.atRow(global);
+        return row == null ? 0 : segmentsData.get(row.segmentIndex).boundaryTime(row.rowIndex, start);
+    }
+
+    private long downTime;
+    private void beginSlice(boolean vibrate) {
+        if (snapshot == null || snapshot.source == null || reading || previewLine != 0 || !drawableWindow) return;
+        SelectionBound row = rowAt(lastTouchY);
+        if (row == null) return;
+        stopMotion();
+        if (stateChangedListener != null) stateChangedListener.onStopPan();
+        consumedDown = downTime;
+        armed = false;
+        dragY = lastTouchY;
+        grabOffset = 0;
+        slice = new SpectrogramSlice(snapshot.globalRow(row), snapshot.globalRow(ceilBoundToRowBinEnd(row)), true, false);
+        traceFirst = -1;
+        if (!pickingBackground && boundViewState.bgSelected && backgroundHandlesVisible) {
+            int start = channelBinAt(lastTouchX) * channelBinning;
+            AtomSpectraSpectrogramData.SegmentData s = segmentsData.get(row.segmentIndex);
+            int size = s.getSpectrogram().get(s.stored(row.rowIndex)).length;
+            if (start >= 0 && start < size) {
+                traceFirst = start == 0 ? 0 : snapshot.originalChannel(row.segmentIndex, row.rowIndex, start-1)+1;
+                traceLast = snapshot.originalChannel(row.segmentIndex, row.rowIndex, start+channelBinning-1);
+                if (boundViewState.hideLast && traceLast > 0 && start+channelBinning >= size) traceLast--;
+            }
+        }
+        if (vibrate) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        sliceChanged();
+    }
+
+    private void moveSlice() {
+        SelectionBound row = touchYToBinStartRow(dragY);
+        if (row == null) return;
+        long first = slice.first, last = slice.last;
+        slice.move(snapshot.globalRow(row), snapshot.globalRow(ceilBoundToRowBinEnd(row)));
+        if (first != slice.first || last != slice.last) sliceChanged();
+        // Frequent MOVE events must not continually postpone the next scroll frame.
+        if (!edgeScheduled && (dragY < PADDING_TOP_PX + dpToPx(18)
+                || dragY > spectrogramPlotBottomYpx(getHeight()) - dpToPx(18))) {
+            edgeScheduled = true;
+            postOnAnimation(edgeScroll);
+        }
+    }
+
+    private void finishSlice() {
+        boolean describeBand = slice.creating && !pickingBackground && traceFirst >= 0 && traceLast >= traceFirst;
+        removeCallbacks(edgeScroll);
+        edgeScheduled = false;
+        if (stateChangedListener != null) stateChangedListener.onStopPan();
+        SelectionBound start = snapshot.project(slice.first), end = snapshot.project(slice.last);
+        slice = null;
+        armed = false;
+        if (start != null && end != null) {
+            if (pickingBackground) {
+                if (!boundViewState.backgroundVisible)
+                    boundViewState.setBackgroundVisible(true, PrefHelper.getASSharedPreferences(getContext()));
+                bgLeftHandleRow = start;
+                bgRightHandleRow = end;
+            } else {
+                fgLeftHandleRow = start;
+                fgRightHandleRow = end;
+            }
+            boundViewState.selectRegion(pickingBackground);
+            pickingBackground = false;
+            syncSelectionToViewState();
+            if (stateChangedListener != null) stateChangedListener.onRowSelectionChanged();
+            if (describeBand && stateChangedListener != null) stateChangedListener.onBandSelection(traceFirst, traceLast);
+        } else pickingBackground = false;
+        sliceChanged();
+    }
+
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) pinchTail = false;
+        if (pinchTail) return true;
+        if (action != MotionEvent.ACTION_MOVE) removeCallbacks(hold);
+        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) cancelSlice();
+        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_DOWN && pinchFactor != 1) {
+            if (!pinching && stateChangedListener != null) stateChangedListener.onStopPan();
+            endPinch();
+        }
+        if (reading || previewLine != 0) return true;
+        if (ratePlot.touch(event)) return true;
         if (segmentsBinData == null || segmentsBinData.isEmpty()) {
             return super.onTouchEvent(event);
         }
 
+        if (drawableWindow && fileGestures()) {
+            if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() == 2) {
+                beginPinch(event);
+                return true;
+            }
+            if (pinching) {
+                if (action == MotionEvent.ACTION_MOVE && event.getPointerCount() == 2) movePinch(event);
+                if (action == MotionEvent.ACTION_POINTER_UP && event.getPointerCount() == 2) {
+                    movePinch(event);
+                    pinchTail = true;
+                    finishPinch();
+                }
+                return true;
+            }
+        }
+        if (velocity != null) velocity.addMovement(event);
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                downTime = event.getDownTime();
+                isDragging = lockVerticalMove = lockHorizontalMove = false;
+                draggingSelectionHandle = draggingColorBarHandle = HANDLE_NONE;
+                if (stateChangedListener != null && (!inertia.isFinished() || deferredFling != 0))
+                    stateChangedListener.onStopPan();
+                stopMotion();
                 lastTouchY = event.getY();
                 lastTouchX = event.getX();
+                if (armed && isTouchInContentArea(lastTouchX, lastTouchY)) {
+                    consumedDown = downTime;
+                    beginSlice(false);
+                    return true;
+                }
 
                 // hit-test all handles with a single 2D distance metric and grab the nearest,
                 // so a selection handle clamped near the color bar isn't stolen by it
                 int hitHandle = pickNearestHandle(lastTouchX, lastTouchY);
+                if (hitHandle != HANDLE_NONE && stateChangedListener != null) stateChangedListener.onStopPan();
                 if (hitHandle == HANDLE_COLOR_BAR_MIN || hitHandle == HANDLE_COLOR_BAR_MAX) {
                     draggingColorBarHandle = hitHandle;
                     return true;
                 }
                 if (hitHandle != HANDLE_NONE) {
+                    if (snapshot.source != null) {
+                        armed = false;
+                        boolean start = isLeftHandle(hitHandle);
+                        pickingBackground = hitHandle == HANDLE_BG_LEFT || hitHandle == HANDLE_BG_RIGHT;
+                        consumedDown = downTime;
+                        slice = new SpectrogramSlice(regionEdge(pickingBackground, true),
+                                regionEdge(pickingBackground, false), false, start);
+                        movedHandle = false;
+                        grabOffset = sliceY(start ? slice.first : slice.last, start) - lastTouchY;
+                        if (!start) grabOffset -= 1;
+                        sliceChanged();
+                        return true;
+                    }
                     draggingSelectionHandle = hitHandle;
                     return true;
                 }
 
+                velocity = android.view.VelocityTracker.obtain();
+                velocity.addMovement(event);
+                if (snapshot.source != null && isTouchInContentArea(lastTouchX, lastTouchY)
+                        && rowAt(lastTouchY) != null) postDelayed(hold, 350);
                 if (lastTouchX < TIME_AXIS_WIDTH_PX) {
                     isDragging = true;
                     lockHorizontalMove = true;
@@ -542,7 +1110,27 @@ public class AtomSpectraSpectrogramView extends View {
                     lockVerticalMove = true;
                 }
                 return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                stopMotion();
+                isDragging = false;
+                draggingColorBarHandle = draggingSelectionHandle = HANDLE_NONE;
+                lockHorizontalMove = lockVerticalMove = false;
+                return true;
+            case MotionEvent.ACTION_POINTER_UP:
+                int remaining = event.getActionIndex() == 0 ? 1 : 0;
+                lastTouchX = event.getX(remaining);
+                lastTouchY = event.getY(remaining);
+                return true;
             case MotionEvent.ACTION_MOVE:
+                if (slice != null) {
+                    if (slice.creating || movedHandle || Math.abs(event.getY() - lastTouchY)
+                            >= android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop()) {
+                        movedHandle = true;
+                        dragY = event.getY() + grabOffset;
+                        moveSlice();
+                    }
+                    return true;
+                }
                 // color bar
                 if (draggingColorBarHandle != HANDLE_NONE) {
                     float fraction = touchXToColorBarFraction(event.getX());
@@ -553,9 +1141,13 @@ public class AtomSpectraSpectrogramView extends View {
                         colorBarMaxFraction = Math.max(fraction, colorBarMinFraction + 0.01f);
                         colorBarMaxFraction = Math.min(1f, colorBarMaxFraction);
                     }
-                    this.minValue = colorBarMinFraction * this.spectrogramMaxCps;
-                    this.maxValue = colorBarMaxFraction * this.spectrogramMaxCps;
+                    if (signed) {
+                        colorBarMaxFraction = Math.max(.01f, Math.min(1, Math.abs(2*fraction - 1)));
+                        colorBarMinFraction = 0;
+                    }
+                    updateColorBounds();
                     buildColorLut();
+                    if (stateChangedListener != null) stateChangedListener.onColorChanged();
                     updateViewport();
                     syncViewportToViewState();
                     invalidate();
@@ -573,33 +1165,47 @@ public class AtomSpectraSpectrogramView extends View {
                     return true;
                 }
 
-                // time/channel pan
+                // Let taps and pinch gestures win until a one-finger drag has a clear direction.
+                if (event.getPointerCount() != 1) return true;
+                if (!isDragging) {
+                    float dx = Math.abs(event.getX() - lastTouchX);
+                    float dy = Math.abs(event.getY() - lastTouchY);
+                    if (Math.max(dx, dy) < android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop())
+                        return true;
+                    isDragging = true;
+                    lockHorizontalMove = dy >= dx;
+                    removeCallbacks(hold);
+                    lockVerticalMove = !lockHorizontalMove;
+                }
                 if (isDragging) {
                     float currentY = event.getY();
                     float currentX = event.getX();
                     int dy = Math.round(lastTouchY - currentY);
                     int dx = Math.round(lastTouchX - currentX);
                     if (dy != 0 || dx != 0) {
-                        if (!lockVerticalMove) {
-                            verticalOffsetPx += dy;
-                            lastTouchY = currentY;
-                        }
-
                         if (!lockHorizontalMove) {
                             horizontalOffsetPx += dx;
-                            lastTouchX = currentX;
+                            lastTouchX -= dx;
+                            updateViewport();
+                            invalidate();
                         }
-
-                        updateViewport();
-                        syncViewportToViewState();
-                        if (dy != 0 && !lockVerticalMove && stateChangedListener != null)
-                            stateChangedListener.onTimePan(dy);
-                        invalidate();
+                        if (!lockVerticalMove && dy != 0) {
+                            lastTouchY -= dy;
+                            scrollTime(dy);
+                        }
                     }
                 }
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
+                if (slice != null) {
+                    if (slice.creating || movedHandle) {
+                        dragY = event.getY() + grabOffset;
+                        moveSlice();
+                    }
+                    finishSlice();
+                    return true;
+                }
                 if (draggingColorBarHandle != HANDLE_NONE) {
                     draggingColorBarHandle = HANDLE_NONE;
                     syncViewportToViewState();
@@ -613,9 +1219,23 @@ public class AtomSpectraSpectrogramView extends View {
                     }
                     return true;
                 }
-                if (isDragging) {
-                    syncViewportToViewState();
+                if (isDragging && lockHorizontalMove && velocity != null
+                        && event.getActionMasked() == MotionEvent.ACTION_UP) {
+                    int remainingDy = Math.round(lastTouchY - event.getY());
+                    if (remainingDy != 0) scrollTime(remainingDy);
+                    velocity.computeCurrentVelocity(1000,
+                            android.view.ViewConfiguration.get(getContext()).getScaledMaximumFlingVelocity());
+                    int speed = Math.round(-velocity.getYVelocity());
+                    // Deliberate fast flicks coast. Slow measurements stop at the finger.
+                    if (Math.abs(speed) > Math.max(dpToPx(900), android.view.ViewConfiguration
+                            .get(getContext()).getScaledMinimumFlingVelocity())) {
+                        flingY = 0;
+                        inertia.fling(0, 0, 0, speed, 0, 0, -getHeight() * 2, getHeight() * 2);
+                        postInvalidateOnAnimation();
+                    }
                 }
+                if (velocity != null) velocity.recycle();
+                velocity = null;
                 isDragging = false;
                 lockHorizontalMove = false;
                 lockVerticalMove = false;
@@ -624,7 +1244,7 @@ public class AtomSpectraSpectrogramView extends View {
         return super.onTouchEvent(event);
     }
 
-    // hit-tests every draggable handle (selection triangles + color bar min/max) with the same
+    // hit-tests every draggable handle (selection grips + color bar min/max) with the same
     // 2D distance metric and returns the nearest within HANDLE_TOUCH_RADIUS_PX, or HANDLE_NONE.
     // The returned constant is unambiguous: HANDLE_COLOR_BAR_* identify color bar handles.
     private int pickNearestHandle(float x, float y) {
@@ -632,17 +1252,26 @@ public class AtomSpectraSpectrogramView extends View {
         float bestDistSq = HANDLE_TOUCH_RADIUS_PX * HANDLE_TOUCH_RADIUS_PX;
         int bestHandle = HANDLE_NONE;
 
-        // selection handles: distance to the triangle apex
-        if (visibleStartRow != null && visibleEndRow != null && POINT_SIZE_PX > 0) {
+        // Use the rendered centre. An off-screen endpoint must not steal a swipe.
+        if (!armed && boundViewState != null && (boundViewState.fgSelected || boundViewState.bgSelected)
+                && visibleStartRow != null && visibleEndRow != null && POINT_SIZE_PX > 0) {
             int[] handles = backgroundHandlesVisible
                     ? new int[]{HANDLE_FG_LEFT, HANDLE_BG_LEFT, HANDLE_FG_RIGHT, HANDLE_BG_RIGHT}
                     : new int[]{HANDLE_FG_LEFT, HANDLE_FG_RIGHT};
             for (int handle : handles) {
+                boolean background = handle == HANDLE_BG_LEFT || handle == HANDLE_BG_RIGHT;
+                if (background ? !boundViewState.bgSelected : !boundViewState.fgSelected) continue;
                 SelectionBound row = getRowForSelectionHandle(handle);
                 if (row == null) continue;
 
-                float apexX = isLeftHandle(handle) ? TIME_AXIS_WIDTH_PX : (viewWidth - HANDLE_SIZE_PX);
-                float apexY = rowToViewportYpx(row);
+                float apexX = gripX(isLeftHandle(handle), background);
+                float apexY = gripY(rowToViewportYpx(row));
+                if (snapshot.source != null) {
+                    boolean start = isLeftHandle(handle);
+                    apexY = sliceY(regionEdge(background, start), start);
+                    if (!inPlot(apexY)) continue;
+                    apexY = gripY(apexY);
+                }
                 float dx = x - apexX;
                 float dy = y - apexY;
                 float distSq = dx * dx + dy * dy;
@@ -654,21 +1283,21 @@ public class AtomSpectraSpectrogramView extends View {
         }
 
         // color bar handles: distance to the handle position at the bar's vertical center
-        int barLeft = PADDING_RIGHT_PX;
-        int barRight = viewWidth - PADDING_RIGHT_PX;
+        int barLeft = PADDING_RIGHT_PX - ratePlot.width;
+        int barRight = viewWidth - barLeft;
         int barWidth = barRight - barLeft;
         if (barWidth > 0) {
             float barCenterY = getHeight() - COLOR_BAR_HEIGHT_PX / 2f;
             float dyBar = y - barCenterY;
 
-            float dMin = x - (barLeft + colorBarMinFraction * barWidth);
+            float dMin = x - (barLeft + barLow() * barWidth);
             float distMinSq = dMin * dMin + dyBar * dyBar;
             if (distMinSq < bestDistSq) {
                 bestDistSq = distMinSq;
                 bestHandle = HANDLE_COLOR_BAR_MIN;
             }
 
-            float dMax = x - (barLeft + colorBarMaxFraction * barWidth);
+            float dMax = x - (barLeft + barHigh() * barWidth);
             float distMaxSq = dMax * dMax + dyBar * dyBar;
             if (distMaxSq < bestDistSq) {
                 bestDistSq = distMaxSq;
@@ -680,8 +1309,8 @@ public class AtomSpectraSpectrogramView extends View {
     }
 
     private float touchXToColorBarFraction(float x) {
-        int barLeft = PADDING_RIGHT_PX;
-        int barRight = getWidth() - PADDING_RIGHT_PX;
+        int barLeft = PADDING_RIGHT_PX - ratePlot.width;
+        int barRight = getWidth() - barLeft;
         int barWidth = barRight - barLeft;
         if (barWidth <= 0) return 0f;
 
@@ -783,15 +1412,9 @@ public class AtomSpectraSpectrogramView extends View {
         }
     }
 
-    // calculates pixel coordinate of the corresponding virtual row for the given selection bound
-    // The spectrogram is blitted at whole-row granularity (virtualRowStart = verticalOffsetPx /
-    // POINT_SIZE_PX). Handles, gap lines and touch hit-testing must use this same row-snapped
-    // offset, otherwise they drift sub-row against the spectrogram while scrolling (jitter).
+    // Hit testing, axes, gaps and handles use the same pixel offset as the raster.
     private int snappedVerticalOffsetPx() {
-        if (POINT_SIZE_PX <= 0) {
-            return verticalOffsetPx;
-        }
-        return (verticalOffsetPx / POINT_SIZE_PX) * POINT_SIZE_PX;
+        return Float.isNaN(projectedOffset) ? verticalOffsetPx : Math.round(projectedOffset);
     }
 
     private int spectrogramPlotHeightPx(int viewHeight) {
@@ -806,22 +1429,35 @@ public class AtomSpectraSpectrogramView extends View {
         return spectrogramPlotBottomYpx(viewHeight);
     }
 
+    private static boolean hasAnyCalibration(AtomSpectraSpectrogramData.Snapshot snapshot) {
+        for (int i = 0; i < snapshot.getSegments().size(); i++) {
+            AtomSpectraSpectrogramData.SegmentData s = snapshot.getSegments().get(i);
+            if (s.getRowCount() > 0 && snapshot.hasCalibration(i, s.getRowCount() - 1)) return true;
+        }
+        return false;
+    }
+
     private int channelAxisBaselineYpx(int viewHeight) {
-        return spectrogramPlotBottomYpx(viewHeight) + CHANNEL_AXIS_HEIGHT_PX / 2;
+        return spectrogramPlotBottomYpx(viewHeight) + Math.max(0, CHANNEL_AXIS_HEIGHT_PX - dpToPx(20));
     }
 
     private float axisLabelYpx(float axisBaselineY) {
         return axisBaselineY + TEXT_FONT_SIZE_PX + dpToPx(3);
     }
 
-    private float rowToViewportYpx(SelectionBound row) {
+    private int virtualIndex(SelectionBound row) {
         // Sum preceding segment and gap rows, then the bin offset within the target segment.
-        int virtualRowIndex = segmentsData.get(row.segmentIndex).timeBin(row.rowIndex, spectrumBinning);
+        int bin = segmentsData.get(row.segmentIndex).timeBin(row.rowIndex, spectrumBinning);
+        int virtualRowIndex = Math.max(0, Math.min(segmentsBinData.get(row.segmentIndex).size() - 1, bin));
         for (int s = 0; s < row.segmentIndex; s++) {
             virtualRowIndex += segmentsBinData.get(s).size() + gapsMeta.get(s).heightRows;
         }
 
-        float y = PADDING_TOP_PX + (virtualRowIndex * POINT_SIZE_PX - snappedVerticalOffsetPx()) + POINT_SIZE_PX / 2f;
+        return virtualRowIndex;
+    }
+
+    private float rowToViewportYpx(SelectionBound row) {
+        float y = PADDING_TOP_PX + (virtualIndex(row) * displayLineHeight - snappedVerticalOffsetPx()) + displayLineHeight / 2f;
         if (y < PADDING_TOP_PX) {
             y = PADDING_TOP_PX;
         }
@@ -837,13 +1473,13 @@ public class AtomSpectraSpectrogramView extends View {
     // always selects bin start for row index within a segment
     private SelectionBound touchYToBinStartRow(float y) {
         if (visibleStartRow == null || visibleEndRow == null) return null;
-        if (POINT_SIZE_PX <= 0) {
+        if (lineHeight <= 0) {
             AtomSpectraLog.error(getContext(), LogTag.SPECTROGRAM_VIEW, "Cannot render spectrogram: point size is zero");
             return visibleStartRow;
         }
 
-        int virtualRowPx = (int) (y - PADDING_TOP_PX) + snappedVerticalOffsetPx();
-        int virtualRowIndex = virtualRowPx / POINT_SIZE_PX;
+        float virtualRowPx = y - PADDING_TOP_PX + snappedVerticalOffsetPx();
+        int virtualRowIndex = (int) (virtualRowPx / displayLineHeight);
         virtualRowIndex = Constants.MinMax(virtualRowIndex, 0, virtualRowsMeta.length - 1);
         VirtualRowMeta selectionCandidate = virtualRowsMeta[virtualRowIndex];
         if (selectionCandidate.gapIndex >= 0) {
@@ -886,7 +1522,7 @@ public class AtomSpectraSpectrogramView extends View {
                 return visibleStartRow;
             }
             if (candidateBound.compareTo(visibleEndRow) > 0) {
-                return visibleEndRow;
+                return floorBoundToRowBinStart(visibleEndRow);
             }
 
             return candidateBound;
@@ -910,9 +1546,22 @@ public class AtomSpectraSpectrogramView extends View {
 
     // viewState selection must already be shifted to the snapshot (see Snapshot.getSelectionShifts)
     public void renderSpectrogram(AtomSpectraSpectrogramData.Snapshot snapshot, SpectrogramUIViewState viewState, boolean scrollToBottom) {
-        boolean layoutChanged = viewState.sbin != this.spectrumBinning || viewState.compactGaps != this.compactGaps;
+        renderSpectrogram(snapshot, viewState, scrollToBottom, null, 0);
+    }
+
+    void renderSpectrogram(AtomSpectraSpectrogramData.Snapshot snapshot, SpectrogramUIViewState viewState,
+                           boolean scrollToBottom, SelectionBound pageCenter, int carry) {
+        footerDirty = true;
+        if (this.snapshot != null && (this.snapshot.source != snapshot.source || snapshot.rowCount() == 0
+                || spectrumBinning != viewState.sbin)) cancelSlice();
+        int formerLines = selectionLines;
+        if (snapshot != this.snapshot || viewState.sbin != spectrumBinning) previewCenter = null;
+        if (snapshot != this.snapshot || !viewState.previewVisible || !viewState.fgSelected && !viewState.bgSelected)
+            selectionLines = 0;
+        boolean layoutChanged = formerLines != selectionLines || viewState.sbin != this.spectrumBinning || viewState.compactGaps != this.compactGaps;
         boolean pinToBottom = scrollToBottom || (viewState.autoScroll && (layoutChanged || spectrumRecording));
-        SelectionBound viewportCenterAnchor = layoutChanged && !pinToBottom ? captureViewportCenterAnchor() : null;
+        SelectionBound viewportCenterAnchor = layoutChanged && !pinToBottom && pageCenter == null
+                ? captureViewportCenterAnchor() : null;
         this.snapshot = snapshot;
         this.segmentsData = snapshot.getSegments();
         int snapshotRowCount = snapshot.rowCount();
@@ -922,10 +1571,15 @@ public class AtomSpectraSpectrogramView extends View {
         }
         this.boundViewState = viewState;
         this.backgroundHandlesVisible = viewState.backgroundVisible;
+        boolean selected = viewState.bgSelected && backgroundHandlesVisible || viewState.fgSelected && snapshot.source == null;
+        PADDING_RIGHT_PX = selected ? dpToPx(34) : dpToPx(10);
+        TIME_AXIS_WIDTH_PX = dpToPx(selected ? TIME_AXIS_WIDTH_DP : 74);
+        boolean calibrated = snapshot.source == null || snapshot.source.live || hasAnyCalibration(snapshot);
+        CHANNEL_AXIS_HEIGHT_PX = dpToPx(calibrated ? CHANNEL_AXIS_HEIGHT_DP : 24);
         applyViewportFromViewState(viewState);
 
         int spectrumBinning = viewState.sbin;
-        int channelBinning = viewState.getCbin(getResources().getConfiguration().orientation);
+        int channelBinning = viewState.fitChannels ? 1 : viewState.getCbin(getResources().getConfiguration().orientation);
         String scale = viewState.scale;
         String palette = viewState.palette;
         SelectionBound bgLeftBound = viewState.bgLeftBound;
@@ -944,6 +1598,7 @@ public class AtomSpectraSpectrogramView extends View {
         this.fgLeftHandleRow = fgLeftBound; // Math.min(fgLeftBound, maxRow);
         this.fgRightHandleRow = fgRightBound; // Math.min(fgRightBound, maxRow);
         if (!hasRows) {
+            raster = null;
             tiles.evictAll();
             reportedPage = null;
             visibleStartRow = visibleEndRow = null;
@@ -963,6 +1618,7 @@ public class AtomSpectraSpectrogramView extends View {
         this.spectrumBinning = spectrumBinning;
         this.compactGaps = viewState.compactGaps;
         this.channelBinning = channelBinning;
+        this.fitChannels = viewState.fitChannels;
         this.scale = scale;
         this.palette = palette;
 
@@ -975,11 +1631,53 @@ public class AtomSpectraSpectrogramView extends View {
         syncSelectionToViewState();
         pinHandles();
 
-        SpectrogramFrame frame = snapshot.frame(channelBinning, spectrumBinning);
+        SpectrogramFrame frame = displayFrame = snapshot.frame(channelBinning, spectrumBinning);
+        signed = frame.projection.difference();
         this.segmentsBinData = frame.segments;
-        this.spectrogramMaxCps = frame.max;
+        if (!reading && viewState.colorCeiling <= 0 && frame.max > 0) {
+            viewState.colorCeiling = frame.max;
+            viewState.colorFirst = snapshot.firstRow();
+            viewState.colorLast = snapshot.firstRow() + snapshot.rowCount() - 1;
+        }
+        this.spectrogramMaxCps = viewState.colorCeiling;
 
-        // apply spectrum binning and build virtual rows table
+        buildVirtualRows();
+
+        updateColorBounds();
+        buildColorLut();
+        if (frame.raster != null && frame.raster.style.matches(colorLut, minValue, colorLutInvRange))
+            raster = frame.raster;
+
+        if (pageCenter != null) {
+            restoreViewportCenter(pageCenter);
+            verticalOffsetPx += carry;
+        } else if (pinToBottom) {
+            verticalOffsetPx = this.virtualRowsMeta.length * POINT_SIZE_PX;
+        } else if (viewportCenterAnchor != null) {
+            restoreViewportCenter(viewportCenterAnchor);
+        }
+
+        this.updateViewport();
+        syncViewportToViewState();
+        this.invalidate();
+    }
+
+    private void buildVirtualRows() {
+        // A single segment has no gaps. Its local indices are identical across pages.
+        if (segmentsData.size() == 1) {
+            int count = segmentsBinData.get(0).size();
+            if (gapsMeta == null || !gapsMeta.isEmpty()) {
+                gapsMeta = new ArrayList<>();
+                virtualRowsMeta = null;
+            }
+            int old = virtualRowsMeta == null ? 0 : virtualRowsMeta.length;
+            if (old != count) {
+                virtualRowsMeta = old == 0 ? new VirtualRowMeta[count]
+                        : java.util.Arrays.copyOf(virtualRowsMeta, count);
+                for (int i = old; i < count; i++) virtualRowsMeta[i] = new VirtualRowMeta(0, i);
+            }
+            return;
+        }
         AtomSpectraSpectrogramData.SegmentData previousSegment = null;
         ArrayList<VirtualRowMeta> virtualRows = new ArrayList<>();
         this.gapsMeta = new ArrayList<>(this.segmentsData.size() - 1);
@@ -1008,25 +1706,51 @@ public class AtomSpectraSpectrogramView extends View {
             previousSegment = segment;
         }
         this.virtualRowsMeta = virtualRows.toArray(new VirtualRowMeta[0]);
+    }
 
-        this.minValue = colorBarMinFraction * this.spectrogramMaxCps;
-        this.maxValue = colorBarMaxFraction * this.spectrogramMaxCps;
-        buildColorLut();
+    // Rebinning only columns of this same snapshot preserves all row indices,
+    // timestamps, gaps, slice bounds and the current colour scale.
+    void applyChannelFrame(SpectrogramFrame frame, boolean fit) {
+        displayFrame = frame;
+        channelBinning = frame.channelBin;
+        fitChannels = fit;
+        horizontalOffsetPx = boundViewState.horizontalOffsetPx;
+        segmentsBinData = frame.segments;
+        tiles.evictAll();
+        raster = frame.raster != null && frame.raster.style.matches(colorLut, minValue, colorLutInvRange)
+                ? frame.raster : null;
+        updateViewport();
+        invalidate();
+    }
 
-        if (pinToBottom) {
-            verticalOffsetPx = this.virtualRowsMeta.length * POINT_SIZE_PX;
-        } else if (viewportCenterAnchor != null) {
-            restoreViewportCenter(viewportCenterAnchor);
+    double colorLow() { return minValue; }
+    double colorHigh() { return maxValue; }
+
+    double visibleMaximum() {
+        double max = 0;
+        if (!drawableWindow) return max;
+        for (int i = firstLine; i <= lastLine; i++) {
+            VirtualRowMeta meta = virtualRowsMeta[i];
+            if (meta.segmentIndex < 0) continue;
+            float[] values = segmentsBinData.get(meta.segmentIndex).get(meta.segmentRowBinIndex);
+            for (int x = firstColumn; x <= lastColumn; x++) if (Math.abs(values[x]) > max) max = Math.abs(values[x]);
         }
-
-        this.updateViewport();
-        syncViewportToViewState();
-        this.invalidate();
+        return max;
     }
 
     void centerOn(SelectionBound anchor) {
+        centerOn(anchor, 0);
+    }
+
+    int centerRemainder() {
+        int half = spectrogramPlotHeightPx(getHeight()) / 2;
+        return (verticalOffsetPx + half) % linePixels() - half % linePixels();
+    }
+
+    void centerOn(SelectionBound anchor, int extraPixels) {
         if (anchor == null) return;
         restoreViewportCenter(anchor);
+        verticalOffsetPx += extraPixels;
         updateViewport();
         syncViewportToViewState();
         invalidate();
@@ -1035,7 +1759,7 @@ public class AtomSpectraSpectrogramView extends View {
     // Capture the original (segment, row) under the vertical center of the spectrogram plot area.
     // Gap rows are skipped by walking outward to the nearest segment row.
     SelectionBound captureViewportCenterAnchor() {
-        if (this.virtualRowsMeta == null || this.virtualRowsMeta.length == 0 || POINT_SIZE_PX <= 0) {
+        if (this.virtualRowsMeta == null || this.virtualRowsMeta.length == 0 || lineHeight <= 0) {
             return null;
         }
 
@@ -1049,7 +1773,11 @@ public class AtomSpectraSpectrogramView extends View {
             return null;
         }
 
-        int anchorVirtualRow = (snappedVerticalOffsetPx() + spgViewHeight / 2) / POINT_SIZE_PX;
+        int anchorVirtualRow = (int) ((snappedVerticalOffsetPx() + spgViewHeight / 2) / displayLineHeight);
+        return nearestAnchor(anchorVirtualRow);
+    }
+
+    private SelectionBound nearestAnchor(int anchorVirtualRow) {
         if (anchorVirtualRow < 0) {
             anchorVirtualRow = 0;
         }
@@ -1092,7 +1820,7 @@ public class AtomSpectraSpectrogramView extends View {
     // Reposition verticalOffsetPx so the given original (segment, row) sits at plot-area center.
     // Clamping is left to updateViewport.
     private void restoreViewportCenter(SelectionBound anchor) {
-        if (anchor == null || this.virtualRowsMeta == null || this.virtualRowsMeta.length == 0 || POINT_SIZE_PX <= 0) {
+        if (anchor == null || this.virtualRowsMeta == null || this.virtualRowsMeta.length == 0 || lineHeight <= 0) {
             return;
         }
 
@@ -1107,35 +1835,13 @@ public class AtomSpectraSpectrogramView extends View {
         }
 
         if (anchor.segmentIndex < 0 || anchor.segmentIndex >= segmentsData.size()) return;
-        int targetBin = segmentsData.get(anchor.segmentIndex).timeBin(anchor.rowIndex, spectrumBinning);
-        int virtualRow = -1;
-        int nearestVirtualRow = -1;
-        int nearestDistance = Integer.MAX_VALUE;
+        int bins = segmentsBinData.get(anchor.segmentIndex).size();
+        if (bins == 0) return;
+        int virtualRow = virtualIndex(anchor);
 
-        for (int i = 0; i < this.virtualRowsMeta.length; i++) {
-            VirtualRowMeta meta = this.virtualRowsMeta[i];
-            if (meta.segmentIndex != anchor.segmentIndex) {
-                continue;
-            }
-            if (meta.segmentRowBinIndex == targetBin) {
-                virtualRow = i;
-                break;
-            }
-            int distance = Math.abs(meta.segmentRowBinIndex - targetBin);
-            if (distance < nearestDistance) {
-                nearestDistance = distance;
-                nearestVirtualRow = i;
-            }
-        }
-
-        if (virtualRow < 0) {
-            virtualRow = nearestVirtualRow;
-        }
-        if (virtualRow < 0) {
-            return;
-        }
-
-        verticalOffsetPx = virtualRow * POINT_SIZE_PX - spgViewHeight / 2;
+        int height = previewLine > 0 ? previewLine : selectionLines > 0
+                ? Math.max(1, Math.min(POINT_SIZE_PX, spgViewHeight / selectionLines)) : POINT_SIZE_PX;
+        verticalOffsetPx = virtualRow * height - (spgViewHeight / height / 2) * height;
     }
 
     private int gapBandHeightRows(boolean isMismatch) {
@@ -1171,7 +1877,7 @@ public class AtomSpectraSpectrogramView extends View {
 
     // Formats a gap duration using the largest two non-zero time units (e.g. "2d 4h", "3h",
     // "12m 34s", "45s"), collapsing to a single unit when the smaller one is zero.
-    private String formatGapDuration(long millis) {
+    String formatGapDuration(long millis) {
         long totalSeconds = millis / 1000;
         long days = totalSeconds / 86400;
         long hours = (totalSeconds % 86400) / 3600;
@@ -1221,6 +1927,7 @@ public class AtomSpectraSpectrogramView extends View {
         }
 
 
+        lineHeight = POINT_SIZE_PX;
         TIME_AXIS_WIDTH_PX = dpToPx(TIME_AXIS_WIDTH_DP);
         TIMESTAMP_MARGIN_LEFT_PX = dpToPx(TIMESTAMP_MARGIN_LEFT_DP);
         TEXT_FONT_SIZE_PX = dpToPx(TEXT_FONT_SIZE_DP);
@@ -1234,6 +1941,11 @@ public class AtomSpectraSpectrogramView extends View {
         PADDING_RIGHT_PX = dpToPx(PADDING_RIGHT_DP);
         COLOR_BAR_HEIGHT_PX = dpToPx(COLOR_BAR_HEIGHT_DP);
         COLOR_BAR_MARGIN_TOP_PX = dpToPx(COLOR_BAR_MARGIN_TOP_DP);
+        axisPaint = newAxisPaint();
+        channelCaptionPaint = newAxisPaint();
+        channelCaptionPaint.setColor(0xffb9dddd);
+        channelCaption = getResources().getString(R.string.spg_ui_channels);
+        pixels.setFilterBitmap(false);
     }
 
     // IMPORTANT: binning arithmetic works only within a single segment
@@ -1281,6 +1993,13 @@ public class AtomSpectraSpectrogramView extends View {
             return;
         }
 
+        if (boundViewState != null) {
+            boolean handles = boundViewState.bgSelected && backgroundHandlesVisible
+                    || boundViewState.fgSelected && snapshot.source == null;
+            ratePlot.width = boundViewState.showRates && snapshot.source != null
+                    ? Math.min(dpToPx(142), viewWidth * 29 / 100) : 0;
+            PADDING_RIGHT_PX = ratePlot.width + dpToPx(handles ? 34 : 10);
+        }
         List<float[]> firstNonEmptyBinData = null;
         if (this.segmentsBinData != null) {
             for (List<float[]> segmentBinData : this.segmentsBinData) {
@@ -1305,10 +2024,20 @@ public class AtomSpectraSpectrogramView extends View {
         int virtualRowsCount = this.virtualRowsMeta.length;
         int colBinsCount = firstNonEmptyBinData.get(0).length; // first row of first segment
 
-        int virtualRowHeightPx = POINT_SIZE_PX;
+        // A short recording (or the final few groups) still occupies the whole time axis.
+        lineHeight = spectrumBinning > 1 && virtualRowsCount > 0
+                ? Math.max(POINT_SIZE_PX, spgViewHeight / virtualRowsCount) : POINT_SIZE_PX;
+        if (boundViewState.fitTime && snapshot.source != null && !snapshot.source.live && snapshot.totalRows() == snapshot.rowCount() && virtualRowsCount > 0)
+            lineHeight = Math.max(1, spgViewHeight / virtualRowsCount);
+        if (selectionLines > 0) lineHeight = Math.max(1, Math.min(lineHeight, spgViewHeight / selectionLines));
+        if (previewLine > 0) lineHeight = previewLine;
+        displayLineHeight = virtualRowsCount > 0 && virtualRowsCount <= spgViewHeight / lineHeight
+                && (spectrumBinning > 1 || boundViewState.fitTime && snapshot.source != null && !snapshot.source.live)
+                ? (float) spgViewHeight / virtualRowsCount : lineHeight;
+        int virtualRowHeightPx = lineHeight;
         int colBinWidthPx = POINT_SIZE_PX;
         int maxVirtualRowsInView = spgViewHeight / virtualRowHeightPx;
-        int maxColBinsInView = spgViewWidth / colBinWidthPx;
+        int maxColBinsInView = fitChannels ? colBinsCount : Math.max(1, spgViewWidth / colBinWidthPx);
 
         // validate offset values
         int totalBinnedSpgHeight = virtualRowsCount * virtualRowHeightPx;
@@ -1329,7 +2058,7 @@ public class AtomSpectraSpectrogramView extends View {
         }
 
         int totalBinnedSpgWidth = colBinsCount * colBinWidthPx;
-        if (totalBinnedSpgWidth < spgViewWidth) {
+        if (colBinsCount <= maxColBinsInView) {
             horizontalOffsetPx = 0;
         } else {
             if (horizontalOffsetPx < 0) {
@@ -1344,7 +2073,8 @@ public class AtomSpectraSpectrogramView extends View {
 
         // render visible area
         int virtualRowStart = Math.max(0, verticalOffsetPx / virtualRowHeightPx);
-        int virtualRowEnd = Math.min(virtualRowsCount - 1, virtualRowStart + maxVirtualRowsInView - 1);
+        int virtualRowEnd = Math.min(virtualRowsCount - 1,
+                (verticalOffsetPx + spgViewHeight - 1) / virtualRowHeightPx);
 
         int colBinStart = Math.max(0, horizontalOffsetPx / colBinWidthPx);
         int colBinEnd = Math.min(colBinsCount - 1, colBinStart + maxColBinsInView - 1);
@@ -1378,6 +2108,29 @@ public class AtomSpectraSpectrogramView extends View {
 
     // Tiles contain one texel per data cell. Reuse them while panning on the same
     // frame. buildColorLut invalidates the cache for a new frame, palette or contrast.
+    private int rasterColumns;
+    private SpectrogramRaster raster;
+
+    SpectrogramRaster.Style rasterStyle(boolean fit) {
+        return new SpectrogramRaster.Style(colorLut, minValue, colorLutInvRange,
+                fit ? getWidth() - TIME_AXIS_WIDTH_PX - PADDING_RIGHT_PX : 0);
+    }
+
+    // When several channels project to one pixel, retain even a one-channel peak.
+    static float pixelPeak(float[] row, int pixel, int columns) {
+        return pixelPeak(row, pixel, columns, false);
+    }
+
+    static float pixelPeak(float[] row, int pixel, int columns, boolean signed) {
+        int begin = pixel * row.length / columns;
+        int end = (pixel + 1) * row.length / columns;
+        float max = Float.NaN;
+        for (int i = begin; i < end; i++)
+            if (!Float.isNaN(row[i]) && (Float.isNaN(max) ||
+                    (signed ? Math.abs(row[i]) > Math.abs(max) : row[i] > max))) max = row[i];
+        return max;
+    }
+
     private Bitmap tile(int x, int y) {
         int key = y * (AtomSpectraSpectrogramData.CHANNEL_COUNT / TILE) + x / TILE;
         Bitmap image = tiles.get(key);
@@ -1388,10 +2141,11 @@ public class AtomSpectraSpectrogramView extends View {
                 java.util.Arrays.fill(tilePixels, pos, pos + TILE, GAP_BAND_COLOR);
             } else {
                 float[] row = segmentsBinData.get(meta.segmentIndex).get(meta.segmentRowBinIndex);
-                int end = Math.min(row.length, x + TILE);
+                int end = Math.min(rasterColumns, x + TILE);
                 for (int col = x; col < end; col++) {
-                    float v = row[col];
-                    tilePixels[pos + col - x] = Float.isNaN(v) || Float.isInfinite(v) ? Color.BLACK : mapValueToColor(v);
+                    float v = rasterColumns == row.length ? row[col] : pixelPeak(row, col, rasterColumns, signed);
+                    tilePixels[pos + col - x] = Float.isNaN(v) || Float.isInfinite(v)
+                            ? (signed ? 0xff404040 : Color.BLACK) : mapValueToColor(v);
                 }
             }
         }
@@ -1400,61 +2154,257 @@ public class AtomSpectraSpectrogramView extends View {
         return image;
     }
 
-    private void drawWindow(Canvas canvas) {
-        int viewWidth = getWidth(), viewHeight = getHeight();
-        int spgViewHeight = spectrogramPlotHeightPx(viewHeight);
-        int width = lastColumn - firstColumn + 1, height = lastLine - firstLine + 1;
-        if (width <= 0 || height <= 0) return;
-        int profile = SpectrogramMemory.profile();
-        int limit = (profile == 2 ? 512 : profile == 1 ? 1024 : 2048) * 1024 / TILE_BYTES;
-        if (tiles.maxSize() != limit) tiles.resize(limit);
-        pixels.setFilterBitmap(false);
-        for (int y = firstLine / TILE * TILE; y <= lastLine; y += TILE) {
-            for (int x = firstColumn / TILE * TILE; x <= lastColumn; x += TILE) {
-                int left = Math.max(firstColumn, x), top = Math.max(firstLine, y);
-                int right = Math.min(lastColumn + 1, x + TILE), bottom = Math.min(lastLine + 1, y + TILE);
-                sourceRect.set(left - x, top - y, right - x, bottom - y);
-                target.set(TIME_AXIS_WIDTH_PX + (left - firstColumn) * POINT_SIZE_PX,
-                        PADDING_TOP_PX + (top - firstLine) * POINT_SIZE_PX,
-                        TIME_AXIS_WIDTH_PX + (right - firstColumn) * POINT_SIZE_PX,
-                        PADDING_TOP_PX + (bottom - firstLine) * POINT_SIZE_PX);
-                canvas.drawBitmap(tile(x, y), sourceRect, target, pixels);
+    SpectrogramRatePlot rates() { return ratePlot; }
+    void scrollRates(int distance) { if (drawableWindow) scrollTime(distance); }
+    void editRateAxis(boolean peak) { stateChangedListener.onRateAxis(peak); }
+
+    void rateTap(float y, boolean peak, double low, double high) {
+        if (!drawableWindow || reading) return;
+        SelectionBound row = rowAt(y);
+        if (row == null) return;
+        if (peak) {
+            int target = virtualIndex(row);
+            int radius = Math.max(1, (int)Math.ceil(dpToPx(10) / displayLineHeight));
+            int hit = -1;
+            for (int i = Math.max(firstLine, target-radius); i <= Math.min(lastLine, target+radius); i++) {
+                SpectrogramFrame.Rate sample = SpectrogramRatePlot.at(displayFrame, virtualRowsMeta[i]);
+                if (sample == null || sample.peak < low || sample.mean > high) continue;
+                if (hit < 0 || Math.abs(i-target) < Math.abs(hit-target)) hit = i;
+            }
+            if (hit < 0) return;
+            VirtualRowMeta meta = virtualRowsMeta[hit];
+            SpectrogramFrame.Rate r = SpectrogramRatePlot.at(displayFrame, meta);
+            if (r == null || r.peak < 0) return;
+            long exact = snapshot.globalRow(new SelectionBound(meta.segmentIndex, r.peakRow));
+            stateChangedListener.onRateSelection(exact, exact);
+        } else stateChangedListener.onRateSelection(snapshot.globalRow(row),
+                snapshot.globalRow(ceilBoundToRowBinEnd(row)));
+    }
+
+    private int peakIndex() {
+        if (!drawableWindow || reading) return -1;
+        double maximum = -1;
+        int best = -1;
+        for (int i = firstLine; i <= lastLine; i++) {
+            VirtualRowMeta meta = virtualRowsMeta[i];
+            SpectrogramFrame.Rate rate = SpectrogramRatePlot.at(displayFrame, meta);
+            if (rate != null && rate.peak > maximum) {
+                maximum = rate.peak;
+                best = i;
             }
         }
-        HashSet<Integer> visibleGaps = new HashSet<>();
-        if (!gapsMeta.isEmpty()) {
-            for (int i = firstLine; i <= lastLine; i++)
-                if (virtualRowsMeta[i].gapIndex >= 0) visibleGaps.add(virtualRowsMeta[i].gapIndex);
+        return best;
+    }
+
+    double visiblePeakRate() {
+        int best = peakIndex();
+        return best < 0 ? -1 : SpectrogramRatePlot.at(displayFrame, virtualRowsMeta[best]).peak;
+    }
+
+    long visiblePeak() {
+        int best = peakIndex();
+        if (best < 0) return -1;
+        VirtualRowMeta meta = virtualRowsMeta[best];
+        int local = SpectrogramRatePlot.at(displayFrame, meta).peakRow;
+        return snapshot.globalRow(new SelectionBound(meta.segmentIndex, local));
+    }
+
+    private final Paint pausePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private void drawPauses(Canvas c, int from, int to) {
+        if (snapshot.source == null) return;
+        pausePaint.setColor(0xffc7d7dc);
+        pausePaint.setTextSize(dpToPx(11));
+        float previous = -100;
+        for (int i = from; i < to; i++) {
+            SpectrogramFrame.Rate line = SpectrogramRatePlot.at(displayFrame, virtualRowsMeta[i]);
+            if (line == null || !line.gap) continue;
+            float y = PADDING_TOP_PX + (i+.5f)*displayLineHeight - projectedOffset;
+            if (y - previous < pausePaint.getTextSize()) continue;
+            c.drawText("//", TIME_AXIS_WIDTH_PX - dpToPx(11), y + dpToPx(3), pausePaint);
+            previous = y;
         }
-        renderGapLabels(canvas, visibleGaps, viewWidth, spgViewHeight);
-        drawTimeAxis(canvas, firstLine, lastLine, spgViewHeight);
-        renderEnergyAndChannelAxes(canvas, newAxisPaint(), viewHeight, firstColumn, width * POINT_SIZE_PX);
-        renderColorBar(canvas, viewWidth, viewHeight);
-        drawRegionHandles(canvas, viewWidth);
+    }
+
+    boolean inspectPause(float x, float y, SpectrogramDisplay display) {
+        if (!drawableWindow || snapshot.source == null || x > TIME_AXIS_WIDTH_PX || !inPlot(y)) return false;
+        int index = (int)((y-PADDING_TOP_PX+snappedVerticalOffsetPx())/displayLineHeight);
+        int radius = Math.max(1, (int)Math.ceil(dpToPx(11)/displayLineHeight));
+        for (int k = 0; k <= 2*radius; k++) {
+            int i = index + (k%2 == 0 ? k/2 : -1-k/2);
+            if (i < firstLine || i > lastLine) continue;
+            VirtualRowMeta meta = virtualRowsMeta[i];
+            if (meta.gapIndex >= 0) {
+                ToastHelper.showToastOnly(getContext(), gapsMeta.get(meta.gapIndex).durationLabel);
+                return true;
+            }
+            if (!SpectrogramRatePlot.at(displayFrame, meta).gap) continue;
+            SelectionBound first = new SelectionBound(meta.segmentIndex, timeBinStart(meta));
+            display.gap(snapshot.globalRow(first), snapshot.globalRow(ceilBoundToRowBinEnd(first)));
+            return true;
+        }
+        return false;
+    }
+
+    private void drawWindow(Canvas canvas) {
+        int viewWidth = getWidth(), viewHeight = getHeight();
+        int plotHeight = spectrogramPlotHeightPx(viewHeight);
+        int width = lastColumn - firstColumn + 1;
+        if (width <= 0 || lastLine < firstLine) {
+            canvas.drawColor(Color.BLACK);
+            return;
+        }
+        int columns = fitChannels ? Math.min(width, (int)plotWidth())
+                : (snapshot.channelCount() + channelBinning - 1) / channelBinning;
+        if (columns != rasterColumns) {
+            tiles.evictAll();
+            rasterColumns = columns;
+        }
+
+        // Projection is local to drawing. The current snapshot is still the source
+        // of truth for taps, selections and exports until the next page is ready.
+        boolean scaleX = pinchX && pinchFactor != 1;
+        float oldHeight = displayLineHeight;
+        projectedOffset = verticalOffsetPx;
+        if (!pinchX && pinchFactor != 1) {
+            float h = Math.max((float)plotHeight/virtualRowsMeta.length, oldHeight*pinchFactor);
+            projectedOffset = Math.round(timeOffset(h));
+            displayLineHeight = h;
+        }
+        int from = Math.max(0, (int)(projectedOffset/displayLineHeight));
+        int to = Math.min(virtualRowsMeta.length, (int)Math.ceil((projectedOffset+plotHeight)/displayLineHeight));
+        float visible = scaleX ? Math.min((float)Math.ceil((double)snapshot.channelCount()/channelBinning),
+                width/pinchFactor) : width;
+        float start = scaleX ? pinchColumnStart(visible) : firstColumn;
+        float stride = (float)columns / (float)Math.ceil((double)snapshot.channelCount()/channelBinning);
+        // Binning determines the data resolution, never the width of the plot.
+        float rendered = plotWidth();
+        float columnWidth = rendered / (visible * stride);
+        float left = (scaleX ? start : columnOrigin()) * stride;
+        int x0 = Math.max(0, (int)left);
+        int x1 = Math.min(columns, (int)Math.ceil(left+rendered/columnWidth));
+        boolean useRaster = raster != null && raster.image.getWidth() == columns;
+        // On a covered, gap-free viewport the texture replaces every plot pixel.
+        // Clear only the margins. Partial pages, tiles and gaps need a full backing.
+        if (useRaster && !raster.image.hasAlpha() && fitChannels && !scaleX && left == 0
+                && x0 == 0 && x1 == columns && from < to
+                && virtualRowsMeta[from].segmentIndex >= 0 && remainingBins(virtualRowsMeta[from]) >= to - from
+                && Math.round(from * displayLineHeight - projectedOffset) <= 0
+                && Math.round(to * displayLineHeight - projectedOffset) >= plotHeight) {
+            int bottom = PADDING_TOP_PX + plotHeight;
+            canvas.drawRect(0, 0, viewWidth, PADDING_TOP_PX, erasePaint);
+            canvas.drawRect(0, PADDING_TOP_PX, TIME_AXIS_WIDTH_PX, bottom, erasePaint);
+            canvas.drawRect(TIME_AXIS_WIDTH_PX + rendered, PADDING_TOP_PX, viewWidth, bottom, erasePaint);
+            canvas.drawRect(0, bottom, viewWidth, viewHeight, erasePaint);
+        } else {
+            canvas.drawColor(Color.BLACK);
+        }
+        canvas.save();
+        canvas.clipRect(TIME_AXIS_WIDTH_PX, PADDING_TOP_PX, TIME_AXIS_WIDTH_PX+rendered, PADDING_TOP_PX+plotHeight);
+        if (useRaster) {
+            int row = from;
+            while (row < to) {
+                VirtualRowMeta meta = virtualRowsMeta[row];
+                if (meta.segmentIndex < 0) { row++; continue; }
+                int stop = Math.min(to, row + remainingBins(meta));
+                int y = raster.starts[meta.segmentIndex] + meta.segmentRowBinIndex;
+                sourceRect.set(x0, y, x1, y+stop-row);
+                drawCells(canvas, raster.image, x0, x1, row, stop, left, columnWidth);
+                row = stop;
+            }
+        } else {
+            int profile = SpectrogramMemory.profile();
+            int limit = (profile == 2 ? 512 : profile == 1 ? 1024 : 2048) * 1024 / TILE_BYTES;
+            if (tiles.maxSize() != limit) tiles.resize(limit);
+            for (int y = from / TILE * TILE; y < to; y += TILE) {
+                for (int x = x0 / TILE * TILE; x < x1; x += TILE) {
+                    int l = Math.max(x0, x), t = Math.max(from, y);
+                    int r = Math.min(x1, x + TILE), b = Math.min(to, y + TILE);
+                    sourceRect.set(l - x, t - y, r - x, b - y);
+                    drawCells(canvas, tile(x, y), l, r, t, b, left, columnWidth);
+                }
+            }
+        }
+        canvas.restore();
+        if (!compactGaps && !gapsMeta.isEmpty()) {
+            visibleGaps.clear();
+            for (int i = from; i < to; ) {
+                VirtualRowMeta meta = virtualRowsMeta[i];
+                if (meta.gapIndex >= 0) {
+                    visibleGaps.add(meta.gapIndex);
+                    i++;
+                } else {
+                    i += remainingBins(meta);
+                }
+            }
+            renderGapLabels(canvas, visibleGaps, viewWidth, plotHeight);
+        }
+        placeSliceLabels();
+        drawTimeAxis(canvas, from, to-1, plotHeight);
+        drawPauses(canvas, from, to);
+        drawFooter(canvas, Math.round(start), Math.max(1, Math.round(visible)), Math.round(rendered));
+        drawRegionHandles(canvas);
+        if (ratePlot.width > 0) ratePlot.draw(canvas, displayFrame, virtualRowsMeta, from, to,
+                PADDING_TOP_PX, plotHeight, projectedOffset, displayLineHeight, CHANNEL_AXIS_HEIGHT_PX);
+        displayLineHeight = oldHeight;
+        projectedOffset = Float.NaN;
+    }
+
+    private final HashSet<Integer> visibleGaps = new HashSet<>();
+
+    private int remainingBins(VirtualRowMeta row) {
+        return segmentsBinData.get(row.segmentIndex).size() - row.segmentRowBinIndex;
+    }
+
+    private void drawCells(Canvas canvas, Bitmap bitmap, int left, int right, int top, int bottom,
+                           float first, float step) {
+        target.set(TIME_AXIS_WIDTH_PX + Math.round((left-first)*step),
+                PADDING_TOP_PX + Math.round(top*displayLineHeight-projectedOffset),
+                TIME_AXIS_WIDTH_PX + Math.round((right-first)*step),
+                PADDING_TOP_PX + Math.round(bottom*displayLineHeight-projectedOffset));
+        canvas.drawBitmap(bitmap, sourceRect, target, pixels);
+    }
+
+    private final android.util.LruCache<Long, String[]> timeLabels = new android.util.LruCache<>(512);
+
+    private String[] timeLabel(long timestamp) {
+        String[] parts = timeLabels.get(timestamp);
+        if (parts == null) {
+            parts = dateFormat.format(new Date(timestamp)).split(" ");
+            timeLabels.put(timestamp, parts);
+        }
+        return parts;
     }
 
     private void drawTimeAxis(Canvas canvas, int virtualRowStart, int virtualRowEnd, int spgViewHeight) {
-        Paint paint = newAxisPaint();
+        Paint paint = axisPaint;
+        if (boundViewState.bgSelected && backgroundHandlesVisible) {
+            float space = TIME_AXIS_WIDTH_PX - dpToPx(34) - TIMESTAMP_MARGIN_LEFT_PX;
+            paint.setTextScaleX(Math.min(1f, space / paint.measureText("2000-00-00")));
+        }
 
         String currentDateLabel = "";
         String dateBeforeLastLabel = "";
         int lastLabelTickY = -1;
-        Paint erasePaint = new Paint();
-        erasePaint.setColor(Color.BLACK);
-        for (int virtualRowIndex = virtualRowStart; virtualRowIndex <= virtualRowEnd; virtualRowIndex++) {
+        int ticks = Math.max(1, (int) Math.ceil(2.4 * TEXT_FONT_SIZE_PX / displayLineHeight));
+        int next;
+        for (int virtualRowIndex = virtualRowStart; virtualRowIndex <= virtualRowEnd; virtualRowIndex = next) {
             VirtualRowMeta rowMeta = virtualRowsMeta[virtualRowIndex];
             if (rowMeta.gapIndex >= 0) {
-                // no timestamps for gaps
+                next = virtualRowIndex + 1;
                 continue;
             }
+            int tsBinIndex = rowMeta.segmentRowBinIndex;
             AtomSpectraSpectrogramData.SegmentData segment = this.segmentsData.get(rowMeta.segmentIndex);
+            // Align ticks with the file, even when a new page starts between ticks.
+            long fileBin = segment.fileBin(tsBinIndex, spectrumBinning);
+            next = virtualRowIndex + Math.min(remainingBins(rowMeta), ticks - (int) ((fileBin + 1) % ticks));
             List<Long> timestamps = segment.getTimestamps();
             if (timestamps.isEmpty()) {
                 continue;
             }
 
-            int tsBinIndex = rowMeta.segmentRowBinIndex;
-            int originalRowIndex = segment.binEnd(tsBinIndex, spectrumBinning);
+            int originalRowIndex = segment.stored(segment.binEnd(tsBinIndex, spectrumBinning));
             if (originalRowIndex >= timestamps.size()) {
                 originalRowIndex = timestamps.size() - 1;
             }
@@ -1463,24 +2413,23 @@ public class AtomSpectraSpectrogramView extends View {
             if (virtualRowIndex == virtualRowStart) {
                 // render date at the beginning of time axis
                 long rangeStartTimestamp = timestamps.get(originalRowIndex);
-                currentDateLabel = formatDate(new Date(rangeStartTimestamp)).split(" ")[0];
-                canvas.drawText(currentDateLabel, TIMESTAMP_MARGIN_LEFT_PX, TEXT_FONT_SIZE_PX, paint);
+                currentDateLabel = timeLabel(rangeStartTimestamp)[0];
+                if (!overlapsSliceLabel(0, TEXT_FONT_SIZE_PX))
+                    canvas.drawText(currentDateLabel, TIMESTAMP_MARGIN_LEFT_PX, TEXT_FONT_SIZE_PX, paint);
             }
 
-            if (tsBinIndex != 0 && (tsBinIndex + 1) % TIMESTAMP_EACH_BINS != 0) {
-                continue;
-            }
+            int tickY = Math.round(virtualRowIndex * displayLineHeight - projectedOffset) + PADDING_TOP_PX;
+            boolean segmentStart = fileBin == 0 || tsBinIndex == 0 && rowMeta.segmentIndex > 0;
 
-            int tickY = (virtualRowIndex - virtualRowStart) * POINT_SIZE_PX + PADDING_TOP_PX;
-            boolean segmentStart = tsBinIndex == 0;
-
+            if (!segmentStart && lastLabelTickY >= 0 && tickY - lastLabelTickY < 2 * TEXT_FONT_SIZE_PX) continue;
             long timestamp = timestamps.get(originalRowIndex);
-            String[] timestampStr = formatDate(new Date(timestamp)).split(" ");
+            String[] timestampStr = timeLabel(timestamp);
             String dateLabel = timestampStr[0];
             String timeLabel = timestampStr[1];
 
             // a segment's first timestamp always wins: erase the previous label text if they overlap
             float labelTop = dateLabel.equals(currentDateLabel) ? tickY : tickY - TEXT_FONT_SIZE_PX;
+            if (overlapsSliceLabel(labelTop, tickY + TEXT_FONT_SIZE_PX)) continue;
             if (segmentStart && lastLabelTickY >= 0 && labelTop < lastLabelTickY + TEXT_FONT_SIZE_PX) {
                 boolean lastLabelHadDate = !dateBeforeLastLabel.equals(currentDateLabel);
                 float top = lastLabelHadDate ? lastLabelTickY - TEXT_FONT_SIZE_PX : lastLabelTickY;
@@ -1491,7 +2440,7 @@ public class AtomSpectraSpectrogramView extends View {
             }
 
             // label tick
-            int tickWidth = segmentStart || (tsBinIndex + 1) % 100 == 0
+            int tickWidth = segmentStart || (fileBin + 1) % 100 == 0
                     ? TIMESTAMP_TICK_WIDTH_PX
                     : TIMESTAMP_TICK_WIDTH_PX / 2;
 
@@ -1513,6 +2462,7 @@ public class AtomSpectraSpectrogramView extends View {
             canvas.drawLine(tickX, tickY + 0.5f, TIME_AXIS_WIDTH_PX, tickY + 0.5f, paint);
         }
 
+        paint.setTextScaleX(1f);
         drawTimeAxisLine(canvas, paint, spgViewHeight);
     }
 
@@ -1524,14 +2474,11 @@ public class AtomSpectraSpectrogramView extends View {
             return;
         }
 
-        int colBinsCount = ((snapshot == null ? 0 : snapshot.channelCount()) + channelBinning - 1) / channelBinning;
-        int renderedWidthPx = Math.min(colBinsCount, spgViewWidth / POINT_SIZE_PX) * POINT_SIZE_PX;
-
         Paint paint = newAxisPaint();
         drawTimeAxisLine(canvas, paint, spgViewHeight);
 
         float baselineY = energyAxisBaselineYpx(viewHeight) - 0.5f;
-        canvas.drawLine(TIME_AXIS_WIDTH_PX, baselineY, TIME_AXIS_WIDTH_PX + renderedWidthPx, baselineY, paint);
+        canvas.drawLine(TIME_AXIS_WIDTH_PX, baselineY, TIME_AXIS_WIDTH_PX + spgViewWidth, baselineY, paint);
 
         renderColorBar(canvas, viewWidth, viewHeight);
     }
@@ -1551,8 +2498,69 @@ public class AtomSpectraSpectrogramView extends View {
                 TIME_AXIS_WIDTH_PX - 0.5f, spgViewHeight + PADDING_TOP_PX, paint);
     }
 
+    // Keep the drawing commands, not a second screen-sized bitmap. Page and palette
+    // changes invalidate the recording. The last visible row can change calibration
+    // within a page, so check the actual grid even during a vertical fling.
+    private boolean footerDirty = true;
+    private Footer footer;
+
+    private void drawFooter(Canvas canvas, int start, int count, int width) {
+        if (android.os.Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated()
+                && !(pinchX && pinchFactor != 1) && draggingColorBarHandle == HANDLE_NONE
+                && visibleEndRow != null && snapshot.source != null && !snapshot.source.live) {
+            if (footer == null) footer = new Footer();
+            footer.draw(canvas, start, count, width);
+        } else {
+            renderFooter(canvas, start, count, width);
+        }
+    }
+
+    private void renderFooter(Canvas canvas, int start, int count, int width) {
+        renderEnergyAndChannelAxes(canvas, axisPaint, getHeight(), start, count, width);
+        renderColorBar(canvas, getWidth(), getHeight());
+    }
+
+    @androidx.annotation.RequiresApi(29)
+    private final class Footer {
+        private final android.graphics.RenderNode node = new android.graphics.RenderNode("Spectrogram axes");
+        private SelectionBound row;
+        private int first, bins, pixelsWide, binSize, rowWidth;
+
+        void draw(Canvas canvas, int start, int count, int width) {
+            SelectionBound end = visibleEndRow;
+            AtomSpectraSpectrogramData.SegmentData data = segmentsData.get(end.segmentIndex);
+            int columns = data.getSpectrogram().get(data.stored(end.rowIndex)).length;
+            // Cache only the static footer in the compositor. Leave the scrolling
+            // texture and dynamic overlays outside the layer.
+            int top = Math.max(0, energyAxisBaselineYpx(getHeight()) - dpToPx(STROKE_WIDTH_DP) - 1);
+            if (footerDirty || !node.hasDisplayList() || node.getWidth() != getWidth()
+                    || node.getTop() != top || node.getBottom() != getHeight() || first != start || bins != count
+                    || pixelsWide != width || binSize != channelBinning || rowWidth != columns
+                    || !snapshot.sameGrid(row.segmentIndex, row.rowIndex, end.segmentIndex, end.rowIndex)) {
+                node.setPosition(0, top, getWidth(), getHeight());
+                node.setUseCompositingLayer(SpectrogramMemory.profile() == 0
+                        && (long) getWidth() * (getHeight() - top) <= 256 * 1024, null);
+                Canvas recording = node.beginRecording();
+                try {
+                    recording.translate(0, -top);
+                    renderFooter(recording, start, count, width);
+                } finally {
+                    node.endRecording();
+                }
+                first = start;
+                bins = count;
+                pixelsWide = width;
+                binSize = channelBinning;
+                rowWidth = columns;
+                row = end;
+                footerDirty = false;
+            }
+            canvas.drawRenderNode(node);
+        }
+    }
+
     private void renderEnergyAndChannelAxes(Canvas canvas, Paint paint, int viewHeight, int colBinStart,
-                                            int renderedWidthPx) {
+                                            int width, int renderedWidthPx) {
         if (snapshot == null || visibleEndRow == null || renderedWidthPx <= 0) {
             return;
         }
@@ -1561,20 +2569,21 @@ public class AtomSpectraSpectrogramView extends View {
         float left = TIME_AXIS_WIDTH_PX;
         int energyY = energyAxisBaselineYpx(viewHeight);
         int channelY = channelAxisBaselineYpx(viewHeight);
-        int rowBins = segmentsData.get(segment).getSpectrogram().get(row).length;
+        AtomSpectraSpectrogramData.SegmentData data = segmentsData.get(segment);
+        int rowBins = data.getSpectrogram().get(data.stored(row)).length;
         boolean calibrated = snapshot.hasCalibration(segment, row);
         paint.setTextAlign(Paint.Align.CENTER);
-        for (int i = 0; i <= 4; i++) {
-            int width = renderedWidthPx / POINT_SIZE_PX;
+        int intervals = renderedWidthPx < dpToPx(240) ? 2 : 4;
+        for (int i = 0; i <= 4; i += 4 / intervals) {
             int bin = i == 4 ? Math.min(snapshot.channelCount() - 1, (colBinStart + width) * channelBinning - 1)
                     : (colBinStart + width * i / 4) * channelBinning;
             if (bin < 0 || bin >= rowBins) continue;
             float x = left + renderedWidthPx * i / 4f;
             paint.setTextAlign(i == 0 ? Paint.Align.LEFT : i == 4 ? Paint.Align.RIGHT : Paint.Align.CENTER);
-            int channel = i == 0 ? (bin == 0 ? 0 : snapshot.originalChannel(segment, row, bin - 1) + 1)
+            int channel = i < 4 ? (bin == 0 ? 0 : snapshot.originalChannel(segment, row, bin - 1) + 1)
                     : snapshot.originalChannel(segment, row, bin);
             canvas.drawLine(x, channelY, x, channelY + ENERGY_MAJOR_TICK_HEIGHT_PX, paint);
-            canvas.drawText(channel + (i == 0 ? " " + getResources().getString(R.string.spg_channel) : ""), x, axisLabelYpx(channelY), paint);
+            canvas.drawText(String.valueOf(channel), x, axisLabelYpx(channelY), paint);
             if (calibrated) {
                 double energy = snapshot.energy(segment, row, channel);
                 if (Double.isFinite(energy)) {
@@ -1664,7 +2673,7 @@ public class AtomSpectraSpectrogramView extends View {
             }
 
             // gap.middleLinePx is a virtual-layout coordinate; map it to the viewport
-            float middleY = PADDING_TOP_PX + gap.middleLinePx - snappedVerticalOffsetPx();
+            float middleY = PADDING_TOP_PX + gap.middleLinePx * displayLineHeight / POINT_SIZE_PX - snappedVerticalOffsetPx();
 
             if (gap.mismatch != SegmentMismatch.NONE) {
                 String warning;
@@ -1744,8 +2753,8 @@ public class AtomSpectraSpectrogramView extends View {
 
     private void renderColorBar(Canvas canvas, int viewWidth, int viewHeight) {
 
-        int barLeft = PADDING_RIGHT_PX;
-        int barRight = viewWidth - PADDING_RIGHT_PX;
+        int barLeft = PADDING_RIGHT_PX - ratePlot.width;
+        int barRight = viewWidth - barLeft;
         int barWidth = barRight - barLeft;
         if (barWidth <= 0) return;
 
@@ -1756,8 +2765,8 @@ public class AtomSpectraSpectrogramView extends View {
 
         int[] colors = paletteColors();
 
-        int minHandleX = barLeft + Math.round(colorBarMinFraction * barWidth);
-        int maxHandleX = barLeft + Math.round(colorBarMaxFraction * barWidth);
+        int minHandleX = barLeft + Math.round(barLow() * barWidth);
+        int maxHandleX = barLeft + Math.round(barHigh() * barWidth);
 
         if (gradient == null || gradient.getWidth() != barWidth || !scale.equals(gradientScale)
                 || !palette.equals(gradientPalette) || gradientLow != colorBarMinFraction
@@ -1770,7 +2779,9 @@ public class AtomSpectraSpectrogramView extends View {
             for (int x = 0; x < barWidth; x++) {
                 float fraction = (float) x / (barWidth - 1);
                 int color;
-                if (fraction < colorBarMinFraction) {
+                if (signed) {
+                    color = mapValueToColor((2 * fraction - 1) * spectrogramMaxCps);
+                } else if (fraction < colorBarMinFraction) {
                     color = colors[0];
                 } else if (fraction > colorBarMaxFraction) {
                     color = colors[colors.length - 1];
@@ -1834,74 +2845,138 @@ public class AtomSpectraSpectrogramView extends View {
         canvas.drawPath(maxPath, outlinePaint);
     }
 
-    private void drawRegionHandles(Canvas canvas, int viewWidth) {
-
-        Paint guidePaint = new Paint();
-        guidePaint.setAntiAlias(true);
-        guidePaint.setStyle(Paint.Style.STROKE);
-        guidePaint.setStrokeWidth(dpToPx(1));
-
-        Paint trianglePaint = new Paint();
-        trianglePaint.setAntiAlias(true);
-        trianglePaint.setStyle(Paint.Style.FILL);
-
-        if (backgroundHandlesVisible) {
-            drawHandle(canvas, guidePaint, trianglePaint, viewWidth,
-                    bgLeftHandleRow, true, HANDLE_COLOR_BG);
-            drawHandle(canvas, guidePaint, trianglePaint, viewWidth,
-                    bgRightHandleRow, false, HANDLE_COLOR_BG);
-        }
-        drawHandle(canvas, guidePaint, trianglePaint, viewWidth,
-                fgLeftHandleRow, true, HANDLE_COLOR_FG);
-        drawHandle(canvas, guidePaint, trianglePaint, viewWidth,
-                fgRightHandleRow, false, HANDLE_COLOR_FG);
+    private float sliceY(long global, boolean start) {
+        SelectionBound row = snapshot.atRow(global);
+        if (row == null) return global < snapshot.firstRow() ? -getHeight() : 2f * getHeight();
+        return PADDING_TOP_PX + Math.round((virtualIndex(row) + (start ? 0 : 1)) * displayLineHeight)
+                - snappedVerticalOffsetPx();
     }
 
-    private void drawHandle(Canvas canvas, Paint guidePaint, Paint trianglePaint,
-                            int viewWidth, SelectionBound row, boolean leftSide, int color) {
-        if (row == null || visibleStartRow == null || visibleEndRow == null) {
+    private boolean inPlot(float y) {
+        return y >= PADDING_TOP_PX && y <= spectrogramPlotBottomYpx(getHeight());
+    }
+
+    private float gripX(boolean start, boolean bg) {
+        // Keep both pairs reachable even when signal and background cover the same rows.
+        if (bg && backgroundHandlesVisible && boundViewState.bgSelected)
+            return start ? TIME_AXIS_WIDTH_PX - dpToPx(16) : getWidth() - PADDING_RIGHT_PX + dpToPx(16);
+        return start ? TIME_AXIS_WIDTH_PX + dpToPx(18) : getWidth() - PADDING_RIGHT_PX - dpToPx(18);
+    }
+
+    private float gripY(float y) {
+        return Math.max(PADDING_TOP_PX + dpToPx(4), Math.min(y, spectrogramPlotBottomYpx(getHeight()) - dpToPx(14)));
+    }
+
+    private final Paint slicePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final SimpleDateFormat sliceClock = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
+    private float startLabelY, endLabelY;
+
+    private void placeSliceLabels() {
+        startLabelY = endLabelY = Float.NaN;
+        if (snapshot.source == null || armed) return;
+        boolean bg = pickingBackground || sliceFirst() < 0;
+        long first = regionEdge(bg, true), last = regionEdge(bg, false);
+        if (first < 0) return;
+        float y1 = sliceY(first, true), y2 = sliceY(last, false);
+        int min = dpToPx(11), max = spectrogramPlotBottomYpx(getHeight()) - min;
+        if (inPlot(y1) && sliceTime(first, true) > 0) startLabelY = Math.max(min, Math.min(max, y1));
+        if (inPlot(y2) && sliceTime(last, false) > 0) endLabelY = Math.max(min, Math.min(max, y2));
+        if (endLabelY - startLabelY < dpToPx(24)) {
+            startLabelY = Math.max(min, Math.min(max - dpToPx(24), (y1 + y2) / 2 - dpToPx(12)));
+            endLabelY = startLabelY + dpToPx(24);
+            if (endLabelY > max) endLabelY = Float.NaN;
+        }
+    }
+
+    private boolean overlapsSliceLabel(float top, float bottom) {
+        if (Float.isNaN(startLabelY) && Float.isNaN(endLabelY)) return false;
+        int pad = dpToPx(13);
+        return startLabelY >= top - pad && startLabelY <= bottom + pad
+                || endLabelY >= top - pad && endLabelY <= bottom + pad;
+    }
+
+    private void drawSlice(Canvas c, boolean bg, boolean primary) {
+        long first = regionEdge(bg, true), last = regionEdge(bg, false);
+        if (first < 0 || last < first || (armed && pickingBackground == bg)) return;
+        float y1 = sliceY(first, true), y2 = sliceY(last, false);
+        int bottom = spectrogramPlotBottomYpx(getHeight()), right = getWidth() - PADDING_RIGHT_PX;
+        if (y2 <= PADDING_TOP_PX || y1 >= bottom) return;
+        Paint p = slicePaint;
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0x99050910);
+        if (primary && !armed) {
+            if (y1 > PADDING_TOP_PX) c.drawRect(TIME_AXIS_WIDTH_PX, PADDING_TOP_PX, right, y1, p);
+            if (y2 < bottom) c.drawRect(TIME_AXIS_WIDTH_PX, y2, right, bottom, p);
+        }
+        c.save();
+        c.clipRect(TIME_AXIS_WIDTH_PX - 1, PADDING_TOP_PX - 1, right + 1, bottom + 1);
+        p.setStyle(Paint.Style.STROKE);
+        for (int pass = 0; pass < 2; pass++) {
+            p.setColor(pass == 0 ? 0xff131719 : bg ? HANDLE_COLOR_BG : HANDLE_COLOR_FG);
+            p.setStrokeWidth(dpToPx(pass == 0 ? 4 : 2));
+            c.drawRect(TIME_AXIS_WIDTH_PX + dpToPx(1), y1, right - dpToPx(1), y2, p);
+        }
+        c.restore();
+        if (inPlot(y1)) drawGrip(c, bg, true, y1, primary ? startLabelY : Float.NaN, sliceTime(first, true));
+        if (inPlot(y2)) drawGrip(c, bg, false, y2, primary ? endLabelY : Float.NaN, sliceTime(last, false));
+    }
+
+    private void drawGrip(Canvas c, boolean bg, boolean start, float y, float labelY, long time) {
+        Paint p = slicePaint;
+        float x = gripX(start, bg), cy = gripY(y), u = dpToPx(5);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xff131719);
+        c.drawCircle(x, cy, dpToPx(17), p);
+        p.setColor(bg ? HANDLE_COLOR_BG : HANDLE_COLOR_FG);
+        c.drawCircle(x, cy, dpToPx(15), p);
+        p.setColor(0xff131719);
+        p.setStrokeWidth(dpToPx(2));
+        for (int sign : new int[]{-1, 1}) {
+            float tip = cy + sign * u * 1.4f, side = cy + sign * u * .5f;
+            c.drawLine(x - u, side, x, tip, p);
+            c.drawLine(x, tip, x + u, side, p);
+        }
+        if (time <= 0 || Float.isNaN(labelY)) return;
+        float middle = labelY;
+        int w = dpToPx(bg ? 56 : 66);
+        p.setColor(bg ? 0xff172d43 : 0xff392f1c);
+        c.drawRoundRect(0, middle - dpToPx(10), w, middle + dpToPx(10), dpToPx(4), dpToPx(4), p);
+        p.setTextSize(dpToPx(bg ? 12 : 13));
+        p.setColor(bg ? HANDLE_COLOR_BG : HANDLE_COLOR_FG);
+        p.setTextAlign(Paint.Align.CENTER);
+        c.drawText(sliceClock.format(new Date(time)), w / 2f, middle - (p.ascent() + p.descent()) / 2, p);
+    }
+
+    private void drawRegionHandles(Canvas canvas) {
+        if (snapshot.source != null) {
+            boolean bg = pickingBackground || sliceFirst() < 0;
+            drawSlice(canvas, bg, true);
+            drawSlice(canvas, !bg, false);
             return;
         }
-
-        boolean visible = (row.recording == null || (row.global >= snapshot.firstRow()
-                && row.global < snapshot.firstRow() + snapshot.rowCount())) && row.compareTo(visibleStartRow) >= 0 && row.compareTo(visibleEndRow) <= 0;
-        float apexY = rowToViewportYpx(row);
-
-        if (visible) {
-            // selection boundary line
-            guidePaint.setColor(color);
-            guidePaint.setAlpha(GUIDE_LINE_ALPHA);
-            canvas.drawLine(TIME_AXIS_WIDTH_PX, apexY, viewWidth - PADDING_RIGHT_PX, apexY, guidePaint);
+        if (backgroundHandlesVisible && boundViewState.bgSelected) {
+            drawLiveGrip(canvas, bgLeftHandleRow, true, true);
+            drawLiveGrip(canvas, bgRightHandleRow, true, false);
         }
-
-        // triangle handles
-        trianglePaint.setColor(color);
-        trianglePaint.setAlpha(visible ? 255 : 128);
-
-        float apexX, baseX;
-        if (leftSide) {
-            apexX = TIME_AXIS_WIDTH_PX;
-            baseX = TIME_AXIS_WIDTH_PX - HANDLE_SIZE_PX;
-        } else {
-            apexX = viewWidth - HANDLE_SIZE_PX;
-            baseX = viewWidth;
+        if (boundViewState.fgSelected) {
+            drawLiveGrip(canvas, fgLeftHandleRow, false, true);
+            drawLiveGrip(canvas, fgRightHandleRow, false, false);
         }
-        float halfBase = HANDLE_SIZE_PX / 2f;
+    }
 
-        Path path = new Path();
-        path.moveTo(apexX, apexY);
-        path.lineTo(baseX, apexY - halfBase);
-        path.lineTo(baseX, apexY + halfBase);
-        path.close();
-        canvas.drawPath(path, trianglePaint);
+    private void drawLiveGrip(Canvas canvas, SelectionBound row, boolean bg, boolean start) {
+        if (row == null || visibleStartRow == null || visibleEndRow == null) return;
+        float y = rowToViewportYpx(row);
+        if (row.compareTo(visibleStartRow) >= 0 && row.compareTo(visibleEndRow) <= 0) {
+            slicePaint.setColor(bg ? HANDLE_COLOR_BG : HANDLE_COLOR_FG);
+            slicePaint.setStrokeWidth(dpToPx(1));
+            canvas.drawLine(TIME_AXIS_WIDTH_PX, y, getWidth() - PADDING_RIGHT_PX, y, slicePaint);
+        }
+        drawGrip(canvas, bg, start, y, Float.NaN, 0);
+    }
 
-        // dark outline for contrast against bright spectrogram cells
-        Paint outlinePaint = new Paint();
-        outlinePaint.setAntiAlias(true);
-        outlinePaint.setStyle(Paint.Style.STROKE);
-        outlinePaint.setStrokeWidth(dpToPx(1));
-        outlinePaint.setColor(Color.BLACK);
-        canvas.drawPath(path, outlinePaint);
+    static int ironColor(double ratio) {
+        return IRON_PALETTE[(int) Math.round(ratio * (IRON_PALETTE.length - 1))];
     }
 
     private int[] paletteColors() {
@@ -1919,10 +2994,40 @@ public class AtomSpectraSpectrogramView extends View {
         }
     }
 
-    // rebuilds colorLut/colorLutInvRange from the current palette, scale and min/max range.
+    private String lutPalette, lutScale;
+
+    private float barLow() { return signed ? (1 - colorBarMaxFraction) / 2 : colorBarMinFraction; }
+    private float barHigh() { return signed ? (1 + colorBarMaxFraction) / 2 : colorBarMaxFraction; }
+
+    private void updateColorBounds() {
+        maxValue = colorBarMaxFraction * spectrogramMaxCps;
+        minValue = signed ? -maxValue : colorBarMinFraction * spectrogramMaxCps;
+    }
+
+    // The transfer curve depends only on the palette and scale, even while dragging contrast.
     // Must be called after any of palette, scale, minValue or maxValue change.
     private void buildColorLut() {
+        footerDirty = true;
+        raster = null;
         tiles.evictAll();
+        double range = this.maxValue - this.minValue;
+        this.colorLutInvRange = range > 0 ? 1.0 / range : 0.0;
+        String key = signed ? "signed" : palette;
+        if (key.equals(lutPalette) && scale.equals(lutScale)) return;
+        gradient = null;
+        lutPalette = key;
+        lutScale = scale;
+        if (signed) {
+            colorLut = new int[4097];
+            for (int i = -2048; i <= 2048; i++) {
+                double f = Math.abs(i / 2048.);
+                if (SCALE_LOG.equals(scale)) f = Math.log1p(2048 * f) / Math.log(2049);
+                else if (SCALE_SQRT.equals(scale)) f = Math.sqrt(f);
+                colorLut[i + 2048] = i < 0 ? Color.rgb((int)(76*f), (int)(184*f), (int)(255*f))
+                        : Color.rgb((int)Math.min(255, 430*f), (int)(215*f), (int)(70*f));
+            }
+            return;
+        }
         int[] colors = paletteColors();
         int n = colors.length;
         int[] lut = new int[n];
@@ -1944,12 +3049,11 @@ public class AtomSpectraSpectrogramView extends View {
             lut[i] = colors[(int) colorIndex];
         }
         this.colorLut = lut;
-        double range = this.maxValue - this.minValue;
-        this.colorLutInvRange = range > 0 ? 1.0 / range : 0.0;
     }
 
     private int mapValueToColor(double value) {
         int[] lut = this.colorLut;
+        if (signed && colorLutInvRange == 0) return lut[lut.length/2];
         int maxIndex = lut.length - 1;
         double v = value - this.minValue;
         if (v < 0) {
@@ -1967,10 +3071,6 @@ public class AtomSpectraSpectrogramView extends View {
         sdf.setTimeZone(TimeZone.getDefault());
 
         return sdf;
-    }
-
-    private String formatDate(Date date) {
-        return dateFormat.format(date);
     }
 
     private int dpToPx(float dp) {

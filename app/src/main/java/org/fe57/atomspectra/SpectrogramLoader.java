@@ -12,7 +12,8 @@ import java.util.List;
 /** Stages imports off the UI thread. Only a finished window can replace the live model. */
 final class SpectrogramLoader {
     private volatile Activity activity;
-    private boolean importing, detached;
+    private volatile boolean importing;
+    private boolean detached;
     private Runnable deferred;
     private String order, message;
     private final AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
@@ -24,42 +25,51 @@ final class SpectrogramLoader {
     private Runnable done;
     private Runnable success;
     private SpectrogramArchive archive;
+    private SpectrogramStorage.ReadLease lease;
     private boolean running;
     private long lastUpdate;
 
     SpectrogramLoader(Activity activity) { this.activity = activity; }
 
     void openLocal(List<File> files, Runnable success, Runnable done) {
+        lease = new SpectrogramStorage.ReadLease(files);
         List<Uri> uris = new ArrayList<>();
         for (File file : files) uris.add(Uri.fromFile(file));
-        open(uris, false, success, done, true);
+        open(uris, success, done, true);
     }
 
-    void open(List<Uri> uris, boolean importTxt, Runnable success, Runnable done) {
-        open(uris, importTxt, success, done, false);
+    void open(List<Uri> uris, Runnable success, Runnable done) {
+        List<File> local = new ArrayList<>();
+        for (Uri uri : uris) {
+            if (!"file".equals(uri.getScheme())) continue;
+            File file = new File(uri.getPath());
+            if (SpectrogramCatalog.retained(file)) local.add(file);
+        }
+        if (!local.isEmpty()) lease = new SpectrogramStorage.ReadLease(local);
+        open(uris, success, done, false);
     }
 
-    private void open(List<Uri> uris, boolean importTxt, Runnable success, Runnable done, boolean localSeries) {
+    private void open(List<Uri> uris, Runnable success, Runnable done, boolean localSeries) {
         SpectrogramMemory.configure(activity);
-        this.importing = importTxt;
         this.success = success;
         this.done = done;
         archive = new SpectrogramArchive();
         run(() -> {
+            if (lease != null) lease.restore(activity, token);
             List<String> names = new ArrayList<>();
             for (Uri uri : uris) {
                 names.add(uri.getLastPathSegment());
                 token.check();
-                boolean direct = !importTxt && "file".equals(uri.getScheme());
+                boolean direct = "file".equals(uri.getScheme());
                 File local = direct ? new File(uri.getPath()) : SpectrogramStorage.copy(activity, uri, token,
                         n -> progress(R.string.spg_copying, n / 1024));
                 if (!direct) staged.add(local);
                 int version = SpectrogramReader.version(local);
                 SpectrogramReader.Bounds verified = null;
                 boolean legacy = version == 0;
-                if (legacy != importTxt)
-                    throw new IOException(activity.getString(importTxt ? R.string.spg_expect_txt : R.string.spg_expect_aswf));
                 if (legacy) {
+                    if (localSeries) throw new IOException("Expected an ASWF recording");
+                    importing = true;
                     File dest = SpectrogramStorage.newConversion(activity);
                     progress(R.string.spg_converting, 0);
                     File temporary = new File(dest.getPath() + ".converting");
@@ -70,8 +80,7 @@ final class SpectrogramLoader {
                     staged.remove(temporary);
                     converted.add(dest);
                     staged.add(dest);
-                    SpectrogramStorage.discard(local);
-                    staged.remove(local);
+                    if (!direct && staged.remove(local)) SpectrogramStorage.discard(local);
                     local = dest;
                     version = 8;
                 }
@@ -113,7 +122,10 @@ final class SpectrogramLoader {
             }
             if (!converted.isEmpty()) {
                 List<File> files = new ArrayList<>();
-                for (SpectrogramArchive.Part part : archive.parts) files.add(part.file);
+                // A mixed selection can contain external files and temporary SAF copies.
+                // Only conversions belong to the app's private recording directory.
+                for (SpectrogramArchive.Part part : archive.parts)
+                    if (converted.contains(part.file)) files.add(part.file);
                 try { SpectrogramCatalog.save(activity, archive.id, files); }
                 catch (IOException e) { fail(e); return; }
             }
@@ -233,6 +245,7 @@ final class SpectrogramLoader {
     }
 
     private void finish() {
+        if (lease != null) lease.close();
         for (File file : staged) SpectrogramStorage.discard(file);
         staged.clear();
         if (done != null) done.run();

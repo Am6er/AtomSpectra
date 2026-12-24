@@ -14,7 +14,7 @@ import java.util.List;
 public final class SpectrogramUIViewState {
     public static final SpectrogramUIViewState instance = new SpectrogramUIViewState();
 
-    public static final int MAX_SBIN = 1000;
+    public static final int MAX_SBIN = 1000000;
     public static final int MAX_CBIN = 10;
     public static final int DEFAULT_CBIN_PORTRAIT = 2;
     public static final int DEFAULT_CBIN_LANDSCAPE = 1;
@@ -25,11 +25,51 @@ public final class SpectrogramUIViewState {
     public volatile int sbin = 1;
     public volatile int cbinPortrait = DEFAULT_CBIN_PORTRAIT;
     public volatile int cbinLandscape = DEFAULT_CBIN_LANDSCAPE;
-    public volatile boolean previewVisible = true;
+    public volatile boolean previewVisible;
+    boolean fitTime, fitChannels = true;
     public volatile boolean backgroundVisible = true;
+    static final String HIDE_LAST = "spg-hide-last-channel";
+    volatile boolean hideLast = true;
+    SpectrogramComparison.Mode comparison = SpectrogramComparison.Mode.OVERLAY;
+    volatile SpectrogramProjection projection = SpectrogramProjection.ORIGINAL;
+    boolean showRates, wantDifference;
+    SpectrogramProjection lastDifference;
+    SpectrogramEventFrame.RateAxis meanAxis, peakAxis;
+    private final double[] ceilings = new double[3];
+    private final float[] lows = new float[3], highs = {1, 1, 1};
+    private final long[] firstRows = new long[3], lastRows = new long[3];
+
+    void switchProjection(SpectrogramProjection next) {
+        int old = projection.mode, mode = next.mode;
+        if (projection == next) return;
+        ceilings[old] = colorCeiling;
+        lows[old] = colorBarMinFraction;
+        highs[old] = colorBarMaxFraction;
+        firstRows[old] = colorFirst;
+        lastRows[old] = colorLast;
+        projection = next;
+        boolean newReference = next.difference() && next != lastDifference;
+        if (next.difference()) lastDifference = next;
+        colorCeiling = newReference ? 0 : ceilings[mode];
+        colorBarMinFraction = lows[mode];
+        colorBarMaxFraction = highs[mode];
+        if (newReference) colorBarMaxFraction = 1;
+        colorFirst = firstRows[mode];
+        colorLast = lastRows[mode];
+    }
+
+    boolean readChannelVisibility(SharedPreferences preferences) {
+        boolean hide = preferences.getBoolean(HIDE_LAST, true);
+        if (hideLast == hide) return false;
+        hideLast = hide;
+        java.util.Arrays.fill(ceilings, 0);
+        colorCeiling = 0;
+        colorFirst = colorLast = -1;
+        return true;
+    }
     public volatile boolean compactGaps = false;
-    public volatile int chartMask = 3;
-    volatile SpectrogramBand band = new SpectrogramBand(false, 0, 1023);
+    public volatile int chartMask = 0;
+    volatile SpectrogramBand band = SpectrogramBand.FULL;
 
     /** Vertical pan in px (not persisted). */
     public volatile int verticalOffsetPx = 0;
@@ -38,6 +78,8 @@ public final class SpectrogramUIViewState {
     /** Follow latest rows when pinned to bottom (not persisted). */
     public volatile boolean autoScroll = true;
     /** Color-bar contrast window (not persisted). */
+    double colorCeiling;
+    long colorFirst, colorLast;
     public volatile float colorBarMinFraction = 0f;
     public volatile float colorBarMaxFraction = 1f;
 
@@ -94,22 +136,20 @@ public final class SpectrogramUIViewState {
         return CBIN_VALUES[Math.max(index - 1, 0)];
     }
 
-    @SuppressLint("ApplySharedPref")
     public void setCbin(int orientation, int value, SharedPreferences sp) {
         int clamped = clampCbin(value);
         if (orientation == Configuration.ORIENTATION_PORTRAIT) {
             cbinPortrait = clamped;
-            sp.edit().putInt(Constants.CONFIG.CONF_SPG_CBIN_PORTRAIT, clamped).commit();
+            sp.edit().putInt(Constants.CONFIG.CONF_SPG_CBIN_PORTRAIT, clamped).apply();
         } else {
             cbinLandscape = clamped;
-            sp.edit().putInt(Constants.CONFIG.CONF_SPG_CBIN_LANDSCAPE, clamped).commit();
+            sp.edit().putInt(Constants.CONFIG.CONF_SPG_CBIN_LANDSCAPE, clamped).apply();
         }
     }
 
-    @SuppressLint("ApplySharedPref")
     public void setSbin(int value, SharedPreferences sp) {
         sbin = clampSbin(value);
-        sp.edit().putInt(Constants.CONFIG.CONF_SPG_SBIN, sbin).commit();
+        sp.edit().putInt(Constants.CONFIG.CONF_SPG_SBIN, sbin).apply();
     }
 
     @SuppressLint("ApplySharedPref")
@@ -149,10 +189,22 @@ public final class SpectrogramUIViewState {
     public void onNewRecording(String newRecordingId) {
         recordingId = newRecordingId != null ? newRecordingId : "";
         sbin = 1;
+        fitTime = fitChannels = true;
+        band = SpectrogramBand.FULL;
+        comparison = SpectrogramComparison.Mode.OVERLAY;
+        projection = SpectrogramProjection.ORIGINAL;
+        lastDifference = null;
+        java.util.Arrays.fill(ceilings, 0);
+        java.util.Arrays.fill(lows, 0);
+        java.util.Arrays.fill(highs, 1);
+        meanAxis = peakAxis = null;
+        showRates = wantDifference = false;
         clearSelection();
         verticalOffsetPx = 0;
         horizontalOffsetPx = 0;
         autoScroll = true;
+        colorCeiling = 0;
+        colorFirst = colorLast = -1;
         colorBarMinFraction = 0f;
         colorBarMaxFraction = 1f;
     }
@@ -234,12 +286,13 @@ public final class SpectrogramUIViewState {
     }
 
     public void loadFromPreferences(SharedPreferences sp) {
+        readChannelVisibility(sp);
         scale = sanitizeScale(sp.getString(Constants.CONFIG.CONF_SPG_SCALE, AtomSpectraSpectrogramView.SCALE_SQRT));
         palette = sanitizePalette(sp.getString(Constants.CONFIG.CONF_SPG_PALETTE, AtomSpectraSpectrogramView.PALETTE_IRON));
         sbin = clampSbin(sp.getInt(Constants.CONFIG.CONF_SPG_SBIN, 1));
         cbinPortrait = clampCbin(sp.getInt(Constants.CONFIG.CONF_SPG_CBIN_PORTRAIT, DEFAULT_CBIN_PORTRAIT));
         cbinLandscape = clampCbin(sp.getInt(Constants.CONFIG.CONF_SPG_CBIN_LANDSCAPE, DEFAULT_CBIN_LANDSCAPE));
-        previewVisible = sp.getBoolean(Constants.CONFIG.CONF_SPG_PREVIEW_VISIBLE, true);
+        previewVisible = sp.getBoolean(Constants.CONFIG.CONF_SPG_PREVIEW_VISIBLE, false);
         backgroundVisible = sp.getBoolean(Constants.CONFIG.CONF_SPG_BACKGROUND_VISIBLE, true);
         compactGaps = sp.getBoolean(Constants.CONFIG.CONF_SPG_COMPACT_GAPS, false);
     }

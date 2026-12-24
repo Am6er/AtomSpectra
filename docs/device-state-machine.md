@@ -599,8 +599,17 @@ the copy. It compares the final row identity before completing the copy.
 Ambiguous tails or invalid rows prevent automatic repair. The original is
 preserved. A closed native part can be resumed on a copy after the device,
 calibration, cumulative counters and acquisition time match. A mismatch starts
-a linked part. The catalog retains local files and prevents duplicate
-publication through unique file names.
+a linked part. The series index keeps the part order and each verified
+document URI, size, SHA-256 and device identity. Once no reader or writer
+uses the local file, the app verifies both copies again before dropping
+the private copy. Missing or changed documents leave the local recording
+available for retry. Legacy publication flags alone never authorize deletion.
+
+The resume menu lists compatible series for an idle source. Before dispatching
+Start, a worker restores any missing parts from verified documents, checks
+their digests, device identities and row sequences, then the input handler
+rechecks the request, source, screen ownership and series order. Restored
+files stay pinned until the recorder handles the first frame or cancels.
 
 The live writer publishes its checkpoint every 256 rows and on normal close.
 With the optional early sync setting enabled, a new row after five minutes

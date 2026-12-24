@@ -37,6 +37,11 @@ final class SpectrogramRangeExporter {
             add(values, duration, timestamp, coefficients, detector, null, values.length);
         }
 
+        void add(SpectrogramReader.Row row, String detector) throws IOException {
+            if (counts == null && row.hasStart && row.micros != 0) startMillis = row.startMillis;
+            add(row.counts, row.micros, row.millis, row.calibration, detector, row.nonzero, row.size);
+        }
+
         private void add(long[] values, long duration, long timestamp, double[] coefficients, String detector,
                          int[] nonzero, int size) throws IOException {
             if (duration == 0) return;
@@ -72,7 +77,7 @@ final class SpectrogramRangeExporter {
         }
     }
 
-    private static final class IncompatibleScale extends IOException { }
+    static final class IncompatibleScale extends IOException { }
 
     static void sumAswf(SpectrogramReader reader, long from, long to, Sum sum,
                         CancellationToken token, Runnable progress) throws IOException {
@@ -83,8 +88,7 @@ final class SpectrogramRangeExporter {
         reader.scanRange(from, to, row -> {
             token.check();
             if (row.micros != 0 && (!reader.indexed || seen.add(row.identity))) {
-                if (sum.counts == null && row.hasStart) sum.startMillis = row.startMillis;
-                sum.add(row.counts, row.micros, row.millis, row.calibration, device, row.nonzero, row.size);
+                sum.add(row, device);
             }
             progress.run();
         });

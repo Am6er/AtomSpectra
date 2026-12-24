@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spg_band_dialog_title">Диапазон графика CPS</string>
+    <string name="spg_band_explanation">График CPS считает импульсы только в этом диапазоне исходного спектра.</string>
+    <string name="spg_band_channels">Исходные каналы (0–%1$d)</string>
+    <string name="spg_band_no_calibration">В записи нет энергетической калибровки. Выберите исходные каналы.</string>
+    <string name="spg_band_lower">Нижняя граница</string>
+    <string name="spg_band_upper">Верхняя граница</string>
+    <string name="spg_band_all_channels">Все каналы · 0–%1$d</string>
+    <string name="spg_band_apply">Применить</string>
+    <string name="spg_band_invalid_number">Введите допустимое число.</string>
+    <string name="spg_band_invalid_order">Верхняя граница должна быть не меньше нижней.</string>
+    <string name="spg_band_invalid_channels">Введите целые номера каналов от 0 до %1$d.</string>
+    <string name="spg_band_edit">Изменить</string>
+    <string name="spg_band_edit_action">Изменить диапазон графика CPS</string>
+    <string name="spg_band_accessibility">Диапазон графика CPS от %1$s до %2$s %3$s. Доступно действие «Изменить диапазон».</string>
+</resources>

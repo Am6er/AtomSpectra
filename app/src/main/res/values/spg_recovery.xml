@@ -8,4 +8,7 @@
     <string name="spg_resume_unavailable">Enable spectrogram recording, select the same device and stop acquisition before continuing.</string>
     <string name="spg_resume_gap">Counter continuity could not be verified. A new part will be started.</string>
     <string name="spg_last_confirmed">Last confirmed row: %1$s</string>
+    <string name="spg_recovery_resume">Recover and continue</string>
+    <string name="spg_resume_checking">Checking files before resuming…</string>
+    <string name="spg_resume_read_error">Could not verify the recording. Check file access and available device storage.</string>
 </resources>
