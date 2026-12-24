@@ -169,13 +169,18 @@ flowchart TD
     B -- none --> U[UNSELECTED]
     B -- offline --> O[OFFLINE]
     B -- device --> L["lockDevice(type, identity)<br/>LOCKED, source created from identity"]
-    U --> S["activity opens the selection screen<br/>(onStart / onServiceConnected)"]
+    U --> S["activity opens the selection screen when started,<br/>service bound and working folder prompt finished"]
     L --> C["source.requestConnect()"]
     C --> P{device present?}
     P -- yes --> R["handshake → READY → first connect<br/>(section 5)"]
     P -- no --> W["source waits silently<br/>device state WAITING"]
     W -- "device appears" --> R
 ```
+
+On API 26+ with no working folder, the activity first explains the folder request
+and waits for the system picker. Both selection and cancellation let the device
+picker proceed. A cancelled folder request can be retried on export. Recreating
+the activity while the system picker is open must not launch a second picker.
 
 ## 3. Source status (what the device is doing)
 

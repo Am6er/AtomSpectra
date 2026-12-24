@@ -107,6 +107,11 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
     private final int ADD_HIST_CODE = 315;
     private final int SELECT_INITIAL_WORKING_DIR_CODE = 317;
 
+    private enum DirectoryStep { CHECK, EXPLAIN, PICKING, DONE }
+    private static final String DIRECTORY_STEP = "initialDirectoryStep";
+    private DirectoryStep directoryStep = DirectoryStep.CHECK;
+    private AlertDialog directoryDialog;
+
     // gestures
     private boolean isPinchMode = false;
     private boolean isPinchModeFinished = false;
@@ -160,7 +165,16 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
         stashPendingOpenFile();
         registerDataUpdateReceiver();
         updateDestinationDirectory();
-        requestStartupPermissions();
+        if (savedInstanceState != null) {
+            directoryStep = DirectoryStep.valueOf(savedInstanceState.getString(DIRECTORY_STEP, DirectoryStep.CHECK.name()));
+        }
+        if (directoryStep == DirectoryStep.CHECK) {
+            requestStartupPermissions();
+        } else {
+            // Permissions were already handled. A pending system picker will return to this instance.
+            startInputService();
+            if (directoryStep == DirectoryStep.EXPLAIN) showDirectoryDialog();
+        }
         Object retained = getLastCustomNonConfigurationInstance();
         if (retained instanceof SpectrogramLoader) {
             loader = (SpectrogramLoader) retained;
@@ -396,25 +410,29 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
 
         startInputService();
         updateSelectedInputIndicator();
-        ensureWorkingDirectory();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && PrefHelper.getWorkingDir(this, false) == null) {
+            showDirectoryDialog();
+        } else {
+            finishDirectoryStep();
+        }
     }
 
-    /**
-     * On API 26+ (SAF) prompt for a working folder if none has been chosen yet.
-     */
-    private void ensureWorkingDirectory() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && AppPermissions.isStorageAllowed(this)
-                && PrefHelper.getWorkingDir(this, false) == null) {
-            // Explain why the system folder picker is about to appear.
-            new AlertDialog.Builder(this)
-                    .setTitle(R.string.working_dir_title)
-                    .setMessage(R.string.working_dir_rationale)
-                    .setCancelable(false)
-                    .setPositiveButton(android.R.string.ok,
-                            (dialog, whichButton) -> requestDirectory(SELECT_INITIAL_WORKING_DIR_CODE))
-                    .show();
-        }
+    private void showDirectoryDialog() {
+        directoryStep = DirectoryStep.EXPLAIN;
+        directoryDialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.working_dir_title)
+                .setMessage(R.string.working_dir_rationale)
+                .setCancelable(false)
+                .setPositiveButton(android.R.string.ok, (dialog, whichButton) -> {
+                    directoryStep = DirectoryStep.PICKING;
+                    if (!requestDirectory(SELECT_INITIAL_WORKING_DIR_CODE)) finishDirectoryStep();
+                }).show();
+    }
+
+    private void finishDirectoryStep() {
+        directoryStep = DirectoryStep.DONE;
+        maybeOpenDeviceSelection();
     }
 
     /**
@@ -1077,11 +1095,13 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
+        outState.putString(DIRECTORY_STEP, directoryStep.name());
         if (spectrogramPicker != null) spectrogramPicker.save(outState);
     }
 
     @Override
     protected void onDestroy() {
+        if (directoryDialog != null) directoryDialog.dismiss();
         if (recoveryDialog != null) {
             recoveryDialog.setOnDismissListener(null);
             recoveryDialog.dismiss();
@@ -1157,7 +1177,7 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
 
     // nothing is chosen (first launch, or the chosen device cannot be used): the selection screen opens, singleTop keeps it unique
     private void maybeOpenDeviceSelection() {
-        if (boundService == null || !active) return;
+        if (directoryStep != DirectoryStep.DONE || boundService == null || !active) return;
         if (AtomSpectraService.sessionState == AtomSpectraService.DeviceSessionState.UNSELECTED) {
             openDeviceSelection(false);
         }
@@ -2624,22 +2644,21 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
                 loadCalibrationFromSpectrum(selectedFile);
         } else if (requestCode == SpectrogramPicker.TREE_REQUEST) {
             if (spectrogramPicker != null) spectrogramPicker.onTreeResult(resultCode, data);
-        } else if (requestCode == SELECT_INITIAL_WORKING_DIR_CODE && resultCode == RESULT_OK && (data != null)) {
-            final Uri dirUri = data.getData();
-            if (dirUri != null) {
-                final DocumentFile dir = DocumentFile.fromTreeUri(this, dirUri);
-                if ((dir != null) && dir.isDirectory()) {
-                    SharedPreferences.Editor editor = sharedPreferences.edit();
-                    editor.putString(Constants.CONFIG.CONF_DIRECTORY_SELECTED, dirUri.toString());
-                    final int takeFlags = data.getFlags()
-                            & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                    getContentResolver().takePersistableUriPermission(dirUri, takeFlags);
-                    editor.commit();
-                    final String name = dir.getName();
+        } else if (requestCode == SELECT_INITIAL_WORKING_DIR_CODE) {
+            // A failed startActivityForResult can also deliver RESULT_CANCELED after the exception.
+            if (directoryStep != DirectoryStep.PICKING) return;
+            if (resultCode == RESULT_OK) {
+                DocumentFile dir = rememberWorkingDirectory(data);
+                if (dir != null) {
+                    String name = dir.getName();
                     ToastHelper.showActionAndLog(this, LogTag.SPECTRA_ACT, getString(R.string.working_dir_set,
-                            name != null ? name : dirUri.getLastPathSegment()));
+                            name != null ? name : dir.getUri().getLastPathSegment()));
+                } else {
+                    ToastHelper.showErrorAndLog(this, LogTag.SPECTRA_ACT, getString(R.string.error_working_dir_not_set));
                 }
             }
+            // Cancellation also completes setup. A later export can ask for the folder again.
+            finishDirectoryStep();
         } else if (requestCode == SELECT_SAVE_HIST_DIR_CODE && resultCode == RESULT_OK && (data != null)) {
             try {
                 final Uri dirUri = data.getData();
@@ -3363,6 +3382,23 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
         }
     }
 
+    private DocumentFile rememberWorkingDirectory(Intent data) {
+        Uri uri = data == null ? null : data.getData();
+        if (uri == null) return null;
+        try {
+            DocumentFile dir = DocumentFile.fromTreeUri(this, uri);
+            if (dir == null || !dir.isDirectory() || !dir.canWrite()) return null;
+            final int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+            if ((data.getFlags() & flags) != flags) return null;
+            getContentResolver().takePersistableUriPermission(uri, flags);
+            sharedPreferences.edit().putString(Constants.CONFIG.CONF_DIRECTORY_SELECTED, uri.toString()).apply();
+            return dir;
+        } catch (SecurityException | IllegalArgumentException e) {
+            AtomSpectraLog.error(this, LogTag.SPECTRA_ACT, "Cannot use selected working directory", e);
+            return null;
+        }
+    }
+
     private void saveSPE(String suffix) {
         Spectrum spectrum = new Spectrum(SpectrumData.instance.foreground);
         if (!sharedPreferences.getBoolean(Constants.CONFIG.CONF_ADD_GPS_TO_FILES, Constants.ADD_GPS_TO_FILES_DEFAULT)) {
@@ -3503,10 +3539,16 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
     }
 
 
-    private void requestDirectory(int dir_code) {
+    private boolean requestDirectory(int dir_code) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-        startActivityForResult(intent, dir_code);
+        try {
+            startActivityForResult(intent, dir_code);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            ToastHelper.showErrorAndLog(this, LogTag.SPECTRA_ACT, getString(R.string.error_working_dir_not_set));
+            return false;
+        }
     }
 
     // indexed by AtomSpectraService.DeviceState ordinal
