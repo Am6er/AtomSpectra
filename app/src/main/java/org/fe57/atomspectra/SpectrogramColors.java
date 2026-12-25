@@ -103,17 +103,20 @@ final class SpectrogramColors {
         return new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors);
     }
 
-    // A settled file page already has row maxima. Validate the worker's
-    // predicted scale before the first draw, without the pan debounce.
+    // Validate the worker's prediction before the first draw. POINTER_UP may
+    // commit a zoom while the other finger is still resting on the screen.
     void pageReady() {
         if (closed) return;
-        if (!editing && state.autoRange && plot.fileGestures() && plot.isEnabled()
-                && !plot.scrollingTime() && (!touching || plot.preparedForVisibleScale())) {
-            handler.removeCallbacks(fit);
-            fitPending = false;
-            fitVisible();
-        } else viewportChanged();
+        if (!plot.scrollingTime()) zoomReady();
+        else viewportChanged();
         showScale();
+    }
+
+    void zoomReady() {
+        if (closed || editing || !state.autoRange) return;
+        handler.removeCallbacks(fit);
+        fitPending = false;
+        fitVisible();
     }
 
     /** Debounce during motion and wait until the finger is released. */

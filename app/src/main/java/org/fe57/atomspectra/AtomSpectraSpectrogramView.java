@@ -368,6 +368,7 @@ public class AtomSpectraSpectrogramView extends View {
     }
 
     @Override protected void onDetachedFromWindow() {
+        zoomFade.clear();
         endPinch();
         cancelSlice();
         stopMotion();
@@ -529,6 +530,7 @@ public class AtomSpectraSpectrogramView extends View {
     }
 
     void endPinch() {
+        fixedRates = null;
         projectedCenter = -1;
         if (channelSnap != null) {
             channelSnap.cancel();
@@ -592,7 +594,10 @@ public class AtomSpectraSpectrogramView extends View {
             float count = (snapshot.channelCount()+channelBinning-1)/channelBinning;
             pinchFactor = Math.max((lastColumn-firstColumn+1)/count, Math.min(startChannelBin(), factor));
         } else {
-            pinchFactor = intervalLines() > 0 ? factor : Math.min(spectrumBinning, factor);
+            // A short, ungrouped recording already shows every row at native pitch.
+            if (intervalLines() > 0) pinchFactor = factor;
+            else if (spectrumBinning == 1 && snapshot.totalRows() <= linesPerScreen()) pinchFactor = 1;
+            else pinchFactor = Math.min(spectrumBinning, factor);
         }
         invalidate();
     }
@@ -835,6 +840,7 @@ public class AtomSpectraSpectrogramView extends View {
     private final android.util.LruCache<Integer, Bitmap> tiles = new android.util.LruCache<>(128);
     private final android.graphics.Rect sourceRect = new android.graphics.Rect();
     private final Paint pixels = new Paint();
+    private final SpectrogramZoomFade zoomFade = new SpectrogramZoomFade();
     private final android.graphics.Rect target = new android.graphics.Rect();
     private int firstLine, lastLine, firstColumn, lastColumn;
     private boolean drawableWindow;
@@ -962,6 +968,7 @@ public class AtomSpectraSpectrogramView extends View {
         super.onLayout(changed, left, top, right, bottom);
 
         if (changed) {
+            zoomFade.clear();
             SelectionBound cachedCenter = drawableWindow && boundViewState != null
                     && boundViewState.pinchBin > 0 && intervalLines() > 0 && lastLine >= firstLine
                     ? nearestAnchor((firstLine + lastLine) / 2) : null;
@@ -1143,7 +1150,10 @@ public class AtomSpectraSpectrogramView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) pinchTail = false;
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) {
+            pinchTail = false;
+            zoomFade.clear();
+        }
         if (pinchTail) return true;
         if (action != MotionEvent.ACTION_MOVE) removeCallbacks(hold);
         if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) cancelSlice();
@@ -1302,7 +1312,7 @@ public class AtomSpectraSpectrogramView extends View {
                         SelectionBound row = rowAt(downY);
                         if (row != null) ratePlot.inspect(downX, downY, event.getEventTime() - downTime
                                         >= android.view.ViewConfiguration.getLongPressTimeout(),
-                                displayFrame, virtualRowsMeta[virtualIndex(row)], sliceTime(snapshot.globalRow(row), true));
+                                displayFrame, virtualRowsMeta[virtualIndex(row)], row, sliceTime(snapshot.globalRow(row), true));
                     } else if (downX < TIME_AXIS_WIDTH_PX && downY < spectrogramPlotBottomYpx(getHeight())) {
                         stateChangedListener.onTimeAxisTap(downX, downY);
                     } else if (downX >= TIME_AXIS_WIDTH_PX && downY >= spectrogramPlotBottomYpx(getHeight())) {
@@ -1531,6 +1541,15 @@ public class AtomSpectraSpectrogramView extends View {
         return virtualRowIndex;
     }
 
+    int plotLeft() { return TIME_AXIS_WIDTH_PX; }
+
+    float probeY(long index) {
+        if (!drawableWindow || index < snapshot.globalRow(visibleStartRow)
+                || index > snapshot.globalRow(visibleEndRow)) return -1;
+        SelectionBound row = snapshot.atRow(index);
+        return row == null ? -1 : rowToViewportYpx(row);
+    }
+
     private float rowToViewportYpx(SelectionBound row) {
         float y = PADDING_TOP_PX + (virtualIndex(row) * displayLineHeight - snappedVerticalOffsetPx()) + displayLineHeight / 2f;
         if (y < PADDING_TOP_PX) {
@@ -1627,11 +1646,19 @@ public class AtomSpectraSpectrogramView extends View {
     void renderSpectrogram(AtomSpectraSpectrogramData.Snapshot snapshot, SpectrogramUIViewState viewState,
                            boolean scrollToBottom, SelectionBound pageCenter, int carry) {
         footerDirty = true;
-        if (this.snapshot != null && (this.snapshot.source != snapshot.source || snapshot.rowCount() == 0
-                || spectrumBinning != viewState.sbin)) cancelSlice();
+        int nextChannels = viewState.fitChannels ? 1 : viewState.getCbin(getResources().getConfiguration().orientation);
+        boolean reset = this.snapshot == null || this.snapshot.source != snapshot.source || snapshot.rowCount() == 0;
+        boolean regroup = viewState.sbin != spectrumBinning || viewState.fitChannels != fitChannels
+                || nextChannels != channelBinning;
+        if (this.snapshot != null && (reset || spectrumBinning != viewState.sbin)) cancelSlice();
         int formerLines = selectionLines;
         // A held page gets a new total on each append, but keeps the same immutable rows.
         boolean pageChanged = snapshot.getSegments() != segmentsData;
+        if (reset) zoomFade.clear();
+        else if (regroup) zoomFade.commit();
+        else if (pageChanged && !pinching) zoomFade.clear();
+        if (reset || regroup || pageChanged && snapshot.source == null
+                || displayFrame != null && displayFrame.projection != viewState.projection) ratePlot.clearPoint();
         if (pageChanged || viewState.sbin != spectrumBinning) previewCenter = null;
         if (pageChanged || !viewState.previewVisible || !viewState.fgSelected && !viewState.bgSelected)
             selectionLines = 0;
@@ -1655,7 +1682,7 @@ public class AtomSpectraSpectrogramView extends View {
         applyViewportFromViewState(viewState);
 
         int spectrumBinning = viewState.sbin;
-        int channelBinning = viewState.fitChannels ? 1 : viewState.getCbin(getResources().getConfiguration().orientation);
+        int channelBinning = nextChannels;
         String scale = viewState.scale;
         String palette = viewState.palette;
         SelectionBound bgLeftBound = viewState.bgLeftBound;
@@ -1798,6 +1825,8 @@ public class AtomSpectraSpectrogramView extends View {
     // Rebinning only columns of this same snapshot preserves all row indices,
     // timestamps, gaps, slice bounds and the current colour scale.
     void applyChannelFrame(SpectrogramFrame frame, boolean fit) {
+        zoomFade.commit();
+        ratePlot.clearPoint();
         maximumKnown = false;
         displayFrame = frame;
         channelBinning = frame.channelBin;
@@ -1809,16 +1838,6 @@ public class AtomSpectraSpectrogramView extends View {
                 ? frame.raster : null;
         updateViewport();
         invalidate();
-    }
-
-    // A new page can arrive while a second pinch is already in progress.
-    // Only switch its scale mid-gesture if the exact image is ready to draw.
-    boolean preparedForVisibleScale() {
-        if (raster != null || displayFrame == null || displayFrame.raster == null
-                || displayFrame.raster.image.getWidth() != displayColumns(lastColumn - firstColumn + 1)) return false;
-        double high = visibleMaximum();
-        double low = signed ? -high : 0;
-        return high > 0 && displayFrame.raster.style.matches(colorLut, low, 1.0 / (high - low));
     }
 
     double colorLow() { return minValue; }
@@ -2187,6 +2206,7 @@ public class AtomSpectraSpectrogramView extends View {
     }
 
     private void updateViewport() {
+        fixedRates = null;
         drawableWindow = false;
         int viewWidth = getWidth();
         int viewHeight = getHeight();
@@ -2275,6 +2295,7 @@ public class AtomSpectraSpectrogramView extends View {
         firstColumn = colBinStart;
         lastColumn = colBinEnd;
         setVisibleRangeSnapshot(firstLine, lastLine, firstColumn, lastColumn);
+        ratePlot.checkPoint();
         // Include short recordings and partially visible groups. The archive itself
         // may already have grown since this frame was published.
         if (snapshot.source != null && snapshot.source.live) {
@@ -2488,6 +2509,37 @@ public class AtomSpectraSpectrogramView extends View {
         }
     }
 
+    // During a horizontal pinch the time axis and the rate curves do not move.
+    // Leave the asynchronous energy band uncached while its values can change.
+    private FixedRates fixedRates;
+
+    @androidx.annotation.RequiresApi(29)
+    private final class FixedRates {
+        final android.graphics.RenderNode node = new android.graphics.RenderNode("Spectrogram rates");
+
+        void draw(Canvas canvas, int from, int to, int height) {
+            if (!node.hasDisplayList()) {
+                int left = getWidth() - ratePlot.width;
+                node.setPosition(left, 0, getWidth(), getHeight());
+                node.setUseCompositingLayer(SpectrogramMemory.profile() == 0
+                        && (long) ratePlot.width * getHeight() <= 1024 * 1024, null);
+                Canvas recording = node.beginRecording();
+                try {
+                    recording.translate(-left, 0);
+                    drawRates(recording, from, to, height);
+                } finally {
+                    node.endRecording();
+                }
+            }
+            canvas.drawRenderNode(node);
+        }
+    }
+
+    private void drawRates(Canvas canvas, int from, int to, int height) {
+        ratePlot.draw(canvas, displayFrame, virtualRowsMeta, from, to,
+                PADDING_TOP_PX, height, projectedOffset, displayLineHeight, CHANNEL_AXIS_HEIGHT_PX);
+    }
+
     private int displayColumns(int width) {
         // Stretch the existing raster while the grip moves. Re-bin once on release.
         if (fitChannels && ratePlot.resizing() && rasterColumns > 0) return rasterColumns;
@@ -2515,7 +2567,8 @@ public class AtomSpectraSpectrogramView extends View {
         float oldHeight = displayLineHeight;
         projectedOffset = displayOffset();
         if (!pinchX && (pinchFactor != 1 || projectedCenter >= 0)) {
-            float h = Math.max((float)plotHeight/virtualRowsMeta.length, oldHeight*pinchFactor);
+            float minimum = Math.min(oldHeight, (float)plotHeight/virtualRowsMeta.length);
+            float h = Math.max(minimum, oldHeight*pinchFactor);
             projectedOffset = Math.round(timeOffset(h));
             displayLineHeight = h;
         }
@@ -2532,6 +2585,7 @@ public class AtomSpectraSpectrogramView extends View {
         int x0 = Math.max(0, (int)left);
         int x1 = Math.min(columns, (int)Math.ceil(left+rendered/columnWidth));
         boolean useRaster = raster != null && raster.image.getWidth() == columns;
+        boolean projecting = pinchFactor != 1 || projectedCenter >= 0;
         // On a covered, gap-free viewport the texture replaces every plot pixel.
         // Clear only the margins. Partial pages, tiles and gaps need a full backing.
         if (useRaster && !raster.image.hasAlpha() && fitChannels && !scaleX && left == 0
@@ -2550,6 +2604,7 @@ public class AtomSpectraSpectrogramView extends View {
         canvas.save();
         canvas.clipRect(TIME_AXIS_WIDTH_PX, PADDING_TOP_PX, TIME_AXIS_WIDTH_PX+rendered, PADDING_TOP_PX+plotHeight);
         if (useRaster) {
+            if (projecting) zoomFade.capture(512, TIME_AXIS_WIDTH_PX, PADDING_TOP_PX, (int) rendered, plotHeight);
             int row = from;
             while (row < to) {
                 VirtualRowMeta meta = virtualRowsMeta[row];
@@ -2568,6 +2623,7 @@ public class AtomSpectraSpectrogramView extends View {
                     : !pinchX && pinchFactor < 1 && raster == null ? 8192 : 2048;
             int limit = kib * 1024 / TILE_BYTES;
             if (tiles.maxSize() != limit) tiles.resize(limit);
+            if (projecting) zoomFade.capture(limit, TIME_AXIS_WIDTH_PX, PADDING_TOP_PX, (int) rendered, plotHeight);
             for (int top = from; top < to; ) {
                 int y = top / TILE * TILE;
                 int bottom = Math.min(to, y + TILE);
@@ -2581,6 +2637,8 @@ public class AtomSpectraSpectrogramView extends View {
                 top = bottom;
             }
         }
+        boolean fading = !projecting && zoomFade.draw(canvas, android.os.SystemClock.uptimeMillis());
+        if (fading) postInvalidateOnAnimation();
         canvas.restore();
         if (!compactGaps && !gapsMeta.isEmpty()) {
             visibleGaps.clear();
@@ -2595,8 +2653,14 @@ public class AtomSpectraSpectrogramView extends View {
             }
             renderGapLabels(canvas, visibleGaps, viewWidth, plotHeight);
         }
-        if (ratePlot.width > 0) ratePlot.draw(canvas, displayFrame, virtualRowsMeta, from, to,
-                PADDING_TOP_PX, plotHeight, projectedOffset, displayLineHeight, CHANNEL_AXIS_HEIGHT_PX);
+        if (ratePlot.width > 0 && (scaleX || fading) && android.os.Build.VERSION.SDK_INT >= 29
+                && canvas.isHardwareAccelerated() && (boundViewState.chartMask & (1 << SpectrogramChartsView.BAND)) == 0) {
+            if (fixedRates == null) fixedRates = new FixedRates();
+            fixedRates.draw(canvas, from, to, plotHeight);
+        } else {
+            fixedRates = null;
+            if (ratePlot.width > 0) drawRates(canvas, from, to, plotHeight);
+        }
         placeSliceLabels();
         drawTimeAxis(canvas, from, to-1, plotHeight);
         drawPauses(canvas, from, to);
@@ -2634,6 +2698,7 @@ public class AtomSpectraSpectrogramView extends View {
                 TIME_AXIS_WIDTH_PX + Math.round((right-first)*step),
                 PADDING_TOP_PX + Math.round(bottom*displayLineHeight-projectedOffset));
         canvas.drawBitmap(bitmap, sourceRect, target, pixels);
+        if (pinchFactor != 1 || projectedCenter >= 0) zoomFade.remember(bitmap, sourceRect, target);
     }
 
     private static final class TimeLabel {

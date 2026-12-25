@@ -127,7 +127,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) colors.touch(false);
             if (navigator.deferTouch(event)) return true;
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                hidePoint.run();
+                spgView.rates().clearPoint();
                 ignoreTap = spgView.sliceTarget(event);
             }
             if (!ignoreTap) gestureDetector.onTouchEvent(event);
@@ -373,25 +373,29 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         AtomSpectraSpectrogramData.Snapshot snap=plot.getSnapshot();
         if(b==null || snap==null) return false;
         TextView probe = findViewById(R.id.spgProbe);
-        long time = plot.sliceTime(snap.globalRow(b), true);
+        long index = snap.globalRow(b);
+        long time = plot.sliceTime(index, true);
         String stamp = time > 0 ? new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
-                .format(new java.util.Date(time)) : "#" + (snap.globalRow(b) + 1);
+                .format(new java.util.Date(time)) : "#" + (index + 1);
         probe.setText(getString(R.string.water_probe, stamp, plot.inspectPoint(b, e.getX())));
+        plot.rates().mark(b, () -> {
+            probe.setVisibility(View.GONE);
+            probe.setOnClickListener(null);
+        });
+        android.widget.FrameLayout.LayoutParams params = (android.widget.FrameLayout.LayoutParams) probe.getLayoutParams();
+        params.gravity = android.view.Gravity.CENTER_HORIZONTAL | (e.getY() < plot.getHeight() / 2f
+                ? android.view.Gravity.BOTTOM : android.view.Gravity.TOP);
+        probe.setLayoutParams(params);
         probe.setVisibility(View.VISIBLE);
-        probe.removeCallbacks(hidePoint);
-        probe.postDelayed(hidePoint, 4000);
         probe.setOnClickListener(v -> {
-            hidePoint.run();
-            if (renderedSnapshot() == snap) showRowInformation(snap, b);
+            plot.rates().clearPoint();
+            AtomSpectraSpectrogramData.Snapshot current = renderedSnapshot();
+            if (current == null || current.source != snap.source) return;
+            AtomSpectraSpectrogramView.SelectionBound row = current.atRow(index);
+            if (row != null) showRowInformation(current, row);
         });
         return true;
     }
-
-    private final Runnable hidePoint = () -> {
-        TextView probe = findViewById(R.id.spgProbe);
-        probe.setVisibility(View.GONE);
-        probe.setOnClickListener(null);
-    };
 
     private void showRowInformation(AtomSpectraSpectrogramData.Snapshot snap,
                                     AtomSpectraSpectrogramView.SelectionBound b) {
@@ -665,6 +669,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             ((AtomSpectraSpectrogramView)findViewById(R.id.viewSpectrogram)).endPinch();
             commit.run();
             updateSpectrogram(false);
+            colors.zoomReady();
         }
     }
 
@@ -1662,6 +1667,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         if (state.sbin != previous) {
             updateControlPanel();
             updateSpectrogram(false);
+            colors.zoomReady();
         }
     }
 

@@ -27,6 +27,10 @@ import java.util.Locale;
 public class AtomSpectraSpectrogramPreviewView extends View {
     private int backgroundColor = 0xFF44E044;
     private float tapX = -1;
+    private int probeChannel = -1;
+    private String reading;
+    private final Paint probe = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Runnable dismiss = this::clearPoint;
     private int bandFirst = -1, bandLast = -1;
 
     void highlightBand(int first, int last) {
@@ -36,6 +40,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     }
 
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) clearPoint();
         if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) tapX = event.getX();
         return super.dispatchTouchEvent(event);
     }
@@ -51,9 +56,8 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         if (count < 1 || status != null || missingReference && mode != SpectrogramComparison.Mode.SLICE) return;
         int left = axisMargin(), width = Math.max(1, getWidth() - left - dpToPx(MARGIN_RIGHT_DP));
         float fraction = tapX < 0 ? .5f : limit((tapX - left) / width, 0, 1);
-        int start = interactive ? (int)(zoomLeft * count) : Math.max(0, visibleStartChannel);
-        int stop = interactive ? (int)Math.ceil(zoomRight * count) - 1
-                : visibleEndChannel < 0 ? count - 1 : Math.min(count - 1, visibleEndChannel);
+        int start = firstChannel(count), stop = lastChannel(count, start);
+        if (stop < start) return;
         int i = start + Math.round(fraction * (stop - start));
         if (i < 0 || i >= count || hideLast && i == count - 1) return;
         String value;
@@ -68,8 +72,57 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             value = getResources().getString(R.string.water_values, formatTick(foreground[i]), formatTick(background[i]));
         }
         String unit = getResources().getString(energies == null ? R.string.spg_channel : R.string.spg_kev);
-        ToastHelper.showToastOnly(getContext(), getResources().getString(R.string.water_reading,
-                formatTick(axisValue(i)), unit, value, getResources().getString(R.string.water_cps)));
+        probeChannel = i;
+        reading = getResources().getString(R.string.water_reading,
+                formatTick(axisValue(i)), unit, value, getResources().getString(R.string.water_cps));
+        announceForAccessibility(reading);
+        removeCallbacks(dismiss);
+        postDelayed(dismiss, 4000);
+        invalidate();
+    }
+
+    private int firstChannel(int count) {
+        return interactive ? Math.min(count - 1, (int) (zoomLeft * count)) : Math.max(0, visibleStartChannel);
+    }
+
+    private int lastChannel(int count, int start) {
+        return interactive ? Math.min(count - 1, Math.max(start, (int) Math.ceil(zoomRight * count) - 1))
+                : visibleEndChannel < 0 ? count - 1 : Math.min(count - 1, visibleEndChannel);
+    }
+
+    private void clearPoint() {
+        if (probeChannel < 0) return;
+        removeCallbacks(dismiss);
+        probeChannel = -1;
+        invalidate();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        clearPoint();
+        super.onDetachedFromWindow();
+    }
+
+    private void drawPoint(Canvas canvas, int first, int span, int left, int top, int width, int bottom) {
+        float fraction = span == 0 ? .5f : (probeChannel - first) / (float) span;
+        float x = left + fraction * width;
+        probe.setColor(0xb0000000);
+        probe.setStrokeWidth(dpToPx(3));
+        canvas.drawLine(x, top, x, bottom, probe);
+        probe.setColor(Color.WHITE);
+        probe.setStrokeWidth(dpToPx(1));
+        canvas.drawLine(x, top, x, bottom, probe);
+        float padding = dpToPx(6);
+        probe.setTextSize(dpToPx(12));
+        float w = probe.measureText(reading) + 2 * padding;
+        float scale = Math.min(1, getWidth() / w);
+        canvas.save();
+        canvas.translate(fraction < .5f ? getWidth() - w * scale : 0, top);
+        canvas.scale(scale, scale);
+        probe.setColor(0xf020272a);
+        canvas.drawRect(0, 0, w, probe.descent() - probe.ascent() + 2 * padding, probe);
+        probe.setColor(Color.WHITE);
+        canvas.drawText(reading, padding, padding - probe.ascent(), probe);
+        canvas.restore();
     }
 
     private int axisMargin() {
@@ -163,6 +216,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     }
 
     void resetZoom() {
+        clearPoint();
         zoomLeft = 0f;
         zoomRight = 1f;
         verticalZoom = 1f;
@@ -236,6 +290,11 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     }
 
     public void setSpectra(double[] background, double[] foreground, double[] energies, int[] channels) {
+        // Live updates can rebuild the very same selection in fresh arrays.
+        if (probeChannel >= 0 && (!java.util.Arrays.equals(this.background, background)
+                || !java.util.Arrays.equals(this.foreground, foreground)
+                || !java.util.Arrays.equals(this.energies, energies)
+                || !java.util.Arrays.equals(this.channels, channels))) clearPoint();
         status = null;
         updating = null;
         this.channels = channels;
@@ -249,6 +308,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
 
     void setMode(SpectrogramComparison.Mode mode) {
         if (this.mode == mode) return;
+        clearPoint();
         this.mode = mode;
         invalidate();
     }
@@ -260,6 +320,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
 
     void hideLastRawChannel(boolean hide) {
         if (hideLast == hide) return;
+        clearPoint();
         hideLast = hide;
         updateCurves();
         invalidate();
@@ -300,6 +361,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
      */
     public void setVisibleChannelRange(int startChannel, int endChannel) {
         if (visibleStartChannel == startChannel && visibleEndChannel == endChannel) return;
+        clearPoint();
         this.visibleStartChannel = startChannel;
         this.visibleEndChannel = endChannel;
         invalidate();
@@ -345,10 +407,8 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         double[] back = mode == SpectrogramComparison.Mode.OVERLAY || front == null ? baseline : null;
         int channelCount = front != null ? front.length : back != null ? back.length : 0;
         if (channelCount == 0) return;
-        int startCh = interactive ? Math.min(channelCount - 1, (int) (zoomLeft * channelCount))
-                : (visibleStartChannel < 0) ? 0 : Math.max(0, visibleStartChannel);
-        int endCh = interactive ? Math.min(channelCount - 1, Math.max(startCh, (int) Math.ceil(zoomRight * channelCount) - 1))
-                : (visibleEndChannel < 0) ? (channelCount - 1) : Math.min(channelCount - 1, visibleEndChannel);
+        int startCh = firstChannel(channelCount);
+        int endCh = lastChannel(channelCount, startCh);
         if (startCh >= channelCount) return;
         if (endCh < startCh) return;
         int chSpan = endCh - startCh;
@@ -453,6 +513,8 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             canvas.drawText(updating, x, y, paintText);
             paintText.setColor(COLOR_LABEL);
         }
+        if (probeChannel >= startCh && probeChannel <= lastDrawn)
+            drawPoint(canvas, startCh, chSpan, plotLeft, plotTop, plotWidth, plotBottom);
     }
 
     private double axisValue(int channel) {

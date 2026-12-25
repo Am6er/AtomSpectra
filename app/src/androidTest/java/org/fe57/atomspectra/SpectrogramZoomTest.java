@@ -1,0 +1,208 @@
+package org.fe57.atomspectra;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.net.Uri;
+import android.os.SystemClock;
+import android.view.MotionEvent;
+import android.view.View;
+
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.platform.app.InstrumentationRegistry;
+
+import org.junit.Test;
+
+import java.io.File;
+import java.util.Arrays;
+
+import static org.junit.Assert.*;
+
+public class SpectrogramZoomTest {
+    private final Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+
+    private static void pinch(View view, boolean horizontal, Runnable moving, Runnable released) {
+        long start = SystemClock.uptimeMillis();
+        MotionEvent.PointerProperties p = new MotionEvent.PointerProperties(), q = new MotionEvent.PointerProperties();
+        p.id = 0;
+        q.id = 1;
+        MotionEvent.PointerCoords a = new MotionEvent.PointerCoords(), b = new MotionEvent.PointerCoords();
+        int[] actions = {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN | 256,
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_UP | 256, MotionEvent.ACTION_UP};
+        for (int i = 0; i < actions.length; i++) {
+            float span = i < 2 ? .22f : .08f;
+            a.x = (.4f - (horizontal ? span : 0)) * view.getWidth();
+            b.x = (.4f + (horizontal ? span : 0)) * view.getWidth();
+            a.y = (.35f - (horizontal ? 0 : span)) * view.getHeight();
+            b.y = (.35f + (horizontal ? 0 : span)) * view.getHeight();
+            MotionEvent event = MotionEvent.obtain(start, start + i * 16, actions[i], i == 0 || i == 4 ? 1 : 2,
+                    new MotionEvent.PointerProperties[]{p, q}, new MotionEvent.PointerCoords[]{a, b},
+                    0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+            try { view.dispatchTouchEvent(event); }
+            finally { event.recycle(); }
+            if (i == 2) moving.run();
+            if (i == 3) released.run();
+        }
+    }
+
+    private static class Draws extends Canvas {
+        int bottom;
+        boolean blending;
+        float cursor = -1;
+        String reading;
+
+        @Override public void drawBitmap(Bitmap b, Rect src, Rect dst, Paint paint) {
+            bottom = Math.max(bottom, dst.bottom);
+            if (paint != null && paint.getAlpha() > 0 && paint.getAlpha() < 255) blending = true;
+        }
+
+        @Override public void drawLine(float x, float y, float x2, float y2, Paint paint) {
+            if (paint.getColor() == 0xefffffff && x2 > x) cursor = y;
+            if (paint.getColor() == 0xffffffff && x == x2 && y2 > y) cursor = x;
+        }
+
+        @Override public void drawText(String text, float x, float y, Paint paint) {
+            if (text.contains(" · ")) reading = text;
+        }
+    }
+
+    @Test public void shortLiveWindowKeepsHeightAndZoomCommitsColorsBeforeLastFingerUp() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String portrait = Constants.CONFIG.CONF_SPG_CBIN_PORTRAIT, landscape = Constants.CONFIG.CONF_SPG_CBIN_LANDSCAPE;
+        SharedPreferences.Editor restore = prefs.edit();
+        for (String key : new String[]{portrait, landscape, Constants.CONFIG.CONF_SPG_SBIN, SpectrogramUIViewState.CHARTS}) {
+            if (prefs.contains(key)) restore.putInt(key, prefs.getInt(key, 1));
+            else restore.remove(key);
+        }
+        File file = SpectrogramStorage.newRecording(app);
+        model.clear();
+        try {
+            model.startPart(app, new Spectrum(1024), Uri.fromFile(file), "zoom", null);
+            long[] row = new long[1024];
+            Arrays.fill(row, 2);
+            row[0] = 12;
+            for (int i = 0; i < 80; i++)
+                model.addDelta(row, 1, (i + 1) * 1000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+            prefs.edit().putInt(portrait, 1).putInt(landscape, 1).putInt(Constants.CONFIG.CONF_SPG_SBIN, 1)
+                    .putInt(SpectrogramUIViewState.CHARTS, SpectrogramChartsView.DEFAULT).apply();
+            for (boolean auto : new boolean[]{true, false}) {
+                state.onNewRecording(model.getRecordingId());
+                state.fitChannels = false;
+                try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                    screen.onActivity(activity -> {
+                        AtomSpectraSpectrogramView plot = activity.findViewById(R.id.viewSpectrogram);
+                        state.autoRange = auto;
+                        Draws before = new Draws();
+                        plot.draw(before);
+                        assertEquals(80 * plot.linePixels(), before.bottom);
+                        assertTrue(before.bottom < plot.getHeight());
+                        pinch(plot, false, () -> {
+                            Draws during = new Draws();
+                            plot.draw(during);
+                            assertEquals(before.bottom, during.bottom);
+                        }, () -> assertEquals(1, state.sbin));
+                        float y = 10.1f * plot.linePixels();
+                        MotionEvent tap = MotionEvent.obtain(0, 10, MotionEvent.ACTION_DOWN, plot.getWidth()*.4f, y, 0);
+                        try { assertTrue(activity.onSingleTapConfirmed(tap)); }
+                        finally { tap.recycle(); }
+                        Draws probe = new Draws();
+                        plot.rates().drawProbe(probe);
+                        assertEquals(10.5f * plot.linePixels(), probe.cursor, .01f);
+                        assertTrue(activity.findViewById(R.id.spgProbe).isShown());
+                        long now = SystemClock.uptimeMillis();
+                        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                            MotionEvent side = MotionEvent.obtain(now, now + action * 30L, action,
+                                    plot.getWidth() * .94f, y, 0);
+                            try { plot.dispatchTouchEvent(side); }
+                            finally { side.recycle(); }
+                        }
+                        Draws sideProbe = new Draws();
+                        plot.rates().drawProbe(sideProbe);
+                        assertEquals(probe.cursor, sideProbe.cursor, 0);
+                        assertFalse(activity.findViewById(R.id.spgProbe).isShown());
+                        assertEquals(12, plot.colorHigh(), 0);
+                        pinch(plot, true, () -> plot.draw(new Draws()), () -> {
+                            assertFalse(activity.findViewById(R.id.spgProbe).isShown());
+                            assertTrue(plot.visibleMaximum() > 12);
+                            assertEquals(auto ? plot.visibleMaximum() : 12, plot.colorHigh(), 0);
+                            plot.draw(new Draws());
+                            SystemClock.sleep(12);
+                            Draws transition = new Draws();
+                            plot.draw(transition);
+                            assertTrue(transition.blending);
+                        });
+                    });
+                    SystemClock.sleep(350);
+                    screen.onActivity(activity -> {
+                        AtomSpectraSpectrogramView plot = activity.findViewById(R.id.viewSpectrogram);
+                        Draws after = new Draws();
+                        plot.draw(after);
+                        assertFalse(after.blending);
+                        assertEquals(auto ? plot.visibleMaximum() : 12, plot.colorHigh(), 0);
+                    });
+                }
+                prefs.edit().putInt(portrait, 1).putInt(landscape, 1).apply();
+            }
+        } finally {
+            model.clear();
+            file.delete();
+            restore.apply();
+            state.onNewRecording("");
+            state.loadFromPreferences(prefs);
+        }
+    }
+
+    @Test public void fadeKeepsBothHalvesWhenTilesExceedBudget() {
+        Bitmap old = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        old.eraseColor(0xffffffff);
+        Rect src = new Rect(0, 0, 1, 1);
+        for (int budget : new int[]{1, 2}) {
+            SpectrogramZoomFade fade = new SpectrogramZoomFade();
+            fade.capture(budget, 10, 0, 1000, 2);
+            fade.remember(old, src, new Rect(10, 0, 510, 2));
+            fade.remember(old, src, new Rect(510, 0, 1010, 2));
+            fade.commit();
+            Bitmap result = Bitmap.createBitmap(1010, 2, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(result);
+            for (int ms : new int[]{0, 80, 161}) {
+                result.eraseColor(0xff000000);
+                assertEquals(ms < 160, fade.draw(canvas, 10000 + ms));
+                int expected = ms == 0 ? 255 : ms == 80 ? 128 : 0;
+                assertEquals(expected, result.getPixel(40, 1) & 255, 1);
+                assertEquals(expected, result.getPixel(970, 1) & 255, 1);
+                assertEquals(0xff000000, result.getPixel(5, 1));
+            }
+        }
+    }
+
+    @Test public void previewAndFullscreenMarkTheMeasuredChannel() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            for (boolean full : new boolean[]{false, true}) {
+                AtomSpectraSpectrogramPreviewView view = new AtomSpectraSpectrogramPreviewView(app);
+                view.layout(0, 0, 840, 420);
+                view.setInteractive(full);
+                view.setOnClickListener(v -> view.inspectPoint());
+                double[] counts = new double[16];
+                counts[6] = 42;
+                view.setSpectra(null, counts, null, null);
+                if (full) view.restoreZoom(2, 16, 9, 1);
+                else view.setVisibleChannelRange(2, 10);
+                view.performClick();
+                view.setSpectra(null, counts.clone(), null, null);
+                Draws canvas = new Draws();
+                view.draw(canvas);
+                assertTrue(canvas.reading, canvas.reading.startsWith("6 ") && canvas.reading.contains("42 "));
+                assertTrue(canvas.cursor > 420 && canvas.cursor < 520);
+                view.showStatus("Loading");
+                Draws empty = new Draws();
+                view.draw(empty);
+                assertEquals(-1, empty.cursor, 0);
+            }
+        });
+    }
+}

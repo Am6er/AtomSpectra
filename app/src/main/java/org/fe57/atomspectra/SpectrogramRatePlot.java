@@ -34,7 +34,8 @@ final class SpectrogramRatePlot {
     private Runnable choose, band;
     private double[] values = new double[0];
     private final double[] autoLow = {0, 0}, autoHigh = {1, 1};
-    private float probeY = -1;
+    private long probeRow = -1;
+    private Runnable dismiss;
     private String stamp;
     private final String[] samples = new String[2];
     private final Runnable clear = this::clearPoint;
@@ -140,29 +141,41 @@ final class SpectrogramRatePlot {
     }
 
     void clearPoint() {
-        if (probeY < 0) return;
+        if (probeRow < 0) return;
         plot.removeCallbacks(clear);
-        probeY = -1;
+        probeRow = -1;
+        if (dismiss != null) dismiss.run();
+        dismiss = null;
         plot.invalidate();
     }
 
-    void inspect(float x, float y, boolean hold, SpectrogramFrame frame, VirtualRowMeta meta, long time) {
+    void mark(AtomSpectraSpectrogramView.SelectionBound row, Runnable onDismiss) {
+        clearPoint();
+        probeRow = plot.getSnapshot().globalRow(row);
+        dismiss = onDismiss;
+        plot.postDelayed(clear, 4000);
+        plot.invalidate();
+    }
+
+    void checkPoint() {
+        if (probeRow >= 0 && plot.probeY(probeRow) < 0) clearPoint();
+    }
+
+    void inspect(float x, float y, boolean hold, SpectrogramFrame frame, VirtualRowMeta meta,
+                 AtomSpectraSpectrogramView.SelectionBound row, long time) {
         if (count == 0 || meta.segmentIndex < 0) return;
         int type = typeAt(x);
         if (hold && (type == ALL || type == PEAK)) {
             plot.rateTap(y, type == PEAK, 0, Double.MAX_VALUE);
             return;
         }
-        probeY = y;
+        mark(row, null);
         stamp = time > 0 ? android.text.format.DateFormat.format("HH:mm:ss", time).toString() : "—";
         for (int i=0; i<count; i++) {
             double v = charts.value(lanes[i], frame, meta);
             samples[i] = (Double.isFinite(v) ? new java.text.DecimalFormat("0.###").format(v) : "—")
                     + " " + units[lanes[i]];
         }
-        plot.removeCallbacks(clear);
-        plot.postDelayed(clear, 4000);
-        plot.invalidate();
     }
 
     RateAxis axis(boolean maxima) {
@@ -307,10 +320,17 @@ final class SpectrogramRatePlot {
     }
 
     void drawProbe(Canvas c) {
-        if (probeY < 0 || width == 0) return;
+        if (probeRow < 0) return;
+        float probeY = plot.probeY(probeRow);
+        if (probeY < 0) return;
+        pen.setColor(0xb0000000);
+        pen.setStrokeWidth(2.5f*d);
+        c.drawLine(plot.plotLeft(),probeY,plot.getWidth(),probeY,pen);
+        pen.setColor(0xefffffff);
+        pen.setStrokeWidth(d);
+        c.drawLine(plot.plotLeft(),probeY,plot.getWidth(),probeY,pen);
+        if (dismiss != null || width == 0) return;
         float y = probeY > (bottom+top)/2f ? top+6*d : bottom-36*d;
-        pen.setColor(0xdfffffff);
-        c.drawLine(left,probeY,plot.getWidth(),probeY,pen);
         pen.setTextSize(12*d);
         float size = pen.measureText(stamp) + 18*d;
         for (int i=0;i<count;i++) size += pen.measureText(samples[i]) + 12*d;
