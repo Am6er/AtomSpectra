@@ -91,6 +91,8 @@ final class SpectrogramNavigator {
         if (archive == null) return;
         long first = visibleFirst(), last = visibleLast();
         if (first < 0 || last < first) return;
+        Snapshot page = plot.getSnapshot();
+        if (archive.live && last < page.totalRows() - 1) model.hold(page);
         boolean whole = first == 0 && last == archive.total - 1;
         if (!whole && !archive.live && pending == null && !fitting) {
             plot.removeCallbacks(warmAtRest);
@@ -435,10 +437,6 @@ final class SpectrogramNavigator {
         long first = visibleFirst(), last = visibleLast();
         if (first < 0 || last < first || first == 0 && last == archive.total - 1) return;
         Snapshot s = plot.getSnapshot();
-        if (dy < 0) {
-            SpectrogramUIViewState.instance.autoScroll = false;
-            model.hold(s);
-        }
         long now = android.os.SystemClock.uptimeMillis();
         long elapsed = now - lastMove;
         if (elapsed > 120 || direction != Integer.signum(dy)) rowsPerMs = 0;

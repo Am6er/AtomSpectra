@@ -105,6 +105,20 @@ public class AtomSpectraSpectrogramData {
         synchronized (spectrogramSync) { detached = null; held = null; cached = null; }
     }
 
+    Snapshot snapshotForDisplay(boolean follow) {
+        synchronized (spectrogramSync) {
+            Snapshot page = takeSnapshot();
+            // A drag or seek can reach the end on a frozen page. Keep its scale and
+            // contents until a new row actually arrives, then resume the live window.
+            if (follow && archive != null && archive.live
+                    && page.firstRow() + page.rowCount() < page.totalRows()) {
+                followTail();
+                return takeSnapshot();
+            }
+            return page;
+        }
+    }
+
     SpectrogramArchive.Range takeMapRange() {
         synchronized (spectrogramSync) {
             if (archive == null || archive.total == 0 || archive.failure != null) return null;

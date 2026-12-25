@@ -1630,11 +1630,15 @@ public class AtomSpectraSpectrogramView extends View {
         if (this.snapshot != null && (this.snapshot.source != snapshot.source || snapshot.rowCount() == 0
                 || spectrumBinning != viewState.sbin)) cancelSlice();
         int formerLines = selectionLines;
-        if (snapshot != this.snapshot || viewState.sbin != spectrumBinning) previewCenter = null;
-        if (snapshot != this.snapshot || !viewState.previewVisible || !viewState.fgSelected && !viewState.bgSelected)
+        // A held page gets a new total on each append, but keeps the same immutable rows.
+        boolean pageChanged = snapshot.getSegments() != segmentsData;
+        if (pageChanged || viewState.sbin != spectrumBinning) previewCenter = null;
+        if (pageChanged || !viewState.previewVisible || !viewState.fgSelected && !viewState.bgSelected)
             selectionLines = 0;
         boolean layoutChanged = formerLines != selectionLines || viewState.sbin != this.spectrumBinning || viewState.compactGaps != this.compactGaps;
-        boolean pinToBottom = scrollToBottom || (viewState.autoScroll && (layoutChanged || spectrumRecording));
+        boolean liveGrowth = snapshot.source != null && snapshot.source.live && this.snapshot != null
+                && this.snapshot.source == snapshot.source && snapshot.totalRows() > this.snapshot.totalRows();
+        boolean pinToBottom = scrollToBottom || (viewState.autoScroll && (layoutChanged || spectrumRecording || liveGrowth));
         SelectionBound viewportCenterAnchor = layoutChanged && !pinToBottom && pageCenter == null
                 ? captureViewportCenterAnchor() : null;
         this.snapshot = snapshot;
@@ -1734,7 +1738,8 @@ public class AtomSpectraSpectrogramView extends View {
             restoreViewportCenter(pageCenter);
             verticalOffsetPx += carry;
         } else if (pinToBottom) {
-            verticalOffsetPx = this.virtualRowsMeta.length * POINT_SIZE_PX;
+            // updateViewport computes the actual limit, including stretched time intervals.
+            verticalOffsetPx = Integer.MAX_VALUE;
         } else if (viewportCenterAnchor != null) {
             restoreViewportCenter(viewportCenterAnchor);
         }
@@ -2238,21 +2243,8 @@ public class AtomSpectraSpectrogramView extends View {
         // validate offset values
         int totalBinnedSpgHeight = virtualRowsCount * virtualRowHeightPx;
         int logicalHeight = interval > 0 ? interval * lineHeight : spgViewHeight;
-        if (totalBinnedSpgHeight < logicalHeight) {
-            verticalOffsetPx = 0;
-        } else {
-            if (verticalOffsetPx < 0) {
-                verticalOffsetPx = 0;
-            }
-
-            int maxOffset = totalBinnedSpgHeight - maxVirtualRowsInView * virtualRowHeightPx;
-            if (verticalOffsetPx >= maxOffset) {
-                verticalOffsetPx = maxOffset;
-                this.autoScroll = snapshot.firstRow() + snapshot.rowCount() == snapshot.totalRows();
-            } else {
-                this.autoScroll = false;
-            }
-        }
+        int maxVerticalOffset = Math.max(0, totalBinnedSpgHeight - maxVirtualRowsInView * virtualRowHeightPx);
+        verticalOffsetPx = Math.max(0, Math.min(verticalOffsetPx, maxVerticalOffset));
 
         int totalBinnedSpgWidth = colBinsCount * colBinWidthPx;
         if (colBinsCount <= maxColBinsInView) {
@@ -2283,6 +2275,14 @@ public class AtomSpectraSpectrogramView extends View {
         firstColumn = colBinStart;
         lastColumn = colBinEnd;
         setVisibleRangeSnapshot(firstLine, lastLine, firstColumn, lastColumn);
+        // Include short recordings and partially visible groups. The archive itself
+        // may already have grown since this frame was published.
+        if (snapshot.source != null && snapshot.source.live) {
+            autoScroll = snapshot.globalRow(visibleEndRow) == snapshot.totalRows() - 1;
+        } else if (totalBinnedSpgHeight >= logicalHeight) {
+            autoScroll = verticalOffsetPx == maxVerticalOffset
+                    && snapshot.firstRow() + snapshot.rowCount() == snapshot.totalRows();
+        }
         if (stateChangedListener != null && (rowsChanged || reportedPage != snapshot)) {
             reportedPage = snapshot;
             stateChangedListener.onViewportChanged();

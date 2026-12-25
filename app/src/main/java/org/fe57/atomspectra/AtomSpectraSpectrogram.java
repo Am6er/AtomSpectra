@@ -1284,7 +1284,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             SpectrogramUIViewState state = SpectrogramUIViewState.instance;
             String recording = AtomSpectraSpectrogramData.instance.getRecordingId();
             if (!Objects.equals(recording, state.recordingId)) state.onNewRecording(recording);
-            AtomSpectraSpectrogramData.Snapshot snapshot = AtomSpectraSpectrogramData.instance.takeSnapshot();
+            AtomSpectraSpectrogramData.Snapshot snapshot = AtomSpectraSpectrogramData.instance.snapshotForDisplay(state.autoScroll);
             navigator.bind(snapshot);
             if (snapshot.stride() > 1 && snapshot.stride() != state.sbin) {
                 state.setSbin(snapshot.stride(), sharedPreferences);

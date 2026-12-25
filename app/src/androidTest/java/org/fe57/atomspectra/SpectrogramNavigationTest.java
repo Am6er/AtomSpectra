@@ -608,6 +608,129 @@ public class SpectrogramNavigationTest {
         }
     }
 
+    private void dragTime(AtomSpectraSpectrogramView plot, int pixels) {
+        float y = plot.getHeight() / 2f;
+        touch(plot, MotionEvent.ACTION_DOWN, 1, y);
+        touch(plot, MotionEvent.ACTION_MOVE, 1, y - pixels);
+        touch(plot, MotionEvent.ACTION_UP, 1, y - pixels);
+    }
+
+    private void appendRow(aswf8.AswfWriter.WriterSession writer, int row) throws Exception {
+        long[] counts = {row, 1};
+        writer.write(counts, 1000000);
+        model.addDelta(counts, 1, row * 1000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+    }
+
+    private void publishRows(ActivityScenario<AtomSpectraSpectrogram> screen) {
+        long total = model.archive().total;
+        AtomSpectraSpectrogramData.notifyUpdated(app);
+        long until = SystemClock.elapsedRealtime() + 5000;
+        long[] shown = {-1};
+        do {
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                shown[0] = plot.getSnapshot().totalRows();
+            });
+            if (shown[0] == total) return;
+            SystemClock.sleep(30);
+        } while (SystemClock.elapsedRealtime() < until);
+        assertEquals(total, shown[0]);
+    }
+
+    @Test public void liveScrollFollowsOnlyWhileLastRowIsVisible() throws Exception {
+        model.clear();
+        File file = SpectrogramStorage.newRecording(app);
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 2)) {
+            model.startPart(app, new Spectrum(2), Uri.fromFile(file), "scroll", null);
+            int rows = 3100; // Beyond even the largest live window.
+            for (int i = 0; i < rows; i++) appendRow(writer, i);
+            assertTrue(model.takeSnapshot().firstRow() > 0);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                long[] range = new long[2];
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    a.findViewById(R.id.spgNext).performLongClick();
+                    assertEquals(rows - 1, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                });
+                appendRow(writer, rows);
+                publishRows(screen);
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertEquals(rows, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    dragTime(plot, -40 * plot.linePixels());
+                    range[0] = plot.getSnapshot().globalRow(plot.getVisibleStartRow());
+                    range[1] = plot.getSnapshot().globalRow(plot.getVisibleEndRow());
+                    assertTrue(range[1] < rows);
+                });
+                appendRow(writer, rows + 1);
+                publishRows(screen);
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertEquals(range[0], plot.getSnapshot().globalRow(plot.getVisibleStartRow()));
+                    assertEquals(range[1], plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    a.findViewById(R.id.spgNext).performClick();
+                });
+                waitForPage(1, rows + 2);
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertEquals(rows + 1, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    dragTime(plot, -40 * plot.linePixels());
+                    dragTime(plot, 40 * plot.linePixels());
+                    assertEquals(rows + 1, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                });
+                appendRow(writer, rows + 2);
+                appendRow(writer, rows + 3);
+                publishRows(screen);
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertEquals(rows + 3, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                });
+            }
+            writer.complete();
+        } finally {
+            model.clear();
+            file.delete();
+        }
+    }
+
+    @Test public void liveUpdateKeepsFittedHistorySelection() throws Exception {
+        AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+        File file = SpectrogramStorage.newRecording(app);
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        boolean preview = state.previewVisible;
+        try {
+            data.startPart(app, new Spectrum(2), Uri.fromFile(file), "scroll", null);
+            for (int i = 0; i < 500; i++)
+                data.addDelta(new long[]{1, 2}, 1, i * 1000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+            AtomSpectraSpectrogramData.Snapshot page = data.takeSnapshot();
+            data.hold(page);
+            data.addDelta(new long[]{1, 2}, 1, 500000, new double[]{0, 1}, RowTelemetry.EMPTY);
+            instrumentation.runOnMainSync(() -> {
+                state.onNewRecording(data.getRecordingId());
+                state.previewVisible = true;
+                state.selectRegion(false);
+                state.setSelection(page.atRow(0), page.atRow(0), page.atRow(50), page.atRow(220));
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                plot.layout(0, 0, 800, 600);
+                plot.renderSpectrogram(page, state, true);
+                plot.previewVisibilityChanged(true);
+                plot.layout(0, 0, 800, 360);
+                long first = page.globalRow(plot.getVisibleStartRow());
+                long last = page.globalRow(plot.getVisibleEndRow());
+                assertTrue(first <= 50 && last >= 220 && last < 499);
+                AtomSpectraSpectrogramData.Snapshot next = data.snapshotForDisplay(state.autoScroll);
+                plot.renderSpectrogram(next, state, false);
+                assertEquals(first, next.globalRow(plot.getVisibleStartRow()));
+                assertEquals(last, next.globalRow(plot.getVisibleEndRow()));
+            });
+        } finally {
+            data.clear();
+            state.onNewRecording("");
+            state.previewVisible = preview;
+            file.delete();
+        }
+    }
+
     @Test public void archiveScrollSeekAndRotation() throws Exception {
         model.clear();
         int count = AtomSpectraSpectrogramData.MAX_ROWS + 1;
