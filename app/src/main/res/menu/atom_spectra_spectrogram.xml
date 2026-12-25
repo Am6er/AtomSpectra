@@ -25,6 +25,9 @@
                 <item
                     android:id="@+id/action_palette_gray"
                     android:title="@string/spectrogram_palette_gray" />
+                <item
+                    android:id="@+id/action_palette_ocean"
+                    android:title="@string/spectrogram_palette_ocean" />
             </group>
         </menu>
     </item>

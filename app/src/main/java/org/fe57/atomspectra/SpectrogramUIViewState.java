@@ -356,6 +356,7 @@ public final class SpectrogramUIViewState {
                 || AtomSpectraSpectrogramView.PALETTE_LIME.equals(value)
                 || AtomSpectraSpectrogramView.PALETTE_YELLOW.equals(value)
                 || AtomSpectraSpectrogramView.PALETTE_GLOW.equals(value)
+                || AtomSpectraSpectrogramView.PALETTE_OCEAN.equals(value)
                 || AtomSpectraSpectrogramView.PALETTE_GRAY.equals(value)) {
             return value;
         }

@@ -580,6 +580,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             applyPalette(AtomSpectraSpectrogramView.PALETTE_GRAY);
             return true;
         }
+        if (id == R.id.action_palette_ocean) {
+            applyPalette(AtomSpectraSpectrogramView.PALETTE_OCEAN);
+            return true;
+        }
         if (id == R.id.action_scale_lin) {
             applyScale(AtomSpectraSpectrogramView.SCALE_LIN);
             return true;
@@ -743,6 +747,9 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 break;
             case AtomSpectraSpectrogramView.PALETTE_GRAY:
                 paletteItemId = R.id.action_palette_gray;
+                break;
+            case AtomSpectraSpectrogramView.PALETTE_OCEAN:
+                paletteItemId = R.id.action_palette_ocean;
                 break;
             case AtomSpectraSpectrogramView.PALETTE_IRON:
             default:
@@ -1053,13 +1060,14 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     }
 
     private int[] menuPaletteLabels() {
-        return new int[]{R.string.smenu_iron, R.string.smenu_lime, R.string.smenu_yellow, R.string.smenu_glow, R.string.smenu_gray};
+        return new int[]{R.string.smenu_iron, R.string.smenu_lime, R.string.smenu_yellow,
+                R.string.smenu_glow, R.string.smenu_gray, R.string.spectrogram_palette_ocean};
     }
 
     private String[] menuPalettes() {
         return new String[]{AtomSpectraSpectrogramView.PALETTE_IRON, AtomSpectraSpectrogramView.PALETTE_LIME,
                 AtomSpectraSpectrogramView.PALETTE_YELLOW, AtomSpectraSpectrogramView.PALETTE_GLOW,
-                AtomSpectraSpectrogramView.PALETTE_GRAY};
+                AtomSpectraSpectrogramView.PALETTE_GRAY, AtomSpectraSpectrogramView.PALETTE_OCEAN};
     }
 
     private int menuPaletteIndex() {

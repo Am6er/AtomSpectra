@@ -2,12 +2,15 @@ package org.fe57.atomspectra;
 
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.location.Location;
 import android.net.Uri;
 import android.os.SystemClock;
+import android.view.Menu;
 import android.view.MotionEvent;
+import android.widget.PopupMenu;
 
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -42,6 +45,36 @@ public class SpectrogramNavigationTest {
             SystemClock.sleep(80);
         instrumentation.waitForIdleSync();
         assertNotEquals(old, model.takeSnapshot().firstRow());
+    }
+
+    @Test public void oceanPaletteSurvivesRecreationWithBecqMoniColors() {
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_SPG_PALETTE;
+        String original = prefs.getString(key, null);
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        String previous = state.palette;
+        state.setPalette(AtomSpectraSpectrogramView.PALETTE_IRON, prefs);
+        try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            screen.onActivity(a -> {
+                Menu menu = new PopupMenu(a, a.findViewById(R.id.spgMore)).getMenu();
+                a.onCreateOptionsMenu(menu);
+                assertTrue(a.onOptionsItemSelected(menu.findItem(R.id.action_palette_ocean)));
+                assertTrue(menu.findItem(R.id.action_palette_ocean).isChecked());
+                assertEquals(AtomSpectraSpectrogramView.PALETTE_OCEAN, prefs.getString(key, null));
+            });
+            screen.recreate();
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                int[] colors = plot.paletteColors();
+                assertEquals(256, colors.length);
+                assertEquals(0xff071b35, colors[1]); // Fractional components are truncated.
+                int[] stops = {0xff081a34, 0xff054f7b, 0xff00b1c8, 0xff71d8a9, 0xfffce27c, 0xfff36b50};
+                for (int i = 0; i < stops.length; i++) assertEquals(stops[i], colors[i * 51]);
+            });
+        } finally {
+            prefs.edit().putString(key, original).commit();
+            state.palette = previous;
+        }
     }
 
     @Test public void pinchChoosesNearestSupportedChannelGroupIncludingFit() {

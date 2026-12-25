@@ -614,6 +614,7 @@
     <string name="spectrogram_palette_yellow">Yellow</string>
     <string name="spectrogram_palette_glow">Glow</string>
     <string name="spectrogram_palette_gray">Gray</string>
+    <string name="spectrogram_palette_ocean">Сине-зелёная</string>
     <string name="spectrogram_scale">Шкала</string>
     <string name="spectrogram_scale_lin">Lin</string>
     <string name="spectrogram_scale_sqrt">Sqrt</string>

@@ -34,22 +34,27 @@ public class AtomSpectraSpectrogramView extends View {
     public final static String PALETTE_YELLOW = "yellow";
     public final static String PALETTE_GRAY = "gray";
     public final static String PALETTE_GLOW = "glow";
+    public final static String PALETTE_OCEAN = "ocean";
 
-    private static final int[] IRON_PALETTE = ironPalette();
+    private static final int[] IRON_PALETTE = interpolatePalette(true,
+            0xff03030b, 0xff0f0b2d, 0xff2e115f, 0xff5d1880, 0xff9f206a,
+            0xffda343c, 0xfff75f18, 0xfffe9d18, 0xffffd23f, 0xfffff6a8, 0xfffffff8);
+    // BecqMoni WaterfallFrame.Ramp truncates each interpolated RGB component.
+    private static final int[] OCEAN_PALETTE = interpolatePalette(false,
+            0xff081a34, 0xff054f7b, 0xff00b1c8, 0xff71d8a9, 0xfffce27c, 0xfff36b50);
 
-    private static int[] ironPalette() {
-        int[] stops = {0xff03030b, 0xff0f0b2d, 0xff2e115f, 0xff5d1880, 0xff9f206a,
-                0xffda343c, 0xfff75f18, 0xfffe9d18, 0xffffd23f, 0xfffff6a8, 0xfffffff8};
+    private static int[] interpolatePalette(boolean round, int... stops) {
         int[] colors = new int[256];
         for (int i = 0; i < colors.length; i++) {
-            float position = i * (stops.length - 1f) / (colors.length - 1);
+            double position = (double) i / (colors.length - 1) * (stops.length - 1);
             int index = Math.min((int) position, stops.length - 2);
-            float fraction = position - index;
+            double fraction = position - index;
             colors[i] = 0xff000000;
             for (int shift = 0; shift <= 16; shift += 8) {
                 int a = (stops[index] >> shift) & 255;
                 int b = (stops[index + 1] >> shift) & 255;
-                colors[i] |= Math.round(a + (b - a) * fraction) << shift;
+                double component = a + (b - a) * fraction;
+                colors[i] |= (round ? (int) Math.round(component) : (int) component) << shift;
             }
         }
         return colors;
@@ -3177,6 +3182,8 @@ public class AtomSpectraSpectrogramView extends View {
 
     int[] paletteColors() {
         switch (palette) {
+            case PALETTE_OCEAN:
+                return OCEAN_PALETTE;
             case PALETTE_GLOW:
                 return GLOW_PALETTE;
             case PALETTE_GRAY:
