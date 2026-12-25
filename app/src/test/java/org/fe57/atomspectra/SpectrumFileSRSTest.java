@@ -12,7 +12,9 @@ import static org.junit.Assert.*;
 
 public class SpectrumFileSRSTest {
     private static ByteBuffer encode(Spectrum spectrum, int compression) {
-        return ByteBuffer.wrap(SpectrumFileSRS.encode(spectrum, compression)).order(ByteOrder.LITTLE_ENDIAN);
+        SpectrumFileSRS.Export export = SpectrumFileSRS.encode(spectrum, compression);
+        assertNull(export.maxErrorKeV);
+        return ByteBuffer.wrap(export.bytes).order(ByteOrder.LITTLE_ENDIAN);
     }
 
     @Test public void packedHeaderAndRecordsMatchSpectrRad() {
@@ -84,9 +86,59 @@ public class SpectrumFileSRSTest {
         return result;
     }
 
+    @Test public void quarticReductionHasKnownUniformErrorAndDoesNotChangeSource() {
+        Calibration calibration = new Calibration(9);
+        double[] coeff = {0, 1, 0, 0, 1.0 / 256};
+        calibration.Calculate(coeff);
+        Spectrum spectrum = new Spectrum(new long[]{1, 0, 0, 0, 5, 0, 0, 0, 2}, 10, calibration);
+        SpectrumFileSRS.Export export = SpectrumFileSRS.encode(spectrum, 1);
+        ByteBuffer file = ByteBuffer.wrap(export.bytes).order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals(4, file.get(200));
+        assertEquals(0.125, export.maxErrorKeV, 0); // h^4 / (256 * 8)
+        assertEquals(-0.125, energy(file, 0), 0);
+        assertEquals(4.875, energy(file, 4), 0);
+        assertEquals(23.875, energy(file, 8), 0);
+        assertEquals(5, file.getFloat(3072 + 5 * 4), 0);
+        assertArrayEquals(coeff, spectrum.getSpectrumCalibration().getCoeffArray(), 0);
+        // The residual's derivative is -0.5 at the left endpoint and +0.5 at the right.
+        assertEquals(1.5, file.getFloat(209), 0);
+        assertEquals(8.5, file.getFloat(217), 0);
+    }
+
+    @Test public void deviationUsesStoredFloatsAndFirstChannelOfEachCompressedGroup() {
+        Calibration calibration = new Calibration(8192);
+        calibration.Calculate(new double[]{0.123456789, 0.4, 1e-6, -2e-10, -1e-17});
+        Spectrum spectrum = new Spectrum(8192).setSpectrumCalibration(calibration);
+        spectrum.setSpectrumValue(8191, 45);
+        SpectrumFileSRS.Export export = SpectrumFileSRS.encode(spectrum, 3);
+        ByteBuffer file = ByteBuffer.wrap(export.bytes).order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals(2731, file.getInt(2));
+        assertEquals(45, file.getFloat(3072 + 5 * 2730), 0);
+        double max = 0;
+        for (int i = 0; i < 2731; i++) {
+            max = Math.max(max, Math.abs(calibration.toEnergy(3 * i) - energy(file, i)));
+        }
+        assertEquals(max, export.maxErrorKeV, 1e-12);
+        assertTrue(max < 0.0006);
+    }
+
+    @Test public void nearFlatQuarticStaysIncreasingAfterRounding() {
+        Calibration calibration = new Calibration(1024);
+        calibration.Calculate(new double[]{0, 0, 0, 0, 1e-9});
+        Spectrum spectrum = new Spectrum(1024).setSpectrumCalibration(calibration);
+        SpectrumFileSRS.Export export = SpectrumFileSRS.encode(spectrum, 1);
+        ByteBuffer file = ByteBuffer.wrap(export.bytes).order(ByteOrder.LITTLE_ENDIAN);
+        double max = 0;
+        for (int i = 0; i < 1024; i++) {
+            if (i > 0) assertTrue(energy(file, i) > energy(file, i - 1));
+            max = Math.max(max, Math.abs(calibration.toEnergy(i) - energy(file, i)));
+        }
+        assertEquals(max, export.maxErrorKeV, 1e-12);
+    }
+
     @Test public void unrepresentableScaleOrAdcSizeIsRejected() {
         Calibration calibration = new Calibration(1024);
-        calibration.Calculate(new double[]{0, 1, 0, 0, 1e-12});
+        calibration.Calculate(new double[]{0, 1, 0, 0, 0, 1e-15});
         Spectrum spectrum = new Spectrum(1024).setSpectrumCalibration(calibration);
         assertThrows(SpectrumFileSRS.UnsupportedSpectrum.class, () -> encode(spectrum, 1));
         Spectrum large = new Spectrum(65536);

@@ -413,7 +413,9 @@
     <string name="ask_export_spe">File suffix to export data to SPE</string>
     <string name="ask_export_srs">File suffix for SRS export</string>
     <string name="srs_channels_error">Too many channels for SRS. Increase channel compression in the export settings.</string>
-    <string name="srs_calibration_error">SRS requires a linear, quadratic or cubic energy calibration.</string>
+    <string name="srs_calibration_error">The energy calibration cannot be represented in SRS format.</string>
+    <string name="srs_approximation_title">Calibration for SRS export</string>
+    <string name="srs_approximation_message">The SRS file will use a cubic approximation of the fourth-degree calibration. The original calibration will stay unchanged.\n\nMaximum deviation across exported channels: %1$.4g keV.</string>
     <string name="ask_export_N42">File suffix to export data to N42</string>
     <string name="ask_export_suffix">File suffix to export data to CSV</string>
     <string name="ask_suffix_text">Enter file suffix:</string>
@@ -821,7 +823,7 @@
         \t- You can sum another saved spectrum with the current one using <annotation foreground="parameter">Combine with…</annotation> in the <annotation foreground="parameter">Spectrum</annotation> submenu. Channel counts and acquisition times are added together. The current calibration, description and detector info are kept. Spectra with a different number of channels cannot be combined.\n
         \t- The main spectrum can be exported in a \'<i>.xml</i>\' format compatible with \'BecquerelMonitor\'. The files are named as \'Bq-date.xml\' where \'date\' is the current date. You can add a suffix after date as a note. If the background is shown on graph it will be also added to the output file as background spectrum.\n
         \t- The main spectrum can be exported in a \'<i>.spe</i>\' format compatible with other spectroscopic programs. The files are named as \'<i>MCA-date.spe</i>\' where \'date\' is the current date. You can add a suffix after date as a note.\n
-        \t- Export to <i>.SRS</i> saves the main spectrum without background for SpectrRad. Energy calibrations up to degree three are supported.\n
+        \t- Export to <i>.SRS</i> saves the main spectrum without background for SpectrRad. Calibrations up to degree three are saved directly. For a fourth-degree calibration, the app calculates a cubic approximation and shows the maximum deviation in keV before saving the file.\n
         \t- The main spectrum can be exported in a \'<i>.N42</i>\' format compatible with other spectroscopic programs. The files are named as \'<i>MCA-date.N42</i>\' where \'date\' is the current date. You can add a suffix after date as a note.\n
         \t- The main spectrum can be exported in a \'<i>.csv</i>\' format with a \';\' division between fields without energy column compatible with \'<i>Microsoft Excel</i>\'. The files are named as \'<i>Export-date.csv</i>\' where \'date\' is the current date. You can add a suffix after date as a note.\n
         \t- The main spectrum can be exported in a \'<i>.csv</i>\' format with a \';\' division between fields with energy column compatible with \'<i>Microsoft Excel</i>\'. The files are named as \'<i>Export-date.csv</i>\' where \'date\' is the current date. You can add a suffix after date as a note.\n

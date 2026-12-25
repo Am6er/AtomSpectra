@@ -3333,33 +3333,61 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
 
     private void saveMca(String suffix, boolean srs) {
         Spectrum spectrum;
+        long[] sourceCounts;
         synchronized (SpectrumData.instance.lock) {
-            SpectrumData.instance.foreground.setSuffix(suffix);
-            spectrum = new Spectrum(SpectrumData.instance.foreground);
+            sourceCounts = SpectrumData.instance.foreground.getDataArray();
+            spectrum = new Spectrum(SpectrumData.instance.foreground).setSuffix(suffix);
         }
-        TextView text = findViewById(R.id.suffixView);
-        text.setText(suffix);
         if (!sharedPreferences.getBoolean(Constants.CONFIG.CONF_ADD_GPS_TO_FILES, Constants.ADD_GPS_TO_FILES_DEFAULT)) {
             spectrum.setLocation(null).updateComments();
         }
 
         int compression = sharedPreferences.getInt(Constants.CONFIG.CONF_EXPORT_COMPRESSION, Constants.EXPORT_COMPRESSION_DEFAULT);
-        String extension = srs ? ".SRS" : ".spe";
         try {
-            // Validate and encode before creating the destination, so an unsupported scale leaves no file.
-            byte[] binary = srs ? SpectrumFileSRS.encode(spectrum, compression) : null;
+            SpectrumFileSRS.Export export = srs ? SpectrumFileSRS.encode(spectrum, compression) : null;
+            if (export != null && export.maxErrorKeV != null) {
+                // Write exactly the snapshot whose error was shown, even if acquisition continues.
+                new AlertDialog.Builder(this)
+                        .setTitle(R.string.srs_approximation_title)
+                        .setMessage(getString(R.string.srs_approximation_message, export.maxErrorKeV))
+                        .setPositiveButton(R.string.hist_export, (dialog, which) -> writeMca(spectrum, sourceCounts, compression, export))
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show();
+            } else {
+                writeMca(spectrum, sourceCounts, compression, export);
+            }
+        } catch (SpectrumFileSRS.UnsupportedSpectrum e) {
+            ToastHelper.showErrorAndLog(this, LogTag.SPECTRA_ACT, getString(e.messageId));
+        } catch (IllegalArgumentException e) {
+            AtomSpectraLog.error(this, LogTag.SPECTRA_ACT, "Cannot encode SRS spectrum", e);
+            ToastHelper.showToastOnly(this, getString(R.string.export_save_error, suffix + ".SRS"));
+        }
+    }
+
+    private void writeMca(Spectrum spectrum, long[] sourceCounts, int compression, SpectrumFileSRS.Export export) {
+        String suffix = spectrum.getSuffix();
+        String extension = export != null ? ".SRS" : ".spe";
+        try {
             Pair<OutputStream, Uri> dest = SpectrumFile.prepareBinaryOutput(this, "MCA", spectrum.getSpectrumDate(), suffix, extension);
-            if (binary != null) {
+            if (export != null) {
                 try (OutputStream out = dest.first) {
-                    out.write(binary);
+                    out.write(export.bytes);
                 }
             } else {
                 new SpectrumFileSPE().addSpectrum(spectrum).setChannelCompression(compression)
                         .saveSpectrumAndCloseStream(new OutputStreamWriter(dest.first), this);
             }
+            // The foreground object is reused, but replacing the spectrum replaces its counts array.
+            boolean sameSpectrum;
+            synchronized (SpectrumData.instance.lock) {
+                sameSpectrum = SpectrumData.instance.foreground.getDataArray() == sourceCounts;
+                if (sameSpectrum) SpectrumData.instance.foreground.setSuffix(suffix);
+            }
+            if (sameSpectrum) {
+                TextView text = findViewById(R.id.suffixView);
+                text.setText(suffix);
+            }
             ToastHelper.showActionAndLog(this, LogTag.SPECTRA_ACT, getString(R.string.export_save_success, logFileName(dest.second)));
-        } catch (SpectrumFileSRS.UnsupportedSpectrum e) {
-            ToastHelper.showErrorAndLog(this, LogTag.SPECTRA_ACT, getString(e.messageId));
         } catch (Exception e) {
             AtomSpectraLog.error(this, LogTag.SPECTRA_ACT, "Cannot export " + extension + " spectrum", e);
             ToastHelper.showToastOnly(this, getString(R.string.export_save_error, suffix + extension));

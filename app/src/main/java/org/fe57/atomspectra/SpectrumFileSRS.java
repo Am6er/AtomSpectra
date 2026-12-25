@@ -23,7 +23,18 @@ final class SpectrumFileSRS {
 
     private SpectrumFileSRS() {}
 
-    static byte[] encode(Spectrum spectrum, int compression) {
+    static final class Export {
+        final byte[] bytes;
+        // Only a degree reduction needs confirmation. Zero is a valid measured error.
+        final Double maxErrorKeV;
+
+        Export(byte[] bytes, Double maxErrorKeV) {
+            this.bytes = bytes;
+            this.maxErrorKeV = maxErrorKeV;
+        }
+    }
+
+    static Export encode(Spectrum spectrum, int compression) {
         long[] counts = spectrum.getDataArray();
         if (counts.length == 0 || compression < 1) throw new IllegalArgumentException("Invalid channel grouping");
         int channels = 1 + (counts.length - 1) / compression;
@@ -55,7 +66,7 @@ final class SpectrumFileSRS {
             file.putDouble(offset, unset);
         }
 
-        putCalibration(file, spectrum.getSpectrumCalibration().getCoeffArray(), compression, channels);
+        Double maxErrorKeV = putCalibration(file, spectrum.getSpectrumCalibration(), compression, channels);
         file.putFloat(241, 1); // ADrift: identity correction
         if (spectrum.getGPSDate() > 0) {
             file.putDouble(463, spectrum.getLatitude());
@@ -79,7 +90,7 @@ final class SpectrumFileSRS {
             total += sum;
         }
         if (seconds > 0) file.putFloat(361, (float) (total / seconds));
-        return file.array();
+        return new Export(file.array(), maxErrorKeV);
     }
 
     private static double localDate(long millis, TimeZone zone) {
@@ -94,9 +105,10 @@ final class SpectrumFileSRS {
         file.put(bytes, 0, Math.min(bytes.length, size - 1));
     }
 
-    private static void putCalibration(ByteBuffer file, double[] coeff, int compression, int channels) {
+    private static Double putCalibration(ByteBuffer file, Calibration calibration, int compression, int channels) {
         // PnECal[10] holds two endpoints, two tangent pairs and up to four polynomial coefficients.
-        if (coeff == null || coeff.length < 2 || coeff.length > 4) {
+        double[] coeff = calibration.getCoeffArray();
+        if (coeff == null || coeff.length < 2 || coeff.length > 5) {
             throw new UnsupportedSpectrum(R.string.srs_calibration_error);
         }
         double center = (channels - 1) / 2.0;
@@ -108,17 +120,62 @@ final class SpectrumFileSRS {
         double[] p = {coeff[0] + center * (b + center * (c + center * d)),
                 b + center * (2 * c + 3 * d * center), c + 3 * d * center, d};
 
-        file.put(200, (byte) coeff.length); // Rang, with kNorm = 0 and Scale = SC_LIN
+        Double maxErrorKeV = null;
+        if (coeff.length == 5) {
+            double q = coeff[4] * compression * compression * compression * compression;
+            approximateQuartic(p, q, center);
+            maxErrorKeV = maxChannelError(calibration, p, compression, channels, center);
+        }
+
+        int rank = Math.min(coeff.length, 4);
+        file.put(200, (byte) rank); // Rang, with kNorm = 0 and Scale = SC_LIN
         file.position(201);
         file.putFloat(0);
         file.putFloat(channels - 1);
         for (double z : new double[]{-center, center}) {
-            file.putFloat((float) (p[1] + z * (2 * p[2] + 3 * p[3] * z)));
-            file.putFloat((float) (p[0] - z * z * (p[2] + 2 * p[3] * z)));
+            file.putFloat(checkedFloat(p[1] + z * (2 * p[2] + 3 * p[3] * z)));
+            file.putFloat(checkedFloat(p[0] - z * z * (p[2] + 2 * p[3] * z)));
         }
-        for (int i = coeff.length - 1; i >= 0; i--) {
-            if (!(Math.abs(p[i]) <= Float.MAX_VALUE)) throw new UnsupportedSpectrum(R.string.srs_calibration_error);
-            file.putFloat((float) p[i]);
+        for (int i = rank - 1; i >= 0; i--) file.putFloat(checkedFloat(p[i]));
+        return maxErrorKeV;
+    }
+
+    private static float checkedFloat(double value) {
+        if (!(Math.abs(value) <= Float.MAX_VALUE)) throw new UnsupportedSpectrum(R.string.srs_calibration_error);
+        return (float) value;
+    }
+
+    private static void approximateQuartic(double[] p, double q, double h) {
+        // z runs from -h to h. Subtract the minimax residual q*h^4*T4(z/h)/8
+        // from q*(z+h)^4, where T4(t) = 8t^4 - 8t^2 + 1. No division at h = 0.
+        p[0] += 0.875 * q * h * h * h * h;
+        p[1] += 4 * q * h * h * h;
+        p[2] += 7 * q * h * h;
+        p[3] += 4 * q * h;
+
+        // The fit can turn near a flat part of the original scale. Keep the rounded
+        // cubic increasing by raising its linear coefficient only if necessary.
+        for (int i = 0; i < p.length; i++) p[i] = checkedFloat(p[i]);
+        double min = 3 * p[3] * h * h - 2 * Math.abs(p[2]) * h;
+        if (p[3] > 0 && Math.abs(p[2]) < 3 * p[3] * h) {
+            min = -p[2] * p[2] / (3 * p[3]); // interior minimum of 2*p2*z + 3*p3*z^2
         }
+        if (p[1] + min < 0) p[1] = Math.nextUp(checkedFloat(-min));
+    }
+
+    private static double maxChannelError(Calibration original, double[] p, int compression, int channels, double center) {
+        double max = 0;
+        double previous = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < channels; i++) {
+            double z = i - center;
+            double energy = p[0] + z * (p[1] + z * (p[2] + z * p[3]));
+            double error = Math.abs(energy - original.toEnergy(i * compression));
+            if (!(energy > previous) || !(error <= Double.MAX_VALUE)) {
+                throw new UnsupportedSpectrum(R.string.srs_calibration_error);
+            }
+            max = Math.max(max, error);
+            previous = energy;
+        }
+        return max;
     }
 }
