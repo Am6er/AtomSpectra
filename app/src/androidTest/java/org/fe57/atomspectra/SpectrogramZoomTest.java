@@ -34,6 +34,25 @@ public class SpectrogramZoomTest {
 
     private static void pinch(View view, boolean horizontal, boolean spread, float narrowSpan,
                               Runnable moving, Runnable released) {
+        pinch(view, horizontal, spread, narrowSpan, .22f, .35f, moving, released);
+    }
+
+    private static void pinch(View view, boolean horizontal, boolean spread, float narrowSpan,
+                              float wideSpan, float focus, Runnable moving, Runnable released) {
+        pinch(view, horizontal, spread, narrowSpan, wideSpan, focus, focus, moving, released);
+    }
+
+    private static void pinch(View view, boolean horizontal, boolean spread, float narrowSpan,
+                              float wideSpan, float focus, float finalFocus, Runnable moving, Runnable released) {
+        Runnable finish = startPinch(view, horizontal, spread, narrowSpan, wideSpan, focus, finalFocus, released);
+        moving.run();
+        finish.run();
+    }
+
+    private interface Step { void send(int i); }
+
+    private static Runnable startPinch(View view, boolean horizontal, boolean spread, float narrowSpan,
+                                       float wideSpan, float focus, float finalFocus, Runnable released) {
         long start = SystemClock.uptimeMillis();
         MotionEvent.PointerProperties p = new MotionEvent.PointerProperties(), q = new MotionEvent.PointerProperties();
         p.id = 0;
@@ -41,20 +60,27 @@ public class SpectrogramZoomTest {
         MotionEvent.PointerCoords a = new MotionEvent.PointerCoords(), b = new MotionEvent.PointerCoords();
         int[] actions = {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN | 256,
                 MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_UP | 256, MotionEvent.ACTION_UP};
-        for (int i = 0; i < actions.length; i++) {
-            float span = (i < 2) != spread ? .22f : narrowSpan;
+        Step gesture = i -> {
+            float span = (i < 2) != spread ? wideSpan : narrowSpan;
             a.x = (.4f - (horizontal ? span : 0)) * view.getWidth();
             b.x = (.4f + (horizontal ? span : 0)) * view.getWidth();
-            a.y = (.35f - (horizontal ? 0 : span)) * view.getHeight();
-            b.y = (.35f + (horizontal ? 0 : span)) * view.getHeight();
+            float y = i < 2 ? focus : finalFocus;
+            a.y = (y - (horizontal ? 0 : span)) * view.getHeight();
+            b.y = (y + (horizontal ? 0 : span)) * view.getHeight();
             MotionEvent event = MotionEvent.obtain(start, start + i * 16, actions[i], i == 0 || i == 4 ? 1 : 2,
                     new MotionEvent.PointerProperties[]{p, q}, new MotionEvent.PointerCoords[]{a, b},
                     0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
             try { view.dispatchTouchEvent(event); }
             finally { event.recycle(); }
-            if (i == 2) moving.run();
-            if (i == 3) released.run();
-        }
+        };
+        gesture.send(0);
+        gesture.send(1);
+        gesture.send(2);
+        return () -> {
+            gesture.send(3);
+            released.run();
+            gesture.send(4);
+        };
     }
 
     private static class Draws extends Canvas {
@@ -243,6 +269,115 @@ public class SpectrogramZoomTest {
         }
     }
 
+    // Sample inside drawing: the hit-test grid is deliberately unchanged
+    // until the background read commits.
+    private static float projectedY(AtomSpectraSpectrogramView plot, long row) {
+        class PivotDraws extends Draws {
+            float y = -1;
+            @Override public void drawBitmap(Bitmap b, Rect src, Rect dst, Paint paint) {
+                super.drawBitmap(b, src, dst, paint);
+                y = plot.probeY(row);
+            }
+        }
+        PivotDraws canvas = new PivotDraws();
+        plot.draw(canvas);
+        return canvas.y;
+    }
+
+    @Test public void offCenterPinchKeepsSourceRowWhileWaitingForWiderPage() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        int previous = prefs.getInt(Constants.CONFIG.CONF_SPG_SBIN, 1);
+        File file = new File(app.getCacheDir(), "pivot-" + System.nanoTime() + ".aswf");
+        model.clear();
+        try {
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), 2)) {
+                for (int i = 0; i < 12000; i++) writer.write(new long[]{1, i}, 5000000);
+                writer.complete();
+            }
+            SpectrogramArchive archive = new SpectrogramArchive();
+            CancellationToken token = new CancellationToken();
+            archive.append(new SpectrogramArchive.Part(file, 8, token));
+            model.replace(archive.window(5488, 1024, token, ignored -> {}), archive, 5488);
+            state.onNewRecording(archive.id);
+            state.fitTime = false;
+            state.setSbin(1, prefs);
+            state.resetVerticalScroll(false);
+            long[] anchor = new long[1];
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    int chrome = plot.getHeight() - plot.spectrogramPlotHeightPx(plot.getHeight());
+                    plot.getLayoutParams().height = chrome + 600 * plot.linePixels();
+                    plot.layout(0, 0, plot.getWidth(), chrome + 600 * plot.linePixels());
+                    int height = plot.spectrogramPlotHeightPx(plot.getHeight());
+                    plot.centerOn(plot.getSnapshot().atRow(6000));
+                    float y = height * .25f;
+                    long row = plot.getSnapshot().globalRow(plot.rowAt(y));
+                    anchor[0] = row;
+                    float wide = .22f * height;
+                    float pad = 28 * plot.getResources().getDisplayMetrics().density;
+                    float narrow = ((2 * wide + pad) / 3 - pad) / 2;
+                    assertEquals(600, plot.linesPerScreen());
+                    Runnable check = () -> assertEquals(y, projectedY(plot, row), plot.linePixels());
+                    pinch(plot, false, false, narrow / plot.getHeight(), wide / plot.getHeight(),
+                            y / plot.getHeight(), check, check);
+                });
+                waitForStride(model, 3);
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    float y = plot.spectrogramPlotHeightPx(plot.getHeight()) * .25f;
+                    long row = anchor[0];
+                    assertEquals(y, plot.probeY(row), plot.linePixels());
+                    assertEquals(row / 3 * 3, plot.getSnapshot().globalRow(plot.rowAt(y)));
+                    // A small spread rounds back to the same group. Translation
+                    // of the midpoint must survive that rounding.
+                    float finger = y / plot.getHeight();
+                    pinch(plot, false, true, .12f, .136f, finger, finger + .08f, () -> {}, () -> {});
+                    assertEquals(3, state.sbin);
+                    assertEquals(y + .08f * plot.getHeight(), plot.probeY(row), plot.linePixels());
+                });
+                // Start another spread before the overview arrives. Its DOWN
+                // belongs to the preview, whose pitch differs from the fit.
+                Runnable[] finish = new Runnable[1];
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    int height = plot.spectrogramPlotHeightPx(plot.getHeight());
+                    float first = .30f * height, second = .40f * height;
+                    long base = plot.getSnapshot().globalRow(plot.rowAt(first));
+                    // 12000 rows / 600 lines = 20 rows per line in the overview.
+                    anchor[0] = base + Math.round((second - first) * 20 / plot.linePixels());
+                    float pad = 28 * plot.getResources().getDisplayMetrics().density;
+                    float focus = second / plot.getHeight();
+                    float narrow = .08f * height / plot.getHeight();
+                    float wide = 2 * narrow + pad / (2 * plot.getHeight());
+                    pinch(plot, false, false, .005f, .28f * height / plot.getHeight(),
+                            first / plot.getHeight(), () -> {}, () -> {});
+                    finish[0] = startPinch(plot, false, true, narrow, wide, focus, focus, () -> {});
+                });
+                waitForStride(model, 20);
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertEquals(.40f * plot.spectrogramPlotHeightPx(plot.getHeight()),
+                            projectedY(plot, anchor[0]), 2 * plot.linePixels());
+                    finish[0].run();
+                });
+                waitForStride(model, 10);
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertEquals(.40f * plot.spectrogramPlotHeightPx(plot.getHeight()),
+                            plot.probeY(anchor[0]), 2 * plot.linePixels());
+                });
+            }
+        } finally {
+            model.clear();
+            file.delete();
+            state.onNewRecording("");
+            state.setSbin(previous, prefs);
+        }
+    }
+
     @Test public void manualGroupingLeavesRoomForIncomingRowsAtNativePitch() throws Exception {
         AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
@@ -273,13 +408,15 @@ public class SpectrogramZoomTest {
                     assertEquals(299, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
                     assertEquals(99.5f * pitch, plot.probeY(299), .01f);
                     assertNull(plot.rowAt(100 * pitch));
-                    pinch(plot, false, true, () -> {}, () -> {});
+                    float focus = 48.5f * pitch / plot.getHeight();
+                    Runnable anchored = () -> assertEquals(144, plot.getSnapshot().globalRow(plot.rowAt(48.5f * pitch)));
+                    pinch(plot, false, true, .022f, .068f, focus, () -> {}, anchored);
                     assertTrue(drawnBottom(plot) > 100 * pitch);
                     assertEquals(3, state.sbin);
-                    pinch(plot, false, () -> {}, () -> {});
-                    assertEquals(100 * pitch, drawnBottom(plot));
+                    pinch(plot, false, false, .022f, .068f, focus, () -> {}, anchored);
+                    assertEquals(100 * pitch, drawnBottom(plot), 1);
                     assertEquals(3, state.sbin);
-                    pinch(plot, false, true, () -> {}, () -> {});
+                    pinch(plot, false, true, .022f, .068f, focus, () -> {}, anchored);
                     a.applySpectrumBin(3);
                     assertEquals(100 * pitch, drawnBottom(plot));
                     for (int i = 301; i <= 304; i++) {
@@ -299,6 +436,7 @@ public class SpectrogramZoomTest {
                     for (int i = 305; i <= 600; i++)
                         model.addDelta(row, 5, i * 5000L, new double[]{0, 1}, RowTelemetry.EMPTY);
                     a.publishPage(0, 0);
+                    // This gesture starts on the empty area below the data.
                     pinch(plot, false, true, () -> {}, () -> {});
                     int zoomed = drawnBottom(plot);
                     assertTrue(zoomed > 200 * pitch && zoomed < 600 * pitch);
@@ -306,8 +444,9 @@ public class SpectrogramZoomTest {
                     a.publishPage(0, 0);
                     assertEquals(zoomed * 201.0 / 200, drawnBottom(plot), 1);
                     pinch(plot, false, () -> {}, () -> {});
-                    assertEquals(201 * pitch, drawnBottom(plot));
+                    assertEquals(201 * pitch, plot.probeY(600) - plot.probeY(0) + pitch, 1);
                     assertEquals(3, state.sbin);
+                    a.applySpectrumBin(3);
                     // Finish the last group, then append one row past the bottom.
                     // A negative center follows the normal live update path.
                     plot.layout(0, 0, plot.getWidth(), chrome + 201 * pitch);
@@ -452,12 +591,16 @@ public class SpectrogramZoomTest {
                         model.addDelta(row, 10, i * 10000L, new double[]{0, 1}, RowTelemetry.EMPTY);
                     a.publishPage(15, 0);
                     assertEquals(29, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    float y = .35f * plot.getHeight();
+                    long pivot = plot.getSnapshot().globalRow(plot.rowAt(y));
                     pinch(plot, false, () -> assertTrue("Preview can shrink below full height",
                             drawnBottom(plot) < height), () -> {});
                     // The newly exposed area must contain data, without jumping to the tail.
                     assertTrue(state.intervalLines > 48 && state.intervalLines < 90);
                     assertEquals(0, plot.getSnapshot().globalRow(plot.getVisibleStartRow()));
-                    assertEquals(state.intervalLines - 1, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    assertEquals(pivot, plot.getSnapshot().globalRow(plot.rowAt(y)));
+                    assertNull(plot.rowAt(0));
+                    assertTrue(plot.getSnapshot().globalRow(plot.getVisibleEndRow()) >= 48);
                     assertFalse(model.followsTail());
                     for (int i = 0; i < 4 && state.intervalLines != 0; i++)
                         pinch(plot, false, () -> {}, () -> {});
@@ -465,9 +608,23 @@ public class SpectrogramZoomTest {
                     assertEquals(1, state.sbin);
                     assertTrue(model.followsTail());
                     int fullBottom = 90 * nativeBottom / 48;
-                    assertEquals(fullBottom, drawnBottom(plot));
-                    assertEquals(89, plot.getSnapshot().globalRow(plot.rowAt(fullBottom - 1)));
+                    assertEquals(pivot, plot.getSnapshot().globalRow(plot.rowAt(y)));
+                    assertEquals(fullBottom, plot.probeY(89) - plot.probeY(0) + plot.linePixels(), 1);
+                    assertEquals(89, plot.getSnapshot().globalRow(plot.rowAt(drawnBottom(plot) - 1)));
                     assertNull(plot.rowAt(drawnBottom(plot) + 1));
+                    float beforeAppend = plot.probeY(pivot);
+                    model.addDelta(row, 10, 910000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+                    a.publishPage(-1, 0);
+                    assertEquals(beforeAppend, plot.probeY(pivot), .01f);
+                    assertEquals(90, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    // Filling the bottom consumes only the necessary top margin.
+                    int count = plot.linesPerScreen() - Math.round(plot.probeY(0) / plot.linePixels()) + 3;
+                    for (int i = 92; i <= count; i++)
+                        model.addDelta(row, 10, i * 10000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+                    a.publishPage(-1, 0);
+                    assertEquals(count - 1, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    assertTrue(state.autoScroll);
+                    assertTrue(plot.probeY(0) > 0);
                     pinch(plot, false, true, () -> {}, () -> {});
                     assertTrue(drawnBottom(plot) > fullBottom);
                     assertEquals(1, state.sbin);

@@ -164,9 +164,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                     }
                 }
                 @Override public void onStopPan() { navigator.interruptPan(); }
-                @Override public void onTimePinch(int group, long focus, boolean overview) {
-                    if (overview) navigator.fitRecording();
-                    else applySpectrumBin(group, focus);
+                @Override public void onTimePinch(int group, long focus, boolean overview,
+                                                  AtomSpectraSpectrogramView.TimeAnchor point) {
+                    if (overview) navigator.fitRecording(point);
+                    else applySpectrumBin(group, focus, point);
                 }
                 @Override public void onLivePageExpanded() {
                     if (AtomSpectraSpectrogramData.instance.releaseShortPage(spgView.getSnapshot())) {
@@ -1385,11 +1386,15 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     }
 
     private void updateSpectrogram(boolean scrollToBottom) {
-        updateSpectrogram(scrollToBottom, -1, 0);
+        updateSpectrogram(scrollToBottom, -1, 0, null);
     }
 
     void publishPage(long center, int carry) {
-        updateSpectrogram(false, center, carry);
+        publishPage(center, carry, null);
+    }
+
+    void publishPage(long center, int carry, AtomSpectraSpectrogramView.TimeAnchor point) {
+        updateSpectrogram(false, center, carry, point);
         updateMapMenu();
     }
 
@@ -1397,7 +1402,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         if (isActive) colors.pageReady();
     }
 
-    private void updateSpectrogram(boolean scrollToBottom, long center, int carry) {
+    private void updateSpectrogram(boolean scrollToBottom, long center, int carry,
+                                   AtomSpectraSpectrogramView.TimeAnchor point) {
         if (isActive) {
             SpectrogramUIViewState state = SpectrogramUIViewState.instance;
             String recording = AtomSpectraSpectrogramData.instance.getRecordingId();
@@ -1427,7 +1433,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 updateRecordingState();
                 display.sync(snapshot);
                 spgView.renderSpectrogram(snapshot, state, scrollToBottom,
-                        center < 0 ? null : snapshot.atRow(center), carry);
+                        center < 0 ? null : snapshot.atRow(center), carry, point);
                 if (snapshot.rowCount() == 0) spgView.rates().charts.releasePage();
                 if (center < 0) navigator.viewportChanged();
             }
@@ -1763,15 +1769,15 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     }
 
     void applySpectrumBin(int value) {
-        applySpectrumBin(value, -1);
+        applySpectrumBin(value, -1, null);
     }
 
-    private void applySpectrumBin(int value, long focus) {
+    private void applySpectrumBin(int value, long focus, AtomSpectraSpectrogramView.TimeAnchor point) {
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
         AtomSpectraSpectrogramData.Snapshot snapshot = renderedSnapshot();
         value = Math.max(1, Math.min(value, SpectrogramUIViewState.MAX_SBIN));
         boolean resetPitch = focus < 0 && (state.fitTime || state.intervalBin != 0);
-        if (navigator.changeBin(value, focus)) return;
+        if (navigator.changeBin(value, focus, point)) return;
         if (snapshot != null && !snapshot.canBinRows(value)) {
             ToastHelper.showToastOnly(this, getString(R.string.spg_incompatible_bin));
             return;
@@ -1781,7 +1787,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         state.setSbin(value, sharedPreferences);
         if (state.sbin != previous || resetPitch) {
             updateControlPanel();
-            updateSpectrogram(false);
+            updateSpectrogram(false, -1, 0, point);
             colors.zoomReady();
         }
     }

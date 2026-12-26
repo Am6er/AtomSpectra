@@ -436,11 +436,22 @@ public class AtomSpectraSpectrogramView extends View {
     // Temporarily change only the projection of known groups. The old page is
     // authoritative for selection/export until the requested scale is ready.
     void previewZoom(int scale, SelectionBound anchor, boolean fromPinch) {
-        if (anchor == null || !drawableWindow || virtualRowsMeta.length == 0) return;
+        previewZoom(scale, anchor, fromPinch, null);
+    }
+
+    void previewZoom(int scale, SelectionBound anchor, boolean fromPinch, TimeAnchor point) {
+        if (!drawableWindow || virtualRowsMeta.length == 0) return;
+        if (point != null) anchor = snapshot.atRow(point.row);
+        if (anchor == null && (point == null || !gapsMeta.isEmpty())) return;
         if (fromPinch) {
             // Keep the floating-point projection until the worker publishes the next scale.
             pinchX = false;
-            projectedCenter = virtualIndex(anchor);
+            projectedCenter = anchor == null ? 0 : virtualIndex(anchor);
+            if (point != null) {
+                pinchIndex = anchor != null ? indexOfPoint(anchor, point)
+                        : (point.row - snapshot.firstRow() + point.fraction) / spectrumBinning;
+                pinchFocus = point.focus;
+            }
             pinchFactor = projectedGroupHeight(scale) / displayLineHeight;
             invalidate();
             return;
@@ -492,6 +503,50 @@ public class AtomSpectraSpectrogramView extends View {
     private float downX, downY;
     private float projectedOffset = Float.NaN;
     private float projectedCenter = -1;
+    // Fractional position on the original page. Never clamp this to the loaded
+    // window: a pinch may reveal rows that are still being read.
+    private float pinchIndex = Float.NaN;
+    private TimeAnchor pinchStart;
+
+    static final class TimeAnchor {
+        final long row;
+        final float fraction, focus;
+
+        TimeAnchor(long row, float fraction, float focus) {
+            this.row = row;
+            this.fraction = fraction;
+            this.focus = focus;
+        }
+
+        long center(long total, int lines, int bin) {
+            return Math.max(0, Math.min(total - 1, row + Math.round((.5 - focus) * lines * bin)));
+        }
+    }
+
+    private TimeAnchor pinchPoint() {
+        return pinchStart == null ? null : new TimeAnchor(pinchStart.row, pinchStart.fraction, pinchFocus);
+    }
+
+    private TimeAnchor capturePinchStart() {
+        if (!(pinchIndex >= 0 && pinchIndex < virtualRowsMeta.length)) return null;
+        int i = (int) pinchIndex;
+        VirtualRowMeta meta = virtualRowsMeta[i];
+        if (meta.segmentIndex < 0) return null;
+        int first = timeBinStart(meta);
+        int last = segmentsData.get(meta.segmentIndex).binEnd(meta.segmentRowBinIndex, spectrumBinning);
+        double pos = (pinchIndex - i) * (double) (last - first + 1);
+        long row = snapshot.globalRow(new SelectionBound(meta.segmentIndex, first + (int) pos));
+        return new TimeAnchor(row, (float) (pos - (int) pos), (pinchCenterY - PADDING_TOP_PX)
+                / Math.max(1, spectrogramPlotHeightPx(getHeight())));
+    }
+
+    private float indexOfPoint(SelectionBound bound, TimeAnchor point) {
+        int i = virtualIndex(bound);
+        VirtualRowMeta meta = virtualRowsMeta[i];
+        int first = timeBinStart(meta);
+        int last = segmentsData.get(meta.segmentIndex).binEnd(meta.segmentRowBinIndex, spectrumBinning);
+        return i + (bound.rowIndex - first + point.fraction) / (last - first + 1);
+    }
     private android.animation.ValueAnimator channelSnap;
 
     boolean fileGestures() {
@@ -537,6 +592,8 @@ public class AtomSpectraSpectrogramView extends View {
 
     void endPinch() {
         fixedRates = null;
+        pinchStart = null;
+        pinchIndex = Float.NaN;
         projectedCenter = -1;
         if (channelSnap != null) {
             channelSnap.cancel();
@@ -574,6 +631,9 @@ public class AtomSpectraSpectrogramView extends View {
         pinchInitialY = Math.abs(e.getY(1)-e.getY());
         pinchCenterX = (e.getX()+e.getX(1))/2;
         pinchCenterY = (e.getY()+e.getY(1))/2;
+        pinchIndex = (snappedVerticalOffsetPx() + pinchCenterY - PADDING_TOP_PX) / displayLineHeight;
+        pinchStart = capturePinchStart();
+        if (pinchStart == null) pinchIndex = Float.NaN;
         pinchAxisLocked = false;
         pinchFactor = 1;
         pinching = true;
@@ -600,6 +660,8 @@ public class AtomSpectraSpectrogramView extends View {
             float count = (snapshot.channelCount()+channelBinning-1)/channelBinning;
             pinchFactor = Math.max((lastColumn-firstColumn+1)/count, Math.min(startChannelBin(), factor));
         } else {
+            pinchFocus = Math.max(0, Math.min(1, ((e.getY()+e.getY(1))*.5f - PADDING_TOP_PX)
+                    / Math.max(1, spectrogramPlotHeightPx(getHeight()))));
             if (shortRecording() || intervalLines() > 0) pinchFactor = factor;
             else pinchFactor = Math.min(spectrumBinning, factor);
         }
@@ -628,6 +690,7 @@ public class AtomSpectraSpectrogramView extends View {
         int capacity = Math.max(1, Math.round(height / shortRowPitch()));
         boolean nativePitch = capacity >= linesPerScreen();
         float pitch = nativePitch ? POINT_SIZE_PX : (float) height / capacity;
+        TimeAnchor point = pinchPoint();
         int first = Math.round(timeOffset(pitch) / pitch);
         endPinch();
         boundViewState.fitTime = false;
@@ -638,7 +701,7 @@ public class AtomSpectraSpectrogramView extends View {
             boundViewState.intervalLines = capacity;
         }
         verticalOffsetPx = first * (int) pitch;
-        updateViewport();
+        updateViewport(point);
         syncViewportToViewState();
         if (snapshot.source.live && capacity >= virtualRowsMeta.length) stateChangedListener.onLivePageExpanded();
         invalidate();
@@ -657,8 +720,7 @@ public class AtomSpectraSpectrogramView extends View {
             if (groups <= linesPerScreen())
                 return POINT_SIZE_PX * (float) groups / virtualRowsMeta.length;
         }
-        float pitch = POINT_SIZE_PX * (float) spectrumBinning / next;
-        return Math.max(pitch, (float) spectrogramPlotHeightPx(getHeight()) / virtualRowsMeta.length);
+        return POINT_SIZE_PX * (float) spectrumBinning / next;
     }
 
     boolean canReplayZoomTouch(int next) {
@@ -677,6 +739,7 @@ public class AtomSpectraSpectrogramView extends View {
 
     private float timeOffset(float height) {
         int plot = spectrogramPlotHeightPx(getHeight());
+        if (!Float.isNaN(pinchIndex)) return pinchIndex * height - pinchFocus * plot;
         if (projectedCenter >= 0)
             return Math.max(0, Math.min(virtualRowsMeta.length * height - plot,
                     projectedCenter * height - plot * .5f));
@@ -686,46 +749,64 @@ public class AtomSpectraSpectrogramView extends View {
 
     // The preview may not cover the requested viewport. Compose a second time
     // gesture in source rows, without treating its DOWN as a tap on the new page.
-    boolean continueTimeZoom(MotionEvent start, MotionEvent end, int bin, long center) {
+    boolean continueTimeZoom(MotionEvent start, MotionEvent end, int bin, long center, TimeAnchor pending) {
         if (stateChangedListener == null || !fileGestures() || !drawableWindow || start.getPointerCount() != 2
                 || start.getY() >= spectrogramPlotBottomYpx(getHeight())) return false;
         float initial = Math.abs(start.getY(1) - start.getY());
         float span = Math.abs(end.getY(1) - end.getY());
         float horizontal = Math.abs(end.getX(1) - end.getX()) - Math.abs(start.getX(1) - start.getX());
-        if (Math.abs(span - initial) <= Math.abs(horizontal)
-                || Math.abs(span - initial) < android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop())
-            return false;
+        float translation = ((end.getY() - start.getY()) + (end.getY(1) - start.getY(1))) * .5f;
+        int slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        boolean moved = Math.abs(translation) >= slop;
+        float vertical = Math.max(Math.abs(span - initial), Math.abs(translation));
+        if (vertical <= Math.abs(horizontal) || vertical < slop) return false;
         int pad = dpToPx(28);
         // The finest page contains one source row per bin, just as in movePinch().
         float factor = Math.min(bin, Math.max(.125f, Math.min(8, (span + pad) / (initial + pad))));
-        if (factor == 1) return false;
+        if (factor == 1 && !moved) return false;
         int lines = Math.max(1, Math.min(linesPerScreen(), SpectrogramMemory.rows()));
         float focus = ((start.getY() + start.getY(1)) * .5f - PADDING_TOP_PX)
                 / Math.max(1, spectrogramPlotHeightPx(getHeight()));
         focus = Math.max(0, Math.min(1, focus));
+        float target = Math.max(0, Math.min(1, ((end.getY() + end.getY(1)) * .5f - PADDING_TOP_PX)
+                / Math.max(1, spectrogramPlotHeightPx(getHeight()))));
+        // A second gesture starts on the pending projection. Its center can
+        // be outside the old page even when the fingers are over real data.
+        double pos = pending == null ? center + (focus - .5) * lines * bin
+                : pending.row + (double) pending.fraction + (focus - pending.focus) * (double) lines * bin;
+        boolean anchored = gapsMeta.isEmpty() && pos >= 0 && pos < snapshot.totalRows();
         if (end.getActionMasked() == MotionEvent.ACTION_MOVE) {
             // Use the pending viewport as the starting point, even when its
             // source page has not arrived. Never change selection coordinates.
-            SelectionBound anchor = snapshot.atRow(center);
-            if (anchor == null) return false;
             float pitch = POINT_SIZE_PX * (float) spectrumBinning / bin;
-            float shift = (focus - .5f) * lines * bin / spectrumBinning * (1 - 1 / factor);
-            projectedCenter = Math.max(0, virtualIndex(anchor) + shift);
+            if (anchored) {
+                pinchIndex = (float) ((pos - snapshot.firstRow()) / spectrumBinning);
+                projectedCenter = Math.max(0, pinchIndex);
+                pinchFocus = target;
+            } else {
+                SelectionBound anchor = snapshot.atRow(center);
+                if (anchor == null) return false;
+                pinchIndex = Float.NaN;
+                float shift = (focus - .5f) * lines * bin / spectrumBinning * (1 - 1 / factor);
+                projectedCenter = Math.max(0, virtualIndex(anchor) + shift);
+            }
             pinchX = false;
             pinchFactor = pitch * factor / displayLineHeight;
             invalidate();
             return true;
         }
-        if (factor > .92f && factor < 1.08f) return false;
+        if (factor > .92f && factor < 1.08f && !moved) return false;
         long total = snapshot.totalRows();
         long fit = 1 + (total - 1) / lines;
         int limit = (int) Math.min(SpectrogramUIViewState.MAX_SBIN, Math.max(bin, fit));
         int next = Math.max(1, Math.min(limit, Math.round(bin / factor)));
-        if (next == bin) return false;
+        if (next == bin && (!moved || !anchored)) return false;
         pinchFocus = focus;
         predictedTimeBin = factor > 1 ? Math.round(next / factor) : 0;
-        stateChangedListener.onTimePinch(next, zoomCenter(total, center, lines, bin, next, pinchFocus),
-                next > bin && next == fit);
+        TimeAnchor point = anchored ? new TimeAnchor((long) pos, (float) (pos - (long) pos), target) : null;
+        long goal = point == null ? zoomCenter(total, center, lines, bin, next, focus)
+                : point.center(total, lines, next);
+        stateChangedListener.onTimePinch(next, goal, next >= bin && next == fit, point);
         return true;
     }
 
@@ -739,8 +820,12 @@ public class AtomSpectraSpectrogramView extends View {
 
     private void finishPinch() {
         pinching = false;
-        if (!pinchAxisLocked || pinchFactor > .92f && pinchFactor < 1.08f || stateChangedListener == null) {
+        if (!pinchAxisLocked || stateChangedListener == null) {
             endPinch();
+            return;
+        }
+        if (pinchFactor > .92f && pinchFactor < 1.08f) {
+            finishAtCurrentScale(pinchX ? null : pinchPoint());
             return;
         }
         if (pinchX) {
@@ -766,10 +851,11 @@ public class AtomSpectraSpectrogramView extends View {
                 int count = Math.max(1, Math.min(virtualRowsMeta.length, Math.round(manual / pinchFactor)));
                 float h = (float) spectrogramPlotHeightPx(getHeight()) / count;
                 int first = Math.round(timeOffset(h) / h);
+                TimeAnchor point = pinchPoint();
                 endPinch();
                 boundViewState.intervalLines = count;
                 verticalOffsetPx = first * Math.max(1, spectrogramPlotHeightPx(getHeight()) / count);
-                updateViewport();
+                updateViewport(point);
                 syncViewportToViewState();
                 invalidate();
                 return;
@@ -779,17 +865,20 @@ public class AtomSpectraSpectrogramView extends View {
                     : spectrumBinning;
             int limit = (int) Math.min(SpectrogramUIViewState.MAX_SBIN, Math.max(fit, current));
             int next = Math.max(1, Math.min(limit, Math.round(current/pinchFactor)));
+            TimeAnchor point = pinchPoint();
             if (next == current) {
                 if (!cachedPitch && manual > 0 && pinchFactor < 1) {
                     SelectionBound anchor = captureViewportCenterAnchor();
                     boundViewState.clearIntervalZoom();
-                    centerOn(anchor);
+                    if (point == null) centerOn(anchor);
                 }
-                endPinch();
+                finishAtCurrentScale(point);
                 return;
             }
             long focus;
-            if (fileGestures() && gapsMeta.isEmpty() && snapshot.rowCount() < snapshot.totalRows()
+            if (point != null) {
+                focus = point.center(snapshot.totalRows(), lines, next);
+            } else if (fileGestures() && gapsMeta.isEmpty() && snapshot.rowCount() < snapshot.totalRows()
                     && (manual == 0 || cachedPitch) && !canReplayZoomTouch(next)) {
                 // Clamp the preview to the loaded page, but the final goal to the file.
                 long center = snapshot.globalRow(captureViewportCenterAnchor());
@@ -802,8 +891,15 @@ public class AtomSpectraSpectrogramView extends View {
             }
             predictedTimeBin = pinchFactor > 1 ? Math.round(next / pinchFactor) : 0;
             endPinch();
-            stateChangedListener.onTimePinch(next, focus, next > current && next == fit);
+            stateChangedListener.onTimePinch(next, focus, next > current && next == fit, point);
         }
+    }
+
+    private void finishAtCurrentScale(TimeAnchor point) {
+        endPinch();
+        if (point == null) return;
+        if (boundViewState.fitTime) boundViewState.fitPoint = point;
+        updateViewport(point);
     }
 
     static int channelGroup(int columns, int visible, float requested) {
@@ -922,7 +1018,7 @@ public class AtomSpectraSpectrogramView extends View {
         default void onViewportChanged() {}
         default void onTimePan(int dy, int overflow) {}
         default void onStopPan() {}
-        default void onTimePinch(int group, long focus, boolean overview) {}
+        default void onTimePinch(int group, long focus, boolean overview, TimeAnchor point) {}
         default void onLivePageExpanded() {}
         default void onChannelPinch(int group, int offset, SpectrogramUIViewState.EnergyRequest request) {}
         default void onColorChanged() {}
@@ -991,7 +1087,9 @@ public class AtomSpectraSpectrogramView extends View {
         if (previewLine != 0 || virtualRowsMeta == null || virtualRowsMeta.length == 0 || visibleStartRow == null || visibleEndRow == null) return null;
         // Taps report actual rows. Only drag handles snap to the nearest row in a gap.
         if (y < PADDING_TOP_PX || y >= spectrogramPlotBottomYpx(getHeight()) || lineHeight <= 0) return null;
-        int index = (int) ((y - PADDING_TOP_PX + snappedVerticalOffsetPx()) / displayLineHeight);
+        float local = y - PADDING_TOP_PX + snappedVerticalOffsetPx();
+        if (local < 0) return null;
+        int index = (int) (local / displayLineHeight);
         if (index >= virtualRowsMeta.length || virtualRowsMeta[index].gapIndex >= 0) return null;
         VirtualRowMeta meta = virtualRowsMeta[index];
         SelectionBound hit = new SelectionBound(meta.segmentIndex, timeBinStart(meta));
@@ -1701,11 +1799,11 @@ public class AtomSpectraSpectrogramView extends View {
 
     // viewState selection must already be shifted to the snapshot (see Snapshot.getSelectionShifts)
     public void renderSpectrogram(AtomSpectraSpectrogramData.Snapshot snapshot, SpectrogramUIViewState viewState, boolean scrollToBottom) {
-        renderSpectrogram(snapshot, viewState, scrollToBottom, null, 0);
+        renderSpectrogram(snapshot, viewState, scrollToBottom, null, 0, null);
     }
 
     void renderSpectrogram(AtomSpectraSpectrogramData.Snapshot snapshot, SpectrogramUIViewState viewState,
-                           boolean scrollToBottom, SelectionBound pageCenter, int carry) {
+                            boolean scrollToBottom, SelectionBound pageCenter, int carry, TimeAnchor point) {
         footerDirty = true;
         int nextChannels = viewState.fitChannels ? 1 : viewState.getCbin(getResources().getConfiguration().orientation);
         boolean reset = this.snapshot == null || this.snapshot.source != snapshot.source || snapshot.rowCount() == 0;
@@ -1813,6 +1911,13 @@ public class AtomSpectraSpectrogramView extends View {
         this.spectrogramMaxCps = viewState.colorCeiling;
 
         if (!sameGrid) buildVirtualRows();
+        // A live append can evict the first row or complete the group under
+        // the fingers. Reproject the original source position on the new grid.
+        if (pinching && pinchStart != null && !sameGrid) {
+            SelectionBound pivot = reset ? null : snapshot.atRow(pinchStart.row);
+            if (pivot == null) endPinch();
+            else pinchIndex = indexOfPoint(pivot, pinchStart);
+        }
 
         double oldMin = minValue, oldMax = maxValue;
         updateColorBounds();
@@ -1825,6 +1930,13 @@ public class AtomSpectraSpectrogramView extends View {
         if (pageCenter != null) {
             restoreViewportCenter(pageCenter);
             verticalOffsetPx += carry;
+        } else if (pinToBottom && viewState.pinchOffset != 0 && !layoutChanged && !reset
+                && snapshot.source != null && snapshot.source.live) {
+            // Only consume the top margin as new rows reach the bottom.
+            // An unrelated repaint must not move the anchored short recording.
+            int capacity = intervalLines();
+            if (capacity == 0) capacity = linesPerScreen();
+            verticalOffsetPx = Math.max(verticalOffsetPx, (virtualRowsMeta.length - capacity) * lineHeight);
         } else if (pinToBottom) {
             // updateViewport computes the actual limit, including stretched time intervals.
             verticalOffsetPx = Integer.MAX_VALUE;
@@ -1832,7 +1944,7 @@ public class AtomSpectraSpectrogramView extends View {
             restoreViewportCenter(viewportCenterAnchor);
         }
 
-        this.updateViewport();
+        updateViewport(point);
         syncViewportToViewState();
         // An appended row can complete the selected group or enable its next arrow.
         if (liveGrowth || pageChanged) ratePlot.refreshCell();
@@ -2147,6 +2259,7 @@ public class AtomSpectraSpectrogramView extends View {
         int bins = segmentsBinData.get(anchor.segmentIndex).size();
         if (bins == 0) return;
         int virtualRow = virtualIndex(anchor);
+        boundViewState.pinchOffset = 0;
 
         int height = previewLine > 0 ? previewLine : selectionLines > 0
                 ? Math.max(1, Math.min(POINT_SIZE_PX, spgViewHeight / selectionLines)) : POINT_SIZE_PX;
@@ -2300,6 +2413,10 @@ public class AtomSpectraSpectrogramView extends View {
     }
 
     private void updateViewport() {
+        updateViewport(null);
+    }
+
+    private void updateViewport(TimeAnchor point) {
         fixedRates = null;
         drawableWindow = false;
         int viewWidth = getWidth();
@@ -2350,6 +2467,32 @@ public class AtomSpectraSpectrogramView extends View {
             lineHeight = Math.max(1, spgViewHeight / interval);
             displayLineHeight = (float) spgViewHeight / interval;
         }
+        // A pinch that reaches the overview still has a pivot. Fit both
+        // sides around it. The explicit "Show full recording" has no pivot.
+        TimeAnchor overview = fit && previewLine == 0 ? boundViewState.fitPoint : null;
+        if (overview != null) {
+            SelectionBound row = snapshot.atRow(overview.row);
+            if (row != null) {
+                float index = indexOfPoint(row, overview);
+                float y = overview.focus * spgViewHeight;
+                if (index > 0) displayLineHeight = Math.min(displayLineHeight, y / index);
+                if (index < virtualRowsCount)
+                    displayLineHeight = Math.min(displayLineHeight, (spgViewHeight - y) / (virtualRowsCount - index));
+                if (displayLineHeight < 1) {
+                    // Keeping the pivot and showing everything would collapse
+                    // several groups into one pixel. Keep the viewport pannable.
+                    point = overview;
+                    overview = boundViewState.fitPoint = null;
+                    boundViewState.fitTime = false;
+                    displayLineHeight = lineHeight = POINT_SIZE_PX;
+                } else {
+                    lineHeight = (int) displayLineHeight;
+                    verticalOffsetPx = Math.round(index * displayLineHeight - y);
+                    boundViewState.pinchOffset = verticalOffsetPx;
+                    point = null;
+                }
+            }
+        }
         int virtualRowHeightPx = lineHeight;
         int colBinWidthPx = POINT_SIZE_PX;
         int maxVirtualRowsInView = interval > 0 ? interval : spgViewHeight / virtualRowHeightPx;
@@ -2359,7 +2502,25 @@ public class AtomSpectraSpectrogramView extends View {
         int totalBinnedSpgHeight = virtualRowsCount * virtualRowHeightPx;
         int logicalHeight = interval > 0 ? interval * lineHeight : spgViewHeight;
         int maxVerticalOffset = Math.max(0, totalBinnedSpgHeight - maxVirtualRowsInView * virtualRowHeightPx);
-        verticalOffsetPx = Math.max(0, Math.min(verticalOffsetPx, maxVerticalOffset));
+        SelectionBound pivot = point == null ? null : snapshot.atRow(point.row);
+        if (pivot != null) {
+            // Use the final grid (including a reused cache level), not the
+            // estimated page center used to schedule the read.
+            float index = indexOfPoint(pivot, point);
+            float y = point.focus * spgViewHeight;
+            verticalOffsetPx = Math.round((index - y / displayLineHeight) * lineHeight);
+            // Integer scrolling and fractional pitches can put a tap just
+            // across a group boundary after rounding the raster offset.
+            int hit = (int) Math.floor((y + Math.round(displayOffset())) / displayLineHeight);
+            verticalOffsetPx += (int) index - hit;
+            boundViewState.pinchOffset = verticalOffsetPx;
+        }
+        int limit = boundViewState.pinchOffset;
+        int min = Math.max(1 - logicalHeight, Math.min(0, limit));
+        int max = Math.min(totalBinnedSpgHeight - 1, Math.max(maxVerticalOffset, limit));
+        verticalOffsetPx = Math.max(min, Math.min(verticalOffsetPx, max));
+        boundViewState.pinchOffset = verticalOffsetPx < 0 || verticalOffsetPx > maxVerticalOffset
+                ? verticalOffsetPx : 0;
 
         int totalBinnedSpgWidth = colBinsCount * colBinWidthPx;
         if (colBinsCount <= maxColBinsInView) {
@@ -2379,6 +2540,11 @@ public class AtomSpectraSpectrogramView extends View {
         int virtualRowStart = Math.max(0, verticalOffsetPx / virtualRowHeightPx);
         int virtualRowEnd = Math.min(virtualRowsCount - 1,
                 (verticalOffsetPx + logicalHeight - 1) / virtualRowHeightPx);
+        if (overview != null) {
+            virtualRowStart = Math.max(0, (int) (verticalOffsetPx / displayLineHeight));
+            virtualRowEnd = Math.min(virtualRowsCount - 1,
+                    (int) Math.ceil((verticalOffsetPx + spgViewHeight) / displayLineHeight) - 1);
+        }
 
         int colBinStart = Math.max(0, horizontalOffsetPx / colBinWidthPx);
         int colBinEnd = Math.min(colBinsCount - 1, colBinStart + maxColBinsInView - 1);
@@ -2667,10 +2833,9 @@ public class AtomSpectraSpectrogramView extends View {
         boolean scaleX = pinchX && pinchFactor != 1;
         float oldHeight = displayLineHeight;
         projectedOffset = displayOffset();
-        if (!pinchX && (pinchFactor != 1 || projectedCenter >= 0)) {
-            float minimum = Math.min(oldHeight, (float)plotHeight/virtualRowsMeta.length);
+        if (!pinchX && (pinchFactor != 1 || projectedCenter >= 0 || pinching && pinchAxisLocked)) {
             float h = shortRecording() && projectedCenter < 0 ? shortRowPitch()
-                    : Math.max(minimum, oldHeight*pinchFactor);
+                    : oldHeight*pinchFactor;
             projectedOffset = Math.round(timeOffset(h));
             displayLineHeight = h;
         }

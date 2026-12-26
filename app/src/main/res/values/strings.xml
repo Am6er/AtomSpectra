@@ -698,7 +698,7 @@
         \t- Use a horizontal pinch to scale the spectrogram horizontally (channel/energy). Take the fingers off the screen to apply a pinch.\n
         \t- Use a vertical pinch to scale the spectrogram vertically (time). Take the fingers off the screen to apply a pinch.\n
         \t- Drag the spectrogram vertically or horizontally. Tap a group to open an original row.\n
-        \t- Choose Time → Show full recording to zoom out. Tap the row range to jump to a row.\n
+        \t- Choose Row grouping → Show full recording to zoom out. Tap the row range to jump to a row.\n
         \t- Tap Color to see the scale limits or fit them to the visible rows.\n
         \t- Use a double tap to select linear, quadratic or logarithmic mode for displaying the value (color) scale of the spectrogram (also in the <annotation foreground="parameter">Scale</annotation> menu).\n
         \t- Hold the spectrogram and drag vertically to select a slice. Use the <annotation foreground="parameter">Palette</annotation> menu to change the colors. See section 8 for slices and baselines.\n

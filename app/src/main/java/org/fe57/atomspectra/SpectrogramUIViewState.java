@@ -42,12 +42,15 @@ public final class SpectrogramUIViewState {
     // A pitch chosen by pinching a short recording can leave empty space.
     // A time range selected by its endpoints must still allow data-level zoom.
     boolean shortPitch;
+    AtomSpectraSpectrogramView.TimeAnchor fitPoint;
 
     // A cached group can have a different pitch from the nominal pinch scale.
     int pinchBin;
 
     void clearIntervalZoom() {
         intervalLines = intervalBin = pinchBin = 0;
+        pinchOffset = 0;
+        fitPoint = null;
         shortPitch = false;
     }
     public volatile boolean backgroundVisible = true;
@@ -101,6 +104,9 @@ public final class SpectrogramUIViewState {
 
     /** Vertical pan in px (not persisted). */
     public volatile int verticalOffsetPx = 0;
+    // At a recording boundary a pinch may leave space above or below the data.
+    // A drag can consume that space but cannot increase it.
+    int pinchOffset;
     /** Horizontal pan in px (not persisted). */
     public volatile int horizontalOffsetPx = 0;
     /** Follow latest rows when pinned to bottom (not persisted). */
@@ -249,6 +255,7 @@ public final class SpectrogramUIViewState {
 
     public void resetVerticalScroll(boolean follow) {
         verticalOffsetPx = 0;
+        pinchOffset = 0;
         autoScroll = follow;
     }
 
