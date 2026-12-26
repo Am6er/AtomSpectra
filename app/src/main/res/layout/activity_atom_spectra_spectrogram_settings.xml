@@ -32,13 +32,15 @@
             <Button android:id="@+id/decAutosaveNameButton" android:layout_width="48dp"
                 android:layout_height="48dp" android:onClick="onClick_spgDeltaDuration_minus"
                 android:text="@string/minus" />
-            <TextView android:id="@+id/spgDeltaDurationText" android:layout_width="0dp"
+            <TextView android:id="@+id/spgDeltaDurationText" android:focusable="true" android:minHeight="48dp" android:layout_width="0dp"
                 android:layout_height="wrap_content" android:layout_weight="1"
                 android:gravity="center" android:textColor="#FFFFFFFF" />
             <Button android:id="@+id/incAutosaveNameButton" android:layout_width="48dp"
                 android:layout_height="48dp" android:onClick="onClick_spgDeltaDuration_plus"
                 android:text="@string/plus" />
         </LinearLayout>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/delta_hint" android:textColor="#C3CBCE" android:padding="8dp" />
         <View android:layout_width="match_parent" android:layout_height="1dp"
             android:layout_marginTop="16dp" android:layout_marginBottom="16dp"
             android:background="#FF404040" />

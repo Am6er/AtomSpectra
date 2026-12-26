@@ -40,7 +40,6 @@
     <string name="water_txt">%1$s.txt</string>
     <string name="water_txt_timed">%1$s %2$s.txt</string>
     <string name="water_reading">%1$s %2$s · %3$s %4$s</string>
-    <string name="water_probe">%1$s · %2$s  ›</string>
     <string name="water_values">%1$s / %2$s</string>
     <string name="water_signal_title">Spectrum slice</string>
     <string name="water_background_title">Background spectrum</string>

@@ -107,6 +107,7 @@ public final class SpectrogramPositionView extends View {
         Context app = getContext().getApplicationContext();
         SpectrogramOverview.worker.execute(() -> {
             try {
+                if (archive.progress >= 0) archive.awaitVerified(token);
                 for (SpectrogramArchive.Part part : archive.snapshot()) {
                     token.check();
                     long count = Math.min(next.total - part.first, part.count);

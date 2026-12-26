@@ -301,15 +301,30 @@ final class SpectrogramOverview {
                     if (part.deferred) {
                         try (SpectrogramReader reader = new SpectrogramReader(part.file, part.version)) {
                             if (reader.rows != part.count) throw new IOException("Recording changed");
-                            // The main display shares its own window cache across all three modes.
-                            // Verify the source without computing a second, unused overview.
-                            bounds = reader.validate(archive.lifetime, 0, n -> {
-                                int value = (int) ((part.first + n) * 100.0 / archive.total);
-                                if (archive.progress != value) {
-                                    archive.progress = value;
-                                    AtomSpectraSpectrogramData.notifyUpdated(c);
+                            // A deferred file needs a full validation scan. Reduce those
+                            // same borrowed rows for the navigator instead of decoding
+                            // the entire stream a third time in the position view.
+                            String key = key(part, reader);
+                            boolean build = !path(c, key).isFile();
+                            try (Cache cache = build ? new Cache(c, key, reader.rows) : null) {
+                                Builder builder = build ? new Builder(reader.rows, cache::add) : null;
+                                if (build) builder.gapBefore = reader.gapBefore();
+                                bounds = reader.validate(archive.lifetime, 0,
+                                        n -> archive.progress = (int) ((part.first + n) * 100.0 / archive.total),
+                                        build ? row -> {
+                                            if (cache.out == null) return;
+                                            try { builder.add(row); }
+                                            catch (IOException overflow) {
+                                                // A summary overflow must not invalidate a readable file.
+                                                cache.close();
+                                            }
+                                        } : null);
+                                if (build && cache.out != null) {
+                                    builder.finish();
+                                    archive.lifetime.check();
+                                    cache.publish();
                                 }
-                            });
+                            }
                             part.verified = bounds;
                             if (bounds.inconsistent)
                                 ToastHelper.showToastOnly(c, c.getString(R.string.spg_bad_times));

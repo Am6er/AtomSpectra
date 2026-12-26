@@ -458,6 +458,8 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             float y = signed && i == 1 ? zero : plotTop + plotHeight * i / 2f;
             canvas.drawLine(plotLeft, y, plotRight, y, paintGrid);
         }
+        String axisUnit = getResources().getString(energies == null ? R.string.spg_channel : R.string.spg_kev);
+        float unitLeft = plotRight - paintText.measureText(axisUnit) - dpToPx(5);
         double low = axisValue(startCh), high = axisValue(endCh);
         if (high > low) {
             double step = niceAxisStep((high - low) / Math.max(2, plotWidth / dpToPx(42)));
@@ -466,14 +468,13 @@ public class AtomSpectraSpectrogramPreviewView extends View {
                 if (value + step == value) break;
                 int idx = channelAt(value, startCh, endCh);
                 float x = plotLeft + plotWidth * (idx - startCh) / (float) Math.max(1, chSpan);
-                if (x > plotRight - dpToPx(25)) continue;
+                if (x + paintText.measureText(formatTick(value)) / 2 > unitLeft) continue;
                 canvas.drawLine(x, plotTop, x, plotBottom, paintGrid);
                 canvas.drawText(formatTick(value), x, plotBottom + paintText.getTextSize() + dpToPx(2), paintText);
             }
         }
         paintText.setTextAlign(Paint.Align.RIGHT);
-        canvas.drawText(getResources().getString(energies == null ? R.string.spg_channel : R.string.spg_kev),
-                plotRight, plotBottom + paintText.getTextSize() + dpToPx(2), paintText);
+        canvas.drawText(axisUnit, plotRight, plotBottom + paintText.getTextSize() + dpToPx(2), paintText);
         canvas.drawLine(plotLeft, plotTop, plotLeft, plotBottom, paintAxis);
         canvas.drawLine(plotLeft, plotBottom, plotRight, plotBottom, paintAxis);
         paintText.setTextAlign(Paint.Align.RIGHT);

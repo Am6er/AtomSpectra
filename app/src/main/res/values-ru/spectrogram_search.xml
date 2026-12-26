@@ -1,11 +1,7 @@
 <resources>
-    <string name="spg_mode">Режим</string>
     <string name="spg_rate_mean">Сред.</string>
     <string name="spg_rate_peak">Пик</string>
     <string name="spg_rate_value">%1$.2f имп/с</string>
-    <string name="spg_rates_show">Показать график справа</string>
-    <string name="spg_rates_hide">Скрыть график справа</string>
-    <string name="spg_visible_peak">Пик на экране</string>
     <string name="spg_clear_bg">Убрать фон</string>
     <string name="spg_window_limit">Запись слишком велика для одного экрана. Выбери участок по номеру строки.</string>
     <string name="search_title">Найти события</string>

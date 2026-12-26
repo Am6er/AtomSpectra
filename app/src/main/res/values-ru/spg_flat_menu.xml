@@ -8,8 +8,6 @@
     <string name="smenu_close">Закрыть запись</string>
     <string name="smenu_follow">К концу записи</string>
     <string name="smenu_slice">Выделить срез</string>
-    <string name="smenu_auto">Авто</string>
-    <string name="smenu_manual">Вручную</string>
     <string name="smenu_energy_value">%1$s–%2$s кэВ</string>
     <string name="smenu_iron">Железо</string>
     <string name="smenu_lime">Лайм</string>
@@ -20,7 +18,6 @@
     <string name="smenu_sqrt">Корень</string>
     <string name="smenu_log">Логарифм</string>
     <string name="smenu_scale">Масштаб</string>
-    <string name="smenu_mean">Среднее</string>
     <string name="smenu_close_question">Закрыть запись?</string>
     <string name="smenu_close_note">Файл останется в папке AtomSpectra.</string>
     <string name="smenu_confirm">Закрыть</string>

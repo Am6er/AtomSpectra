@@ -1,19 +1,16 @@
 <resources>
     <string name="spg_speed">Скорость (м/с)</string>
-    <string name="spg_dose">Мощность дозы (мкЗв/ч)</string>
     <string name="spg_window_rows">Строки %1$,d–%2$,d из %3$,d</string>
     <string name="spg_invalid">Введите допустимый диапазон</string>
     <string name="spg_band">Полоса</string>
     <string name="spg_band_chart">Счёт в диапазоне (имп/с)</string>
     <string name="spg_charts">Графики…</string>
-    <string name="spg_comp">Энергокомпенсированная мощность дозы (мкЗв/ч)</string>
     <string name="spg_alt">Высота (м)</string>
     <string name="spg_provider">Источник координат</string>
     <string name="spg_all">Все каналы</string>
     <string name="spg_pressure">Давление (мм рт. ст.)</string>
     <string name="spg_fix">Время фикса</string>
     <string name="spg_lon">Долгота</string>
-    <string name="spg_duration">Длительность (с)</string>
     <string name="spg_accuracy">Точность координат (м)</string>
     <string name="spg_lat">Широта</string>
     <string name="spg_row">Данные строки</string>

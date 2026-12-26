@@ -1,6 +1,10 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Also inflated as a standalone view in the full-screen comparison dialog. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:background="#202020">
+<LinearLayout
     android:id="@+id/spgControlPanel" android:layout_width="match_parent"
-    android:layout_height="45dp" android:gravity="center_vertical" android:background="#202020">
+    android:layout_height="52dp" android:gravity="center_vertical">
     <androidx.appcompat.widget.AppCompatTextView android:id="@+id/spgSelect" style="@style/WaterRange"
         android:textColor="#FFCC66" android:text="@string/spg_slice" />
     <View android:layout_width="1dp" android:layout_height="match_parent" android:background="#42474B" />
@@ -10,3 +14,14 @@
     <ImageButton android:id="@+id/buttonPreviewToggle" style="@style/WaterButton"
         android:contentDescription="@string/spg_ui_preview" android:src="@drawable/ic_water_chart" />
 </LinearLayout>
+<LinearLayout android:id="@+id/probeBar" android:layout_width="match_parent"
+    android:layout_height="wrap_content" android:minHeight="52dp" android:gravity="center_vertical"
+    android:visibility="gone" android:background="#20272A">
+    <TextView android:id="@+id/probeUp" style="@style/ProbeStep" android:text="@string/probe_up" android:contentDescription="@string/probe_prev" />
+    <TextView android:id="@+id/spgProbe" android:layout_width="0dp" android:layout_weight="1"
+        android:layout_height="wrap_content" android:minHeight="52dp" android:textColor="#F5F6F7"
+        android:textSize="12sp" android:gravity="center" android:focusable="true"
+        android:accessibilityLiveRegion="polite" android:background="?android:attr/selectableItemBackground" />
+    <TextView android:id="@+id/probeDown" style="@style/ProbeStep" android:text="@string/probe_down" android:contentDescription="@string/probe_next" />
+</LinearLayout>
+</FrameLayout>

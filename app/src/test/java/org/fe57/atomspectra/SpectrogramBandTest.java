@@ -4,6 +4,13 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SpectrogramBandTest {
+    @Test public void probeUsesTheSameChannelAsTheCompressedPixel() {
+        float[] row = {Float.NaN, 4, -9, 0, 3, 5, 1};
+        assertEquals(1, AtomSpectraSpectrogramView.peakColumn(row, 0, 2, false));
+        assertEquals(2, AtomSpectraSpectrogramView.peakColumn(row, 0, 2, true));
+        assertEquals(5, AtomSpectraSpectrogramView.peakColumn(row, 1, 2, true));
+    }
+
     @Test public void originalChannelAndFractionalEnergyDoNotIncludeAdjacentChannels() {
         long[] counts = new long[8192];
         counts[8104] = 100;

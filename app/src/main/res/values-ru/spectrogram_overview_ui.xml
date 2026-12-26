@@ -3,7 +3,6 @@
     <string name="event_back">Назад</string>
     <string name="event_interval">%1$s · %2$s</string>
     <string name="event_signal">Исходная</string>
-    <string name="event_change">Изменения</string>
     <string name="event_maxima">Максимумы</string>
     <string name="event_bg">Фон</string>
     <string name="event_bg_default">Начало записи (около 10%)</string>

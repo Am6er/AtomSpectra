@@ -446,8 +446,11 @@ public class SpectrogramNavigationTest {
                     : i == 75 ? MotionEvent.ACTION_POINTER_UP | 256 : i == 76 ? MotionEvent.ACTION_UP
                     : MotionEvent.ACTION_MOVE;
             float span = .075f + .1f * Math.max(0, Math.min(1, (i - 1) / 73f));
-            a.y = (focus - span) * plot.getHeight();
-            b.y = (focus + span) * plot.getHeight();
+            // The focus is relative to the data area. The footer takes a larger
+            // fraction of the view when a previous test left the preview open.
+            int height = plot.spectrogramPlotHeightPx(plot.getHeight());
+            a.y = (focus - span) * height;
+            b.y = (focus + span) * height;
             MotionEvent event = MotionEvent.obtain(start, start + i, action, i == 0 || i == 76 ? 1 : 2,
                     new MotionEvent.PointerProperties[]{p, q}, new MotionEvent.PointerCoords[]{a, b},
                     0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
@@ -668,6 +671,55 @@ public class SpectrogramNavigationTest {
             SystemClock.sleep(30);
         } while (SystemClock.elapsedRealtime() < until);
         assertEquals(total, shown[0]);
+    }
+
+    @Test public void probeTracksTheLastPartialGroupAndStopsAtCalibrationChanges() throws Exception {
+        model.clear();
+        File file = SpectrogramStorage.newRecording(app);
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        int previous = state.sbin;
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 2)) {
+            model.startPart(app, new Spectrum(2), Uri.fromFile(file), "probe", null);
+            for (int i = 0; i < 5; i++) appendRow(writer, i);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                String[] initial = new String[1];
+                screen.onActivity(a -> {
+                    a.applySpectrumBin(4);
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    MotionEvent tap = MotionEvent.obtain(0, 0, MotionEvent.ACTION_UP, plot.plotLeft() + 5, plot.probeY(4), 0);
+                    try { assertTrue(a.onSingleTapConfirmed(tap)); }
+                    finally { tap.recycle(); }
+                    initial[0] = ((android.widget.TextView) a.findViewById(R.id.spgProbe)).getText().toString();
+                    assertFalse(a.findViewById(R.id.probeDown).isEnabled());
+                });
+                appendRow(writer, 5);
+                publishRows(screen);
+                screen.onActivity(a -> {
+                    android.widget.TextView probe = a.findViewById(R.id.spgProbe);
+                    assertTrue(probe.isShown());
+                    assertNotEquals(initial[0], probe.getText().toString());
+                    assertFalse(a.findViewById(R.id.probeDown).isEnabled());
+                });
+                for (int i = 6; i < 9; i++) appendRow(writer, i);
+                publishRows(screen);
+                screen.onActivity(a -> assertTrue(a.findViewById(R.id.probeDown).isEnabled()));
+                for (int i = 9; i < 12; i++) appendRow(writer, i);
+                writer.write(new long[]{12, 1}, 1000000);
+                model.addDelta(new long[]{12, 1}, 1, 12000, new double[]{0, 2}, RowTelemetry.EMPTY);
+                publishRows(screen);
+                screen.onActivity(a -> {
+                    a.findViewById(R.id.probeDown).performClick();
+                    assertTrue(a.findViewById(R.id.probeUp).isEnabled());
+                    assertFalse(a.findViewById(R.id.probeDown).isEnabled());
+                });
+            }
+            writer.complete();
+        } finally {
+            state.setSbin(previous, prefs);
+            model.clear();
+            file.delete();
+        }
     }
 
     @Test public void liveScrollFollowsOnlyWhileLastRowIsVisible() throws Exception {

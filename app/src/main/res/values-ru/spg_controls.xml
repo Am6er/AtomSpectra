@@ -4,7 +4,6 @@
     <string name="spg_new_slice">Выделить срез заново</string>
     <string name="spg_end_sample">Показания в конце группы</string>
     <string name="spg_time">Время</string>
-    <string name="spg_select">Выбор</string>
     <string name="spg_detail">По одной строке</string>
     <string name="spg_group">Строк в группе · %1$d</string>
     <string name="spg_custom">Ввести число…</string>

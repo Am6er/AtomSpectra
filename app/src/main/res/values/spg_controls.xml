@@ -4,7 +4,6 @@
     <string name="spg_new_slice">Draw a new slice</string>
     <string name="spg_end_sample">Telemetry at the end of the group</string>
     <string name="spg_time">Time</string>
-    <string name="spg_select">Select</string>
     <string name="spg_detail">Original rows</string>
     <string name="spg_group">%1$d rows per line</string>
     <string name="spg_custom">Enter value…</string>

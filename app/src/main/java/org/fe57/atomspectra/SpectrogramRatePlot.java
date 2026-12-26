@@ -36,6 +36,29 @@ final class SpectrogramRatePlot {
     private final double[] autoLow = {0, 0}, autoHigh = {1, 1};
     private long probeRow = -1;
     private Runnable dismiss;
+    private int probeColumn = -1;
+
+    boolean matches(long row, int column) {
+        return row == probeRow && column == probeColumn;
+    }
+
+    boolean inspecting() { return probeColumn >= 0; }
+
+    interface Refresh { void show(AtomSpectraSpectrogramView.SelectionBound row); }
+    private Refresh refresh;
+
+    void refreshCell() {
+        if (refresh == null) return;
+        AtomSpectraSpectrogramView.SelectionBound row = plot.getSnapshot().atRow(probeRow);
+        if (row == null || plot.probeY(probeRow) < 0) clearPoint();
+        else refresh.show(row);
+    }
+
+    void markCell(AtomSpectraSpectrogramView.SelectionBound row, int column, Refresh refresh, Runnable onDismiss) {
+        mark(row, onDismiss);
+        probeColumn = column;
+        this.refresh = refresh;
+    }
     private String stamp;
     private final String[] samples = new String[2];
     private final Runnable clear = this::clearPoint;
@@ -144,6 +167,8 @@ final class SpectrogramRatePlot {
         if (probeRow < 0) return;
         plot.removeCallbacks(clear);
         probeRow = -1;
+        probeColumn = -1;
+        refresh = null;
         if (dismiss != null) dismiss.run();
         dismiss = null;
         plot.invalidate();
@@ -153,7 +178,7 @@ final class SpectrogramRatePlot {
         clearPoint();
         probeRow = plot.getSnapshot().globalRow(row);
         dismiss = onDismiss;
-        plot.postDelayed(clear, 4000);
+        if (onDismiss == null) plot.postDelayed(clear, 4000);
         plot.invalidate();
     }
 
@@ -329,6 +354,7 @@ final class SpectrogramRatePlot {
         pen.setColor(0xefffffff);
         pen.setStrokeWidth(d);
         c.drawLine(plot.plotLeft(),probeY,plot.getWidth(),probeY,pen);
+        if (probeColumn >= 0) plot.drawProbeColumn(c, pen, probeColumn, probeY);
         if (dismiss != null || width == 0) return;
         float y = probeY > (bottom+top)/2f ? top+6*d : bottom-36*d;
         pen.setTextSize(12*d);

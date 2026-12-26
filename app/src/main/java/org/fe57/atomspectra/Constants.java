@@ -61,7 +61,7 @@ public class Constants {
     public static String[] LOCALES_ID = {"", "ru", "en"};
     public static final int SPG_DELTA_DURATION_MIN = 5;                                                                          //minimal delta between auto saves
     public static final int SPG_DELTA_DURATION_MAX = 60;                                                                     //maximum delta between auto saves
-    public static final int SPG_INTERVAL_DEFAULT = 0;
+    public static final int SPG_INTERVAL_DEFAULT = 10;
     public static final boolean SPG_MIDNIGHT_RESET_DEFAULT = false;
     public static final boolean ADD_GPS_TO_FILES_DEFAULT = true;                                                        //add GPS coordinates to files by default
     public static final boolean SEND_DATA_TO_ATOMSWIFT_DEFAULT = false;

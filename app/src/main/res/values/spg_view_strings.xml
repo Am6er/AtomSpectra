@@ -1,19 +1,16 @@
 <resources>
     <string name="spg_speed">Speed (m/s)</string>
-    <string name="spg_dose">Dose rate (μSv/h)</string>
     <string name="spg_window_rows">Rows %1$,d–%2$,d of %3$,d</string>
     <string name="spg_invalid">Enter a valid range</string>
     <string name="spg_band">Band</string>
     <string name="spg_band_chart">Count rate in a band (cps)</string>
     <string name="spg_charts">Charts…</string>
-    <string name="spg_comp">Energy-compensated dose rate (μSv/h)</string>
     <string name="spg_alt">Altitude (m)</string>
     <string name="spg_provider">Location source</string>
     <string name="spg_all">All channels</string>
     <string name="spg_pressure">Pressure (mmHg)</string>
     <string name="spg_fix">Fix time</string>
     <string name="spg_lon">Longitude</string>
-    <string name="spg_duration">Duration (s)</string>
     <string name="spg_accuracy">Position accuracy (m)</string>
     <string name="spg_lat">Latitude</string>
     <string name="spg_row">Row details</string>

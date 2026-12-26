@@ -26,7 +26,7 @@ final class SpectrogramDisplay {
     private SpectrogramArchive source;
     private long loadingFirst, loadingLast;
 
-    private final int[] modes = {R.string.event_signal, R.string.event_change, R.string.event_maxima};
+    private final int[] modes = {R.string.event_signal, R.string.display_diff, R.string.event_maxima};
 
     SpectrogramDisplay(AtomSpectraSpectrogram activity, AtomSpectraSpectrogramView plot,
                        SpectrogramSelectionPreview preview, Runnable refresh) {
@@ -42,39 +42,30 @@ final class SpectrogramDisplay {
     }
     private int dp(int value) { return Math.round(value * activity.getResources().getDisplayMetrics().density); }
 
-    void options() {
+    int modeLabel() { return modes[state.projection.mode]; }
+
+    void addModes(SpectrogramSheet sheet) {
         Snapshot page = plot.getSnapshot();
         if (page == null || page.source == null || page.totalRows() == 0) return;
         plot.stopMotion();
         plot.cancelSlice();
-        String[] actions = {str(modes[0]), str(modes[1]), str(modes[2]),
-                str(state.chartMask == SpectrogramChartsView.RATES ? R.string.spg_rates_hide : R.string.spg_rates_show),
-                str(R.string.spg_visible_peak)};
-        actions[state.projection.mode] += "   ✓";
-        double peak = plot.visiblePeakRate();
-        if (peak >= 0) actions[4] += " · " + str(R.string.spg_rate_value, peak);
-        new AlertDialog.Builder(activity).setTitle(R.string.spg_mode)
-                .setItems(actions, (d, i) -> {
-                    if (plot.getSnapshot().source != page.source) return;
-                    switch (i) {
-                        case 0: change(SpectrogramProjection.ORIGINAL); break;
-                        case 1:
-                            state.wantDifference = true;
-                            if (!state.bgSelected) defaultBackground();
-                            else { showBackground(); refresh.run(); }
-                            break;
-                        case 2: change(SpectrogramProjection.PEAKS); break;
-                        case 3:
-                            plot.rates().charts.select(state.chartMask == SpectrogramChartsView.RATES
-                                    ? 0 : SpectrogramChartsView.RATES);
-                            break;
-                        case 4:
-                            long row = plot.visiblePeak();
-                            if (row >= 0) activity.openPeak(row);
-                            else ToastHelper.showToastOnly(activity, str(R.string.event_no_data));
-                            break;
-                    }
-                }).setNegativeButton(android.R.string.cancel, null).show();
+        sheet.note(str(R.string.display_values));
+        for (int i = 0; i < modes.length; i++) {
+            int mode = i;
+            TextView option = sheet.option(modes[i], () -> {
+                if (plot.getSnapshot() == null || plot.getSnapshot().source != page.source) return;
+                if (mode == 1) {
+                    state.wantDifference = true;
+                    if (!state.bgSelected) defaultBackground();
+                    else { showBackground(); refresh.run(); }
+                } else change(mode == 0 ? SpectrogramProjection.ORIGINAL : SpectrogramProjection.PEAKS);
+            });
+            if (i == state.projection.mode) {
+                option.append("   ✓");
+                option.setTextColor(0xff68e0ea);
+                option.setSelected(true);
+            }
+        }
     }
 
     void chooseRegion(boolean bg) {

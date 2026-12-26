@@ -1,0 +1,17 @@
+<resources>
+    <string name="probe_up" translatable="false">↑</string>
+    <string name="probe_down" translatable="false">↓</string>
+    <string name="probe_caption" translatable="false">%1$s · %2$s\n%3$s  ›</string>
+    <string name="spg_dropdown" translatable="false">%1$s  ▾</string>
+    <string name="delta_caption" translatable="false">%1$s\n%2$s</string>
+    <style name="ProbeStep">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:textSize">22sp</item>
+        <item name="android:textColor">#68E0EA</item>
+        <item name="android:focusable">true</item>
+        <item name="android:background">?android:attr/selectableItemBackground</item>
+    </style>
+</resources>

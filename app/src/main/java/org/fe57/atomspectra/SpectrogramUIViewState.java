@@ -27,6 +27,16 @@ public final class SpectrogramUIViewState {
     public volatile int cbinLandscape = DEFAULT_CBIN_LANDSCAPE;
     public volatile boolean previewVisible;
     boolean fitTime, fitChannels = true;
+    static final class EnergyRequest {
+        final double low, high;
+        final double[] calibration;
+        EnergyRequest(double low, double high, double[] calibration) {
+            this.low = low;
+            this.high = high;
+            this.calibration = calibration;
+        }
+    }
+    EnergyRequest energyRequest;
     // Explicit time windows can be shorter than a screen of ungrouped rows.
     int intervalLines, intervalBin;
 
@@ -203,6 +213,7 @@ public final class SpectrogramUIViewState {
     public void onNewRecording(String newRecordingId) {
         recordingId = newRecordingId != null ? newRecordingId : "";
         sbin = 1;
+        energyRequest = null;
         fitTime = fitChannels = true;
         clearIntervalZoom();
         band = SpectrogramBand.FULL;

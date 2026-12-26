@@ -58,6 +58,8 @@ final class SpectrogramRecorder {
     static final String EARLY_SYNC = "aswf-early-sync";
     private double bytesPerSecond;
     private String seriesId;
+    // Owned by the writer queue. A pause only joins the view, never the counter baseline.
+    private File pausedTail;
     private File resumeFile;
     private SpectrogramStorage.ReadLease resumeLease;
     private boolean interrupted;
@@ -81,6 +83,7 @@ final class SpectrogramRecorder {
         queued = true;
         enqueue(() -> {
             releaseResume();
+            pausedTail = null;
             resumeLease = lease;
             resumeFile = file;
             seriesId = SpectrogramCatalog.id(context, file);
@@ -214,14 +217,26 @@ final class SpectrogramRecorder {
         enqueue(tail);
     }
 
-    synchronized void boundary(boolean clear) {
-        if (worker.isShutdown() || (!queued && !clear)) return;
+    synchronized void forgetPause() {
+        if (!worker.isShutdown()) enqueue(() -> pausedTail = null);
+    }
+
+    void boundary(boolean clear) { boundary(clear, false); }
+
+    synchronized void boundary(boolean clear, boolean pause) {
+        if (worker.isShutdown()) return;
+        if (!queued && !clear) {
+            if (!pause) forgetPause();
+            return;
+        }
         queued = false;
         tail = null;
         lastSubmitted = null;
         long nextGeneration = ++generation;
         enqueue(() -> {
+            File previous = file;
             closeFile();
+            pausedTail = pause && !clear && !failed && seriesId != null ? previous : null;
             seriesId = null;
             releaseResume();
             interrupted = false;
@@ -384,7 +399,9 @@ final class SpectrogramRecorder {
             uri = Uri.fromFile(file);
             base = next;
             latest = frame;
-            AtomSpectraSpectrogramData.instance.startPart(context, next, uri, detector, seriesId);
+            File previous = pausedTail;
+            pausedTail = null;
+            AtomSpectraSpectrogramData.instance.startPart(context, next, uri, detector, seriesId, previous);
             seriesId = SpectrogramCatalog.id(context, file);
             confirmedRows = 0;
             lastSize = file.length();

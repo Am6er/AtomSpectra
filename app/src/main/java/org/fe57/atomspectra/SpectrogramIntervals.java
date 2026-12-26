@@ -6,7 +6,11 @@ import android.widget.TextView;
 
 import java.io.File;
 import java.io.IOException;
-import java.text.ParsePosition;
+import android.app.DatePickerDialog;
+import android.app.TimePickerDialog;
+import android.view.View;
+import android.widget.LinearLayout;
+import java.util.Calendar;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -179,11 +183,74 @@ final class SpectrogramIntervals {
         return true;
     }
 
-    private static long parse(String value, SimpleDateFormat format) {
-        ParsePosition pos = new ParsePosition(0);
-        Date d = format.parse(value,pos);
-        if (d == null || pos.getIndex()!=value.length()) throw new IllegalArgumentException();
-        return d.getTime();
+    private final class Boundary {
+        final EditText input;
+        final boolean clock;
+        final long initial;
+        final String original;
+        long day;
+        Runnable changed;
+
+        Boundary(SpectrogramSheet sheet, int title, boolean clock, boolean dates, long initial, long row) {
+            this.clock = clock;
+            this.day = this.initial = initial;
+            original = clock ? SpectrogramTime.clock(initial) : Long.toString(row + 1);
+            input = sheet.field(title, original, clock ? InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS : InputType.TYPE_CLASS_NUMBER);
+            if (!clock) return;
+            LinearLayout container = (LinearLayout) input.getParent();
+            TextView time = sheet.text("◷", 25);
+            time.setContentDescription(activity.getString(R.string.time_pick, activity.getString(title)));
+            time.setTextColor(0xff68e0ea);
+            time.setGravity(android.view.Gravity.CENTER);
+            time.setFocusable(true);
+            container.addView(time, sheet.dp(48), sheet.dp(48));
+            time.setOnClickListener(v -> {
+                Calendar date = Calendar.getInstance();
+                try { date.setTimeInMillis(value()); }
+                catch (IllegalArgumentException ex) { date.setTimeInMillis(day); }
+                new TimePickerDialog(activity, (picker, h, m) ->
+                        input.setText(String.format(Locale.US, "%02d:%02d", h, m)),
+                        date.get(Calendar.HOUR_OF_DAY), date.get(Calendar.MINUTE), true).show();
+            });
+            if (dates) {
+                SimpleDateFormat fmt = new SimpleDateFormat("dd.MM.yyyy", Locale.getDefault());
+                TextView pick = sheet.note(fmt.format(new Date(day)) + "  ▾");
+                pick.setTextColor(0xff68e0ea);
+                pick.setMinimumHeight(sheet.dp(44));
+                pick.setFocusable(true);
+                pick.setOnClickListener(v -> {
+                    Calendar date = Calendar.getInstance();
+                    date.setTimeInMillis(day);
+                    new DatePickerDialog(activity, (picker, year, month, d) -> {
+                        date.set(year, month, d, 12, 0, 0);
+                        day = date.getTimeInMillis();
+                        pick.setText(activity.getString(R.string.spg_dropdown, fmt.format(new Date(day))));
+                        if (changed != null) changed.run();
+                    }, date.get(Calendar.YEAR), date.get(Calendar.MONTH), date.get(Calendar.DAY_OF_MONTH)).show();
+                });
+            }
+        }
+
+        long value() {
+            String text = input.getText().toString().trim();
+            if (clock) return day == initial && original.equals(text) ? initial : SpectrogramTime.parse(day, text);
+            long row = Long.parseLong(text);
+            if (row <= 0) throw new IllegalArgumentException();
+            return row - 1;
+        }
+
+        Long checked(long min, long max, String bounds) {
+            input.setError(null);
+            try {
+                long n = value();
+                if (n >= min && n <= max) return n;
+                input.setError(bounds);
+            } catch (IllegalArgumentException e) {
+                input.setError(activity.getString(clock ? R.string.time_bad : R.string.spg_bad_range));
+            }
+            return null;
+        }
     }
 
     private void dialog(SpectrogramArchive source, int serial, boolean viewport, boolean bg,
@@ -194,19 +261,32 @@ final class SpectrogramIntervals {
         String date = day.format(new Date(t[0]));
         boolean sameDay = date.equals(day.format(new Date(t[1])));
         boolean clock = hasOrderedTimes(source) && t[0]!=0 && t[1]>t[0] && t[2]!=0 && t[3]>=t[2];
-        String precision = t[0]%1000 != 0 || t[1]%1000 != 0 || t[2]%1000 != 0 || t[3]%1000 != 0 ? "HH:mm:ss.SSS"
-                : t[0]%60000 != 0 || t[1]%60000 != 0 || t[2]%60000 != 0 || t[3]%60000 != 0 ? "HH:mm:ss" : "HH:mm";
-        SimpleDateFormat fmt = new SimpleDateFormat((sameDay ? "" : "dd.MM.yyyy ") + precision,Locale.getDefault());
-        SimpleDateFormat full = new SimpleDateFormat("dd.MM.yyyy " + precision,Locale.getDefault());
-        full.setLenient(false);
-        String prefix = sameDay ? date + " " : "";
-        sheet.note(clock ? (sameDay ? date+" · " : "") + fmt.format(new Date(t[0])) + " – " + fmt.format(new Date(t[1]))
-                : activity.getString(R.string.water_date_missing) + " 1–" + source.total);
-        int type = clock ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) : InputType.TYPE_CLASS_NUMBER;
-        String start = clock ? fmt.format(new Date(t[2])) : Long.toString(from+1);
-        String end = clock ? fmt.format(new Date(t[3])) : Long.toString(to+1);
-        EditText lo = sheet.field(R.string.water_from,start,type);
-        EditText hi = sheet.field(R.string.water_to,end,type);
+        String prefix = sameDay ? "" : date + " ";
+        String suffix = sameDay ? "" : day.format(new Date(t[1])) + " ";
+        String bounds = clock ? activity.getString(R.string.time_bounds,
+                prefix + SpectrogramTime.clock(t[0]), suffix + SpectrogramTime.clock(t[1]))
+                : activity.getString(R.string.water_date_missing) + " 1–" + source.total;
+        sheet.note((clock && sameDay ? date + " · " : "") + bounds);
+        Boundary lo = new Boundary(sheet, R.string.water_from, clock, !sameDay, t[2], from);
+        Boundary hi = new Boundary(sheet, R.string.water_to, clock, !sameDay, t[3], to);
+        TextView status = sheet.note("");
+        Runnable refresh = () -> {
+            status.setText("");
+            if (clock) try {
+                long length = hi.value() - lo.value();
+                if (length > 0) status.setText(activity.getString(R.string.time_length, SpectrogramTime.length(length)));
+            } catch (IllegalArgumentException ignored) { /* Validate on Apply. */ }
+            status.setTextColor(0xffc1cacd);
+        };
+        lo.changed = hi.changed = refresh;
+        android.text.TextWatcher watch = new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) { refresh.run(); }
+            public void afterTextChanged(android.text.Editable s) {}
+        };
+        lo.input.addTextChangedListener(watch);
+        hi.input.addTextChangedListener(watch);
+        refresh.run();
         if (!viewport) {
             if (selected) sheet.option(R.string.water_show,() -> navigator.reveal(from,to));
             sheet.option(R.string.water_draw,() -> {
@@ -218,30 +298,39 @@ final class SpectrogramIntervals {
         sheet.cancelButton();
         if (viewport) sheet.action(R.string.water_all,() -> { sheet.dismiss(); navigator.fitRecording(); });
         sheet.accept(viewport ? android.R.string.ok : R.string.water_apply,() -> {
-            String left = lo.getText().toString().trim(), right = hi.getText().toString().trim();
-            try {
-                long x = clock ? parse(prefix+left,full) : Long.parseLong(left)-1;
-                long y = clock ? parse(prefix+right,full) : Long.parseLong(right)-1;
-                if (clock ? x<t[0] || y>t[1] || x>=y : x<0 || y>=source.total || x>y)
-                    throw new IllegalArgumentException();
-                worker.execute(() -> {
-                    long first=-1,last=-1;
-                    try {
-                        first = !clock ? x : left.equals(start) ? from : find(source,x,true);
-                        last = !clock ? y : right.equals(end) ? to : find(source,y,false);
-                    } catch (IOException ignored) { first=-1; }
-                    final long a=first,b=last;
-                    activity.runOnUiThread(() -> {
-                        if (!valid(source,serial) || !sheet.isShowing()) return;
-                        if (a<0 || b<a || b>=source.total) {
-                            hi.setError(activity.getString(R.string.water_interval_error));
-                            return;
-                        }
-                        sheet.dismiss();
-                        apply.run(a,b);
-                    });
+            long min = clock ? t[0] : 0, max = clock ? t[1] : source.total - 1;
+            Long x = lo.checked(min, max, bounds), y = hi.checked(min, max, bounds);
+            status.setTextColor(0xffff9a90);
+            if (x == null || y == null) {
+                status.setText("");
+                (x == null ? lo : hi).input.requestFocus();
+                return;
+            }
+            if (clock ? x >= y : x > y) {
+                status.setText(clock ? R.string.time_order : R.string.row_order);
+                return;
+            }
+            worker.execute(() -> {
+                long first = -1, last = -1;
+                boolean failed = false;
+                try {
+                    first = !clock ? x : x == t[2] ? from : find(source, x, true);
+                    last = !clock ? y : y == t[3] ? to : find(source, y, false);
+                } catch (IOException e) { failed = true; }
+                final long a = first, b = last;
+                final boolean error = failed;
+                activity.runOnUiThread(() -> {
+                    if (!valid(source, serial) || !sheet.isShowing()) return;
+                    try { if (x != lo.value() || y != hi.value()) return; }
+                    catch (IllegalArgumentException ignored) { return; }
+                    if (error || a < 0 || b < a || b >= source.total) {
+                        status.setText(error ? R.string.time_read : R.string.water_interval_error);
+                        return;
+                    }
+                    sheet.dismiss();
+                    apply.run(a, b);
                 });
-            } catch (IllegalArgumentException ex) { hi.setError(activity.getString(R.string.spg_bad_range)); }
+            });
         });
         sheet.show();
     }

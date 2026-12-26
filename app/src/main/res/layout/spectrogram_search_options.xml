@@ -4,6 +4,10 @@
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
         android:orientation="vertical" android:paddingLeft="16dp"
         android:paddingRight="16dp" android:paddingBottom="16dp">
+        <TextView android:id="@+id/searchPeakRate" style="@style/SpgLink"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:minHeight="48dp" android:gravity="center_vertical" android:padding="6dp"
+            android:focusable="true" android:background="?android:attr/selectableItemBackground" />
         <TextView style="@style/SearchHeading" android:text="@string/search_types" />
         <CheckBox android:id="@+id/searchBursts" style="@style/SearchChoice" android:text="@string/search_bursts" />
         <TextView style="@style/SearchHint" android:text="@string/search_fast_hint" />

@@ -142,6 +142,85 @@ public class SpectrogramEventsTest {
         }
     }
 
+    private void fields(View root, java.util.List<android.widget.EditText> result) {
+        if (root instanceof android.widget.EditText) result.add((android.widget.EditText) root);
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) fields(group.getChildAt(i), result);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void timeDialogChecksTheActualFieldAndAcceptsMinutes() throws Exception {
+        File file = new File(app.getCacheDir(), "clock-" + System.nanoTime() + ".aswf");
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        model.clear();
+        try {
+            java.util.Calendar day = java.util.Calendar.getInstance();
+            day.clear();
+            day.set(2026, 11, 25, 22, 39, 0);
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+                for (int i = 0; i < 180; i++) {
+                    long end = day.getTimeInMillis() + 1000L * (i + 1);
+                    writer.write(aswf8.Spectrum.of(end * 10000L, 1000000, 1, i, 0,
+                            new long[]{1, 2, 0}, null, java.util.Collections.emptyMap()));
+                }
+                writer.complete();
+            }
+            CancellationToken token = new CancellationToken();
+            SpectrogramArchive archive = new SpectrogramArchive();
+            archive.append(new SpectrogramArchive.Part(file, 8, token));
+            model.replace(archive.window(0, 180, token, p -> {}), archive, 0);
+            SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+            state.onNewRecording(archive.id);
+            state.fitTime = false;
+            state.setSbin(1, PrefHelper.getASSharedPreferences(app));
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                AtomicReference<String> apply = new AtomicReference<>();
+                screen.onActivity(a -> {
+                    apply.set(a.getString(R.string.water_apply));
+                    a.editRegion(false);
+                });
+                java.util.List<android.widget.EditText> inputs = new java.util.ArrayList<>();
+                long deadline = SystemClock.elapsedRealtime() + 5000;
+                do {
+                    instrumentation.runOnMainSync(() -> {
+                        inputs.clear();
+                        for (View root : WindowInspector.getGlobalWindowViews()) fields(root, inputs);
+                    });
+                    if (inputs.size() == 2) break;
+                    SystemClock.sleep(30);
+                } while (SystemClock.elapsedRealtime() < deadline);
+                assertEquals(2, inputs.size());
+                instrumentation.runOnMainSync(() -> {
+                    inputs.get(0).setText("22:99");
+                    inputs.get(1).setText("22:41:15");
+                });
+                click(apply.get());
+                instrumentation.runOnMainSync(() -> {
+                    assertNotNull(inputs.get(0).getError());
+                    assertNull(inputs.get(1).getError());
+                    inputs.get(0).setText("22:40");
+                });
+                click(apply.get());
+                deadline = SystemClock.elapsedRealtime() + 5000;
+                do {
+                    instrumentation.waitForIdleSync();
+                    if (state.fgSelected) break;
+                    SystemClock.sleep(30);
+                } while (SystemClock.elapsedRealtime() < deadline);
+                screen.onActivity(a -> {
+                    assertTrue(state.fgSelected);
+                    assertEquals(60, model.takeSnapshot().globalRow(state.fgLeftBound));
+                    assertEquals(134, model.takeSnapshot().globalRow(state.fgRightBound));
+                });
+            }
+        } finally {
+            model.clear();
+            file.delete();
+        }
+    }
+
     private View find(View view, String label) {
         if (view instanceof TextView && ((TextView) view).getText().toString().startsWith(label)
                 && view.isEnabled() && view.isShown() && view.getWidth() > 0) return view;
@@ -294,6 +373,12 @@ public class SpectrogramEventsTest {
                 Context ui = localized.get();
                 String fit = ui.getString(R.string.spv_fit);
                 checkComparison(fit, false, true);
+                instrumentation.runOnMainSync(() -> {
+                    java.util.List<View> windows = WindowInspector.getGlobalWindowViews();
+                    View both = find(windows.get(windows.size() - 1), ui.getString(R.string.spv_both));
+                    assertNotNull(both);
+                    if (((TextView) both).getText().toString().contains("▾")) both.performClick();
+                });
                 click(ui.getString(R.string.spv_difference));
                 checkComparison(fit, true, false);
                 screen.recreate();
@@ -473,17 +558,20 @@ public class SpectrogramEventsTest {
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
                     assertSame(SpectrogramProjection.PEAKS, state.projection);
                     plot.centerOn(plot.getSnapshot().atRow(3333));
-                    a.showDisplayOptions();
+                    plot.rates().charts.choose(a, () -> fail("band editor"));
                 });
-                click(ui.getString(R.string.spg_rates_show));
+                String[] labels = ui.getResources().getStringArray(R.array.side_names);
+                click(labels[SpectrogramChartsView.ALL]);
+                click(labels[SpectrogramChartsView.PEAK]);
+                click(ui.getString(R.string.water_done));
                 screen.recreate();
                 screen.onActivity(a -> {
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
                     assertEquals(SpectrogramChartsView.RATES, state.chartMask);
                     assertEquals(3333, plot.visiblePeak());
-                    a.showDisplayOptions();
+                    a.findViewById(R.id.spgSearch).performClick();
                 });
-                click(ui.getString(R.string.spg_visible_peak));
+                click(ui.getString(R.string.search_peak_rate, ""));
                 instrumentation.waitForIdleSync();
                 screen.onActivity(a -> {
                     assertTrue(state.fgSelected);

@@ -98,6 +98,7 @@ public class AtomSpectraService extends Service {
     private int skippedIncompleteHistogramCount = 0;
 
     private static volatile int spgInterval = 0;
+    static volatile boolean spectrogramWriteFailed;
     private static volatile boolean spgMidnightReset = false;
     // true while the last spectrogram segment is still being appended to
     private static volatile boolean spgRecordingActive = false;
@@ -526,7 +527,7 @@ public class AtomSpectraService extends Service {
             }
         }
         SearchFSM = sp.getInt(Constants.CONFIG.CONF_SEARCH_MODE, 0);
-        spgInterval = sp.getInt(Constants.CONFIG.CONF_SPG_DELTA_DURATION, Constants.SPG_INTERVAL_DEFAULT);
+        spgInterval = SpectrogramIntervalSetting.read(sp);
         spgMidnightReset = sp.getBoolean(Constants.CONFIG.CONF_SPG_MIDNIGHT_RESET, Constants.SPG_MIDNIGHT_RESET_DEFAULT);
         // --- interval search
         boolean intervalSearchAlarmEnabledPrev = intervalSearchAlarmEnabled;
@@ -912,6 +913,7 @@ public class AtomSpectraService extends Service {
     }
 
     private void closeSources() {
+        if (spectrogramRecorder != null) spectrogramRecorder.forgetPause();
         SpectrumSource active;
         synchronized (inputSync) {
             active = activeSource;
@@ -1881,7 +1883,7 @@ public class AtomSpectraService extends Service {
             if (Constants.ACTION.ACTION_STOP_RECORDING.equals(action)) {
                 if (refuseWhileRecovering()) return;
                 if (deviceState() != DeviceState.BUSY) {
-                    startStopRecording(false);
+                    startStopRecording(false, true);
                 }
                 return;
             }
@@ -2235,7 +2237,11 @@ public class AtomSpectraService extends Service {
 
     // starts/stops data collecting: updates the recording state and commands the active source
     private void startStopRecording(boolean recording) {
-        setRecordingState(recording);
+        startStopRecording(recording, false);
+    }
+
+    private void startStopRecording(boolean recording, boolean pause) {
+        setRecordingState(recording, pause);
 
         synchronized (inputSync) {
             if (activeSource != null) {
@@ -2252,6 +2258,10 @@ public class AtomSpectraService extends Service {
 
     // updates the recording state and everything derived from it, without commanding the source
     private void setRecordingState(boolean recording) {
+        setRecordingState(recording, false);
+    }
+
+    private void setRecordingState(boolean recording, boolean pause) {
         recoveryCancelledByStop = !recording;
         if (!recording) recoveryPending = false;
         if (recording != is_recording) {
@@ -2275,7 +2285,7 @@ public class AtomSpectraService extends Service {
             resetSpectrumChangeWindow();
             resetRecordingSuspendedStatus(false);
             stopIntervalSearchAlarmTimer();
-            completeSpectrogramRecording();
+            completeSpectrogramRecording(pause);
             SpectrumData.instance.foreground.updateComments();
         }
 
@@ -2631,6 +2641,7 @@ public class AtomSpectraService extends Service {
             Context app = getApplicationContext();
             spectrogramRecorder = new SpectrogramRecorder(this, new SpectrogramRecorder.Listener() {
                 public void opened() {
+                    spectrogramWriteFailed = false;
                     spgRecordingActive = true;
                     spectrogramConfirmedAt = 0;
                     ToastHelper.showToastAndLog(app, LogTag.SERVICE, app.getString(R.string.log_spg_autosave_start));
@@ -2648,6 +2659,8 @@ public class AtomSpectraService extends Service {
                     postToInputThread(AtomSpectraService.this::refreshServiceNotification);
                 }
                 public void failed(Exception e) {
+                    spectrogramWriteFailed = true;
+                    AtomSpectraSpectrogramData.notifyUpdated(app);
                     postToInputThread(() -> {
                         if (recordingPressure != null && !spectrogramRecorder.acceptingFrames())
                             recordingPressure.stop();
@@ -2700,10 +2713,14 @@ public class AtomSpectraService extends Service {
     }
 
     private void completeSpectrogramRecording() {
+        completeSpectrogramRecording(false);
+    }
+
+    private void completeSpectrogramRecording(boolean pause) {
         cancelResume();
         if (recordingPressure != null) recordingPressure.stop();
         if (spectrogramRecorder != null) {
-            spectrogramRecorder.boundary(false);
+            spectrogramRecorder.boundary(false, pause);
         }
     }
     private void clearSpectrogramAfterFrames() {

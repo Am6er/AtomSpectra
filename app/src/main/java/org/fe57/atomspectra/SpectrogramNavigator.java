@@ -13,6 +13,7 @@ final class SpectrogramNavigator {
     private final Runnable refresh;
     private final AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
     private final View panel, progress;
+    private final android.widget.TextView overviewStatus;
     private final SpectrogramPositionView location;
     private final View previousButton, nextButton;
     private final SpectrogramWindowLoader worker = new SpectrogramWindowLoader();
@@ -34,6 +35,7 @@ final class SpectrogramNavigator {
         this.refresh = refresh;
         panel = activity.findViewById(R.id.spgNavigation);
         progress = activity.findViewById(R.id.spgReading);
+        overviewStatus = activity.findViewById(R.id.spgOverviewStatus);
         location = activity.findViewById(R.id.spgLocation);
         location.setOnClickListener(v -> activity.viewTime());
         location.onSeek(row -> {
@@ -63,7 +65,6 @@ final class SpectrogramNavigator {
         archive = next;
         location.bind(next);
         if (opened && archive != null && !archive.live && SpectrogramUIViewState.instance.fitTime) {
-            if (snapshot.rowCount() < archive.total) plot.setReading(true);
             plot.post(() -> {
                 if (archive == next && !activity.isDestroyed() && !activity.isFinishing()
                         && SpectrogramUIViewState.instance.fitTime && pending == null && !resumeFit) fitRecording();
@@ -149,7 +150,6 @@ final class SpectrogramNavigator {
         long need = 1 + (archive.total - 1) / lines;
         if (need > SpectrogramUIViewState.MAX_SBIN || archive.total > Integer.MAX_VALUE / 2) {
             state.fitTime = false;
-            plot.setReading(false);
             ToastHelper.showToastOnly(activity, activity.getString(R.string.spg_window_limit));
             return;
         }
@@ -166,7 +166,6 @@ final class SpectrogramNavigator {
             refresh.run();
             return;
         }
-        if (state.fitTime && s.rowCount() < archive.total) plot.setReading(true);
         fitting = true;
 
         viewportChanged();
@@ -413,7 +412,10 @@ final class SpectrogramNavigator {
         int normal = windowSize(bin);
         if (archive.live || bin < 8 || archive.snapshot().size() != 1) return normal;
         int lines = plot.linesPerScreen();
-        return (int) Math.min(normal, (long) bin * (lines + lines / 3 + 8));
+        // Leave enough decoded rows for an immediate half-screen swipe on either side.
+        // On very coarse levels cap the extra I/O and let the next pan extend the page.
+        int margin = Math.min(lines, Math.max(lines / 3, 16384 / bin));
+        return (int) Math.min(normal, (long) bin * (lines + margin + 8));
     }
 
     private int windowSize(int bin) {
@@ -456,10 +458,14 @@ final class SpectrogramNavigator {
         // Start preparing the back buffer before a fast flick reaches the edge.
         // Keep enough overlap for the entire current viewport even on a reversal.
         long lead = 0;
-        if (!archive.live && bin <= 2) {
+        if (!archive.live) {
             long travel = Math.max(0, (s.rowCount() - (last - first + 1)) / 2);
+            // Coarse groups can require tens of thousands of physical rows.
+            // Start the read early on those pages too. The short page just
+            // after a pinch has less margin than a regular panning page.
+            long available = Math.max(travel, (windowSize(bin) - (last - first + 1)) / 2);
             margin = Math.min(travel * 3 / 4, margin + Math.round(300 * rowsPerMs * bin));
-            lead = Math.min(travel / 3, Math.round(150 * rowsPerMs * bin));
+            lead = Math.min(available / 3, Math.round(150 * rowsPerMs * bin));
         }
         if (dy > 0 ? end == archive.total || last < end - 1 - margin
                    : s.firstRow() == 0 || first > s.firstRow() + margin) return;
@@ -546,7 +552,7 @@ final class SpectrogramNavigator {
         if (center < 0) return;
         int scale = SpectrogramUIViewState.instance.sbin;
         if (scale != s.stride() || s.rowCount() == source.total && scale == 1) return;
-        if (scale >= 8 && nextPinchBin > 0 && source.snapshot().size() == 1) {
+        if (scale >= 8 && nextPinchBin > 0 && direction == 0 && source.snapshot().size() == 1) {
             // Predict the next pinch from the last ratio. Prime only the central screen
             // when the next level is too large to keep in full.
             int predicted = nextPinchBin;
@@ -583,9 +589,11 @@ final class SpectrogramNavigator {
         if (!reuse) readyZoom = null;
         if (reuse && next < 0) return;
         CancellationToken token = prefetch = new CancellationToken();
+        boolean panning = next >= 0 && direction != 0;
         worker.execute(() -> {
             try {
                 // Both jobs reuse overlaps. A foreground action preempts them at the next row.
+                if (panning) warmRange(source, next, size, scale, token);
                 AtomSpectraSpectrogramData page = reuse ? null : warmRange(source, zoom, zoomSize, alternate, token);
                 if (page != null && scale <= 2 && SpectrogramMemory.profile() == 0) {
                     for (SpectrogramArchive.Part part : source.snapshot()) {
@@ -601,7 +609,7 @@ final class SpectrogramNavigator {
                         break;
                     }
                 }
-                if (next >= 0) warmRange(source, next, size, scale, token);
+                if (next >= 0 && !panning) warmRange(source, next, size, scale, token);
             } catch (java.io.IOException ignored) {
                 // A foreground request rechecks the file and reports any error.
             }
@@ -621,6 +629,7 @@ final class SpectrogramNavigator {
 
     private void load(Snapshot s, long requestedStart, long target, boolean followPan, int scale,
                       DetailBuffer buffer, int pinchBin) {
+        if (!followPan) direction = 0;
         boolean fromPinch = pinchBin > 0;
         boolean reuseLevel = fromPinch && pinchBin != scale;
         cancelChannels();
@@ -641,16 +650,24 @@ final class SpectrogramNavigator {
         pinchRequest = fromPinch && plot.canReplayZoomTouch(pinchBin);
         zoomBin = fromPinch && !source.live ? pinchBin : 0;
         zoomCenter = target;
-        progress.postDelayed(() -> {
-            if (pending == token) progress.setVisibility(View.VISIBLE);
-        }, 350);
+        if (fitPage) {
+            overviewStatus.setText(R.string.spg_preparing);
+            overviewStatus.setVisibility(View.VISIBLE);
+        } else {
+            progress.postDelayed(() -> {
+                if (pending == token) progress.setVisibility(View.VISIBLE);
+            }, 350);
+        }
         if (!followPan && !fitPage && (fromPinch || scale != SpectrogramUIViewState.instance.sbin))
             plot.previewZoom(fromPinch ? pinchBin : scale, s.atRow(target), fromPinch);
         int lines = plot.linesPerScreen();
         int halfScreen = lines / 2 + 2;
         boolean partial = plot.partialLastLine();
         SpectrogramUIViewState display = SpectrogramUIViewState.instance;
-        boolean auto = !source.live && display.autoRange;
+        boolean firstOverview = fitPage && display.fitTime && s.rowCount() < source.total
+                && display.colorFirst == s.firstRow() && display.colorLast == s.firstRow() + s.rowCount() - 1;
+        double initialCeiling = display.colorCeiling;
+        boolean auto = !source.live && (display.autoRange || firstOverview);
         int left = plot.channelOffsetBins(display.horizontalOffsetPx), columns = scaleColumns(display.fitChannels);
         worker.execute(() -> {
             if (token.isCancelled()) return;
@@ -663,7 +680,12 @@ final class SpectrogramNavigator {
                         ? (int) (source.total - start) : span;
                 AtomSpectraSpectrogramData page = hit ? buffer.page : scale == 1 && source.live
                         ? source.window(start, limit, token, ignored -> {}, worker)
-                        : source.levels.window(source, start, limit, scale, token, value -> {}, fitPage);
+                        : source.levels.window(source, start, limit, scale, token, value -> {
+                            if (fitPage && value % 2 == 0) activity.runOnUiThread(() -> {
+                                if (pending == token) overviewStatus.setText(
+                                        activity.getString(R.string.spg_fit_progress, Math.min(99, value)));
+                            });
+                        }, fitPage);
                 token.check();
                 if (!hit || auto) {
                     SpectrogramFrame prepared = page.prepare(channels, scale);
@@ -686,7 +708,7 @@ final class SpectrogramNavigator {
                     if (pending != token) return;
                     long row = followPan ? panTarget(s, scale) : target;
                     long remainder = unconsumedPx % plot.linePixels();
-                    int carry = followPan && scale <= 2 && !source.live ?
+                    int carry = followPan && !source.live ?
                             plot.centerRemainder() + (int) remainder : 0;
                     boolean replay = pinchRequest && !touches.isEmpty();
                     finishRequest();
@@ -712,6 +734,9 @@ final class SpectrogramNavigator {
                     }
                     if (!model.moveWindow(page, source, start)) return;
                     SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+                    if (firstOverview && !state.autoRange && state.colorCeiling == initialCeiling
+                            && state.colorFirst == s.firstRow() && state.colorLast == s.firstRow() + s.rowCount() - 1)
+                        state.colorCeiling = 0;
                     state.fitTime = fitPage;
                     nextPinchBin = 0;
                     if (fromPinch) {
@@ -769,6 +794,14 @@ final class SpectrogramNavigator {
     boolean deferTouch(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            // The first page is usable while the overview builds. A gesture takes
+            // ownership of the viewport, including before the posted fit runs.
+            Snapshot page = plot.getSnapshot();
+            if (archive != null && !archive.live && page != null && page.source == archive
+                    && (fitting || SpectrogramUIViewState.instance.fitTime && page.rowCount() < archive.total)) {
+                SpectrogramUIViewState.instance.fitTime = false;
+                cancel();
+            }
             discardTouches();
             blockedGesture = pending != null && !paging;
             gestureBin = zoomBin;
@@ -885,7 +918,7 @@ final class SpectrogramNavigator {
         paging = false;
         unconsumedPx = 0;
         plot.clearZoomPreview();
-        plot.setReading(false);
+        overviewStatus.setVisibility(View.GONE);
         fitting = false;
         requestedBin = 0;
         if (pending != null) pending.cancel();

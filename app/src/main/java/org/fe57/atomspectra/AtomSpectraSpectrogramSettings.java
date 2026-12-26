@@ -75,6 +75,8 @@ public class AtomSpectraSpectrogramSettings extends Activity {
                 sp.edit().putBoolean(SpectrogramUIViewState.HIDE_LAST, checked).apply());
         sync.setChecked(sp.getBoolean(SpectrogramRecorder.EARLY_SYNC, false));
         sync.setOnCheckedChangeListener((v, checked) -> sp.edit().putBoolean(SpectrogramRecorder.EARLY_SYNC, checked).apply());
+        findViewById(R.id.spgDeltaDurationText).setOnClickListener(v ->
+                SpectrogramIntervalSetting.choose(this, this::updateSpgDeltaDurationText));
         setupSpgMidnightResetCheckbox();
         updateSpgDeltaDurationText();
 
@@ -165,7 +167,7 @@ public class AtomSpectraSpectrogramSettings extends Activity {
     // save delta every n sec
     private void updateSpgDeltaDurationText() {
         TextView spgDeltaDurationText = findViewById(R.id.spgDeltaDurationText);
-        int value = sp.getInt(Constants.CONFIG.CONF_SPG_DELTA_DURATION, 0);
+        int value = SpectrogramIntervalSetting.read(sp);
         if (value > 0) {
             spgDeltaDurationText.setText(getString(R.string.settings_spg_delta_duration, value));
         } else {
@@ -174,7 +176,7 @@ public class AtomSpectraSpectrogramSettings extends Activity {
     }
 
     public void onClick_spgDeltaDuration_minus(View v) {
-        int val = sp.getInt(Constants.CONFIG.CONF_SPG_DELTA_DURATION, 0);
+        int val = SpectrogramIntervalSetting.read(sp);
         if (val > Constants.SPG_DELTA_DURATION_MIN) {
             val -= Constants.SPG_DELTA_DURATION_MIN;
         } else {
@@ -185,7 +187,7 @@ public class AtomSpectraSpectrogramSettings extends Activity {
     }
 
     public void onClick_spgDeltaDuration_plus(View v) {
-        int val = sp.getInt(Constants.CONFIG.CONF_SPG_DELTA_DURATION, 0);
+        int val = SpectrogramIntervalSetting.read(sp);
         if (val <= (Constants.SPG_DELTA_DURATION_MAX - Constants.SPG_DELTA_DURATION_MIN)) {
             val += Constants.SPG_DELTA_DURATION_MIN;
         } else {

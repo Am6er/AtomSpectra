@@ -607,7 +607,6 @@
     <string name="spectrogram_clear">Clear screen</string>
     <string name="spectrogram_clear_title">Clear screen</string>
     <string name="spectrogram_clear_text">Spectrogram recording is in progress.</string>
-    <string name="spectrogram_clear_completed_button">Clear completed only</string>
     <string name="spectrogram_clear_restart_button">Clear all and restart</string>
     <string name="spectrogram_palette">Palette</string>
     <string name="spectrogram_palette_iron">Iron</string>

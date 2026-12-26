@@ -3,13 +3,11 @@ package org.fe57.atomspectra;
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
 import android.util.AttributeSet;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.widget.AppCompatTextView;
-import androidx.core.widget.TextViewCompat;
 
 /** Same modes for the full-screen comparison and the inline slice preview. */
 public final class SpectrogramComparison extends LinearLayout {
@@ -22,6 +20,8 @@ public final class SpectrogramComparison extends LinearLayout {
 
     private final float density = getResources().getDisplayMetrics().density;
     private Mode selected;
+    private final TextView picker;
+    private android.app.AlertDialog choices;
     private static final Mode[] ORDER = {Mode.OVERLAY, Mode.SLICE, Mode.BACKGROUND, Mode.DIFFERENCE};
 
     View button(Mode mode) {
@@ -41,10 +41,52 @@ public final class SpectrogramComparison extends LinearLayout {
             button.setMaxLines(1);
             button.setEllipsize(android.text.TextUtils.TruncateAt.END);
             button.setIncludeFontPadding(false);
-            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(button, 10, 13, 1, TypedValue.COMPLEX_UNIT_SP);
-            LayoutParams params = new LayoutParams(0, Math.round(44 * density), 1);
+            button.setTextSize(13);
+            LayoutParams params = new LayoutParams(0, Math.round(48 * density), 1);
             addView(button, params);
         }
+        picker = new AppCompatTextView(context);
+        picker.setTextSize(14);
+        picker.setTextColor(0xff68e0ea);
+        picker.setBackgroundColor(0xff19262c);
+        picker.setGravity(Gravity.CENTER);
+        picker.setMaxLines(2);
+        picker.setFocusable(true);
+        picker.setOnClickListener(v -> showChoices());
+        addView(picker, new LayoutParams(0, Math.round(48 * density), 1));
+    }
+
+    private void showChoices() {
+        String[] names = new String[ORDER.length];
+        int current = 0;
+        for (int i = 0; i < ORDER.length; i++) {
+            names[i] = getContext().getString(ORDER[i].label);
+            if (ORDER[i] == selected) current = i;
+        }
+        choices = new android.app.AlertDialog.Builder(getContext()).setTitle(R.string.comparison_title)
+                .setSingleChoiceItems(names, current, (dialog, index) -> {
+                    dialog.dismiss();
+                    button(ORDER[index]).performClick();
+                }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        if (choices != null) choices.dismiss();
+        choices = null;
+        super.onDetachedFromWindow();
+    }
+
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        float needed = 48 * density;
+        for (int i = 0; i < ORDER.length; i++) {
+            TextView label = (TextView) getChildAt(i);
+            needed = Math.max(needed, label.getPaint().measureText(label.getText().toString()) + 16 * density);
+        }
+        boolean compact = MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED
+                && MeasureSpec.getSize(widthSpec) < needed * ORDER.length;
+        for (int i = 0; i < ORDER.length; i++) getChildAt(i).setVisibility(compact ? GONE : VISIBLE);
+        picker.setVisibility(compact ? VISIBLE : GONE);
+        super.onMeasure(widthSpec, heightSpec);
     }
 
     void bind(Mode initial, ProgressCallback<Mode> listener) {
@@ -61,7 +103,10 @@ public final class SpectrogramComparison extends LinearLayout {
     void select(Mode mode) {
         if (selected == mode) return;
         selected = mode;
-        for (int i = 0; i < getChildCount(); i++) {
+        picker.setText(getContext().getString(R.string.spg_dropdown, getContext().getString(mode.label)));
+        picker.setContentDescription(getContext().getString(R.string.comparison_title) + " · "
+                + getContext().getString(mode.label));
+        for (int i = 0; i < ORDER.length; i++) {
             TextView button = (TextView) getChildAt(i);
             boolean active = ORDER[i] == mode;
             button.setSelected(active);

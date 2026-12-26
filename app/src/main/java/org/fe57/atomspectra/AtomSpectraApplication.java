@@ -38,6 +38,7 @@ public class AtomSpectraApplication extends Application implements Application.A
     @Override
     public void onCreate() {
         super.onCreate();
+        SpectrogramIntervalSetting.initialize(PrefHelper.getASSharedPreferences(this));
         AtomSpectraLog.clear(this);
         registerActivityLifecycleCallbacks(this);
         AtomSpectraLog.event(this, LogTag.APP, "App started: " + BuildConfig.VERSION_NAME

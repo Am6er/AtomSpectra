@@ -408,6 +408,17 @@ final class SpectrogramSearchDialog {
         }
         sensitivity.check(sensitivity.getChildAt(state.sensitivity).getId());
         AtomSpectraSpectrogramView plot = activity.findViewById(R.id.viewSpectrogram);
+        TextView peak = form.findViewById(R.id.searchPeakRate);
+        long peakRow = plot.visiblePeak();
+        double maximum = plot.visiblePeakRate();
+        if (peakRow < 0 || maximum < 0) peak.setVisibility(View.GONE);
+        else {
+            peak.setText(str(R.string.search_peak_rate, str(R.string.spg_rate_value, maximum)));
+            peak.setOnClickListener(v -> {
+                close(false);
+                if (archive == AtomSpectraSpectrogramData.instance.archive()) activity.openPeak(peakRow);
+            });
+        }
         long first = plot.sliceFirst(), last = plot.sliceLast();
         boolean valid = plot.getSnapshot() != null && plot.getSnapshot().source == archive &&
                 first >= 0 && last >= first && last < archive.total;

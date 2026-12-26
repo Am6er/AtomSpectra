@@ -84,6 +84,9 @@ final class SpectrogramArchive {
 
     String id = java.util.UUID.randomUUID().toString();
     volatile boolean live;
+    // The catalog tracks physical series separately from a view spanning several pauses.
+    String tailSeries;
+    synchronized Part tail() { return parts.isEmpty() ? null : parts.get(parts.size() - 1); }
     // UI-thread only, scoped to this open recording. Never persisted with the measurement.
     SpectrogramSearchDialog.State search;
     volatile IOException failure;
@@ -158,11 +161,14 @@ final class SpectrogramArchive {
     volatile long total;
     boolean incomplete;
 
-    void releaseImports() {
+    void releaseImports() { releaseExcept(null); }
+
+    void releaseExcept(File keep) {
         lifetime.cancel();
         clearLevels();
         for (Part part : parts) {
-            if (part.owned || SpectrogramCatalog.retained(part.file)) SpectrogramStorage.release(part.file);
+            if (!part.file.equals(keep) && (part.owned || SpectrogramCatalog.retained(part.file)))
+                SpectrogramStorage.release(part.file);
         }
     }
 
@@ -214,7 +220,9 @@ final class SpectrogramArchive {
                 try (SpectrogramReader reader = new SpectrogramReader(part.file, part.version)) {
                     if (reader.rows < to) throw new IOException("ASWF history changed");
                     if (cache != null) cache.read(part, reader, from, to, data, token);
-                    else reader.readRange(from, to, row -> {
+                    // addRow reduces counts immediately and clones calibration. A streaming
+                    // scan can therefore reuse its channel buffer even on the first page.
+                    else reader.scanRange(from, to, row -> {
                         token.check();
                         data.addRow(row, reader.indexed);
                         int count = data.rowCount();

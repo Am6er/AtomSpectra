@@ -4,17 +4,17 @@
     android:layout_height="match_parent" android:orientation="vertical"
     android:background="#101416">
     <LinearLayout android:id="@+id/spgPreviewActions" android:layout_width="match_parent"
-        android:layout_height="44dp" android:gravity="center_vertical" android:orientation="horizontal">
+        android:layout_height="48dp" android:gravity="center_vertical" android:orientation="horizontal">
         <TextView android:id="@+id/spgPreviewName" android:layout_width="0dp" android:layout_weight="1"
             android:layout_height="wrap_content" android:paddingStart="8dp" android:paddingEnd="4dp" />
         <org.fe57.atomspectra.SpectrogramComparison android:id="@+id/spgComparison"
             android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
             android:visibility="gone" />
         <include layout="@layout/spectrogram_preview_style" />
-        <ImageButton android:id="@+id/spvExpand" android:layout_width="44dp" android:layout_height="44dp"
+        <ImageButton android:id="@+id/spvExpand" android:layout_width="48dp" android:layout_height="48dp"
             android:background="?android:attr/selectableItemBackground" android:src="@drawable/spv_expand"
             android:contentDescription="@string/spv_expand" android:scaleType="center" />
-        <ImageButton android:id="@+id/buttonExportSpectrum" android:layout_width="44dp" android:layout_height="44dp"
+        <ImageButton android:id="@+id/buttonExportSpectrum" android:layout_width="48dp" android:layout_height="48dp"
             android:background="?android:attr/selectableItemBackground" android:src="@drawable/spv_save"
             android:contentDescription="@string/spg_save_title" android:scaleType="center" />
     </LinearLayout>

@@ -3,7 +3,6 @@
     <string name="event_back">Back</string>
     <string name="event_interval">%1$s · %2$s</string>
     <string name="event_signal">Original</string>
-    <string name="event_change">Changes</string>
     <string name="event_maxima">Maxima</string>
     <string name="event_bg">Baseline</string>
     <string name="event_bg_default">Start of recording (about 10%)</string>

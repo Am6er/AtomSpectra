@@ -97,6 +97,76 @@ public class SpectrogramHistoryTest {
                 .setSpectrumDate(1700000000000L + i * 1000).setDeviceInfo("history");
     }
 
+    @Test public void pauseJoinsOnlyTheViewAndCloseRebasesTheWritingTail() throws Exception {
+        model.clear();
+        AtomicReference<Exception> error = new AtomicReference<>();
+        CountDownLatch rows = new CountDownLatch(5);
+        CountDownLatch done = new CountDownLatch(1);
+        SpectrogramRecorder recorder = new SpectrogramRecorder(app, new SpectrogramRecorder.Listener() {
+            public void opened() {}
+            public void closed() {}
+            public void updated() { rows.countDown(); }
+            public void failed(Exception e) { error.set(e); }
+        });
+        try {
+            for (int i : new int[]{0, 1, 2, 3, 100, 101, 102}) {
+                if (i == 100) recorder.boundary(false, true);
+                recorder.frame(frame(i), "history", 1, false, null, Float.NaN, null, SensitivityProfile.NANO8);
+            }
+            assertTrue(rows.await(15, TimeUnit.SECONDS));
+            if (error.get() != null) throw error.get();
+            SpectrogramArchive history = model.archive();
+            assertEquals(5, history.total);
+            assertEquals(2, history.snapshot().size());
+            File first = history.snapshot().get(0).file, second = history.tail().file;
+            assertNotEquals(SpectrogramCatalog.id(app, first), SpectrogramCatalog.id(app, second));
+            assertEquals(1, SpectrogramCatalog.files(app, history.id).size());
+            SpectrogramArchive.Range across = history.range(2, 4);
+            assertEquals(2, across.ranges.size());
+            SpectrogramRangeExporter.Sum sum = new SpectrogramRangeExporter.Sum();
+            for (AtomSpectraSpectrogramData.SegmentExportRange range : across.ranges) {
+                try (SpectrogramReader reader = new SpectrogramReader(new File(range.spectrogramFileName.getPath()), 8)) {
+                    SpectrogramRangeExporter.sumAswf(reader, range.fileFromDelta, range.fileToDelta + 1,
+                            sum, new CancellationToken(), () -> {});
+                }
+            }
+            assertEquals(3, sum.total);
+            assertEquals(3000000, sum.micros);
+            assertTrue(model.closeCompleted(history, history.tail()));
+            assertFalse(model.closeCompleted(history, history.tail()));
+            assertFalse(model.hasCompletedSegments());
+            assertEquals(2, model.archive().total);
+            assertEquals(0, model.archive().tail().first);
+            assertEquals(3, history.tail().first);
+            assertEquals(0, model.takeSnapshot().firstRow());
+            assertTrue(first.exists());
+            recorder.frame(frame(103), "history", 1, false, null, Float.NaN, null, SensitivityProfile.NANO8);
+        } finally {
+            recorder.shutdown(done::countDown);
+            assertTrue(done.await(10, TimeUnit.SECONDS));
+        }
+        if (error.get() != null) throw error.get();
+        assertEquals(3, model.archive().total);
+        assertEquals(2, model.archive().range(2, 2).ranges.get(0).fileFromDelta);
+        model.clear();
+    }
+
+    @Test public void intervalDefaultsOnlyOnANewProfile() {
+        android.content.SharedPreferences prefs = app.getSharedPreferences("test-interval", Context.MODE_PRIVATE);
+        prefs.edit().clear().apply();
+        SpectrogramIntervalSetting.initialize(prefs);
+        assertEquals(10, SpectrogramIntervalSetting.read(prefs));
+        for (int value : new int[]{0, 5, 35, 60}) {
+            prefs.edit().putInt(Constants.CONFIG.CONF_SPG_DELTA_DURATION, value).apply();
+            SpectrogramIntervalSetting.initialize(prefs);
+            assertEquals(value, SpectrogramIntervalSetting.read(prefs));
+        }
+        prefs.edit().clear().putBoolean("installed", true).apply();
+        SpectrogramIntervalSetting.initialize(prefs);
+        assertEquals(0, SpectrogramIntervalSetting.read(prefs));
+        prefs.edit().clear().apply();
+    }
+
     @Test public void lossBreaksContinuityButNotSeriesAndIdenticalCountersResume() throws Exception {
         model.clear();
         AtomicReference<Exception> error = new AtomicReference<>();
@@ -250,6 +320,9 @@ public class SpectrogramHistoryTest {
         CancellationToken token = new CancellationToken();
         SpectrogramArchive.Part part = new SpectrogramArchive.Part(file, 8, token, ignored -> {}, null, true);
         archive.append(part);
+        SpectrogramOverview.prepare(app, archive);
+        archive.awaitVerified(token);
+        assertNotNull(part.verified);
         for (int pass = 0; pass < 3; pass++) {
             if (pass == 2) SpectrogramOverview.clear(app);
             long[] totals = {0, 0};

@@ -606,7 +606,6 @@
     <string name="spectrogram_clear">Очистить экран</string>
     <string name="spectrogram_clear_title">Очистить экран</string>
     <string name="spectrogram_clear_text">Идёт запись спектрограммы.</string>
-    <string name="spectrogram_clear_completed_button">Очистить только завершенные</string>
     <string name="spectrogram_clear_restart_button">Очистить все и начать заново</string>
     <string name="spectrogram_palette">Палитра</string>
     <string name="spectrogram_palette_iron">Iron</string>

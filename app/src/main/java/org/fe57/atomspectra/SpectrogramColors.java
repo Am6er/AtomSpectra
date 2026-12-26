@@ -136,8 +136,6 @@ final class SpectrogramColors {
     }
 
     private boolean fitVisible() {
-        // Initial raw pages are hidden until the fitted recording is ready.
-        if (!plot.isEnabled()) return false;
         double maximum = plot.visibleMaximum();
         if (!(maximum > 0) || Double.isInfinite(maximum)) return false;
         state.colorFirst = navigator.visibleFirst();
