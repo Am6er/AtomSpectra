@@ -1,0 +1,61 @@
+package org.fe57.atomspectra;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Arrays;
+
+import static org.junit.Assert.*;
+
+public class SpectrogramMetadataTest {
+    private static ByteArrayInputStream text(String value) {
+        return new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test public void contentWinsForDisplayButNotConversionAndDateComesFromName() throws Exception {
+        String txt = "\ufeffFORMAT: 3\r\ncomment\r\n1700000000000\r\n0\r\n0\r\n0\r\nРека\r\nB3\r\n";
+        SpectrogramMetadata data = SpectrogramMetadata.read(text(txt));
+        assertEquals(3, data.format);
+        SpectrogramName name = SpectrogramName.parse("Spectrogram-Field-2026-11-28_17-48-04.txt", 5);
+        assertEquals("Река", name.forList(data).title);
+        assertEquals(name.time, name.forList(data).time);
+        assertEquals("Field-2026-11-28_17-48-04.aswf", name.readHeader(text(txt)).output());
+        assertEquals(1700000000000L, SpectrogramName.parse("Field.txt", 5).forList(data).time);
+    }
+
+    @Test public void convertedAndNativeTitlesAndFallbacks() throws Exception {
+        JSONObject json = new JSONObject().put("source", "atom3").put("original", new JSONObject()
+                .put("lines", new JSONArray(Arrays.asList("FORMAT: 3", "", "42", "", "", "", "Town"))));
+        SpectrogramMetadata converted = SpectrogramMetadata.aswfHeader(8, json);
+        assertEquals("Town", converted.title);
+        assertEquals(42, converted.time);
+        assertEquals("Native", SpectrogramMetadata.aswfHeader(8, json.put("title", "Native")).title);
+        SpectrogramMetadata other = SpectrogramMetadata.read(text("a text file\n"));
+        assertEquals(0, other.format);
+        SpectrogramName name = SpectrogramName.parse("notes.txt", 523).forList(other);
+        assertEquals("notes", name.title);
+        assertEquals(523, name.time);
+    }
+
+    @Test public void bothVersionsConsumeExactlyPrefixAndJsonAndCheckCrc() throws Exception {
+        for (String file : new String[]{"demo", "v8/demo"}) {
+            byte[] bytes = Files.readAllBytes(new File(getClass().getResource("/aswf/" + file + ".aswf").toURI()).toPath());
+            int end = 32 + ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(8);
+            ByteArrayInputStream input = new ByteArrayInputStream(bytes);
+            assertEquals(file.equals("demo") ? 7 : 8, SpectrogramMetadata.read(input).format);
+            assertEquals(bytes.length - end, input.available());
+            SpectrogramMetadata.read(new ByteArrayInputStream(bytes, 0, end));
+            bytes[32] ^= 1;
+            assertThrows(IOException.class, () -> SpectrogramMetadata.read(new ByteArrayInputStream(bytes)));
+            assertThrows(IOException.class, () -> SpectrogramMetadata.read(new ByteArrayInputStream(bytes, 0, end - 1)));
+        }
+    }
+}

@@ -6,7 +6,7 @@
     <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
         android:orientation="vertical">
         <TextView android:id="@+id/pickerTitle" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:textSize="18sp" android:textColor="#ffffff" />
+            android:textSize="18sp" android:textColor="#ffffff" android:maxLines="2" android:ellipsize="end" />
         <TextView android:id="@+id/pickerDate" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:textSize="14sp" android:textColor="#bcbcbc" />
     </LinearLayout>

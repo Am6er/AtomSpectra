@@ -2,7 +2,6 @@ package org.fe57.atomspectra;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
@@ -74,26 +73,17 @@ final class SpectrogramName {
         return result.isEmpty() ? "Atom Spectra" : result;
     }
 
-    // FORMAT 3 stores the baseline timestamp on line 3 and the original suffix on line 7.
-    // Limit discovery work even for unrelated .txt documents with very long lines.
+    // Keep conversion naming independent of the title displayed by the picker.
     SpectrogramName readHeader(InputStream input) throws IOException {
-        InputStreamReader reader = new InputStreamReader(input, StandardCharsets.UTF_8);
-        char[] chars = new char[8192];
-        int size = 0, lines = 0;
-        while (size < chars.length && lines < 7) {
-            int n = reader.read(chars, size, chars.length - size);
-            if (n <= 0) break;
-            for (int i = size; i < size + n; i++) if (chars[i] == '\n') lines++;
-            size += n;
-        }
-        String[] header = new String(chars, 0, size).split("\\r\\n|\\n|\\r", 8);
-        if (header.length < 3 || !header[0].matches("\ufeff?FORMAT: 3")) return this;
-        long start = 0;
-        try { start = Long.parseLong(header[2]); }
-        catch (NumberFormatException ignored) { /* Fall back to the provider timestamp. */ }
-        String suffix = header.length > 7 ? header[6] : "";
-        return new SpectrogramName(title.isEmpty() ? title("", suffix, "") : title,
-                type, !dated && start > 0 ? start : time, stamp);
+        SpectrogramMetadata header = SpectrogramMetadata.text(input);
+        if (header.format == 0) return this;
+        return new SpectrogramName(title.isEmpty() ? title("", header.title, "") : title,
+                type, !dated && header.time > 0 ? header.time : time, stamp);
+    }
+
+    SpectrogramName forList(SpectrogramMetadata header) {
+        return new SpectrogramName(header.title.isEmpty() ? title : header.title, type,
+                !dated && header.time > 0 ? header.time : time, stamp);
     }
 
     private static String clean(String value) {

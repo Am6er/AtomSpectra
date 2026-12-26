@@ -765,9 +765,11 @@ final class Codec {
         Map<Integer, double[]> calibrations = new LinkedHashMap<>();
     }
 
-    private static Header readHeader(Access f, boolean live) throws IOException, JSONException {
+    interface Bytes { byte[] read(int length) throws IOException; }
+
+    // Both stream previews and full readers validate exactly the same prefix and JSON CRC.
+    static Header readMetadata(byte[] prefix, Bytes input) throws IOException, JSONException {
         Header h = new Header();
-        byte[] prefix = readBytes(f, 32);
         h.minor = u16(prefix, 6);
         h.mask = (int) u32(prefix, 16);
         int n = u16(prefix, 12), kind = prefix[14] & 255;
@@ -780,7 +782,7 @@ final class Codec {
             throw new IOException("invalid header or unsupported capability");
         if (n == 0)
             n = 65536;
-        byte[] json = readBytes(f, size);
+        byte[] json = input.read(size);
         CRC32 hc = crc(prefix, 0, 28);
         hc.update(json);
         if (hc.getValue() != u32(prefix, 28))
@@ -794,6 +796,13 @@ final class Codec {
                 throw new IOException("invalid record_id");
         }
 
+        return h;
+    }
+
+    private static Header readHeader(Access f, boolean live) throws IOException, JSONException {
+        byte[] prefix = readBytes(f, HEADER_SIZE);
+        Header h = readMetadata(prefix, length -> readBytes(f, length));
+        int n = h.grids.get(0), kind = h.baseKind;
         byte[] base = readBytes(f, 4 * n * kind);
         if (crc(base, 0, base.length).getValue() != u32(prefix, 24))
             throw new IOException("baseline CRC");
@@ -822,7 +831,7 @@ final class Codec {
         h.indexStart = little(tail).getLong(16);
         h.indexCrc = u32(tail, 24);
         if (!Arrays.equals(END_MAGIC, Arrays.copyOf(tail, 4)) || u32(tail, 4) != 0
-            || u32(tail, 28) != hc.getValue() || u32(tail, 32) != 0
+            || u32(tail, 28) != h.headerCrc || u32(tail, 32) != 0
             || crc(tail, 0, 36).getValue() != u32(tail, 36) || h.indexStart < h.startRows
             || h.indexStart > footer || (footer - h.indexStart) % 8 != 0
             || (footer - h.indexStart) / 8 != h.rowCount || h.rowCount > (h.indexStart - h.startRows) / 48)

@@ -65,8 +65,16 @@ public class AtomSpectraSpectrogramSettings extends Activity {
                     d.dismiss();
                 }).show());
         findViewById(R.id.spgRemoveCache).setOnClickListener(v -> {
-            SpectrogramOverview.clear(this);
-            ToastHelper.showToastOnly(this, getString(R.string.spg_cache_removed));
+            v.setEnabled(false);
+            new Thread(() -> {
+                SpectrogramOverview.clear(getApplicationContext());
+                boolean cleared = SpectrogramMetadataCache.clear(getApplicationContext());
+                runOnUiThread(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    v.setEnabled(true);
+                    ToastHelper.showToastOnly(this, getString(cleared ? R.string.spg_cache_removed : R.string.spg_cache_error));
+                });
+            }, "Spectrogram-CacheClear").start();
         });
         CheckBox sync = findViewById(R.id.spgEarlySync);
         CheckBox hideLast = findViewById(R.id.spgHideLast);

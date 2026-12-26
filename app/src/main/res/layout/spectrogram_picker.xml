@@ -14,11 +14,20 @@
                 android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end"
                 android:textSize="13sp" android:textColor="#bcbcbc" />
         </LinearLayout>
+        <ImageButton android:id="@+id/pickerRefresh" android:layout_width="48dp"
+            android:layout_height="48dp" android:src="@android:drawable/ic_popup_sync"
+            android:background="?android:attr/selectableItemBackground"
+            android:contentDescription="@string/spg_refresh_headers" />
         <Button android:id="@+id/pickerSort" style="@style/SpgPickerAction"
             android:layout_width="wrap_content" android:layout_height="wrap_content"
             android:paddingStart="6dp" android:paddingEnd="6dp" />
     </LinearLayout>
-    <View android:layout_width="match_parent" android:layout_height="2dp" android:background="#33b5e5" />
+    <FrameLayout android:layout_width="match_parent" android:layout_height="3dp" android:background="#33b5e5">
+        <ProgressBar android:id="@+id/pickerLoading" style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent" android:layout_height="match_parent"
+            android:indeterminate="true" android:indeterminateTint="#ffffff"
+            android:contentDescription="@string/spg_reading_headers" />
+    </FrameLayout>
     <FrameLayout android:layout_width="match_parent" android:layout_height="wrap_content"
         android:layout_marginStart="12dp" android:layout_marginEnd="12dp">
         <EditText android:id="@+id/pickerSearch" android:layout_width="match_parent"

@@ -14,6 +14,22 @@ public final class AswfReader implements AutoCloseable {
     }
     private final Codec.Reader reader;
 
+    /** Reads only the prefix and metadata. Does not close the stream or validate the spectra. */
+    public static JSONObject readMetadata(java.io.InputStream input) throws IOException {
+        java.io.DataInputStream data = new java.io.DataInputStream(input);
+        try {
+            byte[] prefix = new byte[32];
+            data.readFully(prefix);
+            return Codec.readMetadata(prefix, length -> {
+                byte[] bytes = new byte[length];
+                data.readFully(bytes);
+                return bytes;
+            }).metadata;
+        } catch (JSONException e) {
+            throw new IOException("invalid ASWF metadata", e);
+        }
+    }
+
     public static AswfReader open(String path) throws IOException {
         return new AswfReader(path, false);
     }

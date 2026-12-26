@@ -11,8 +11,9 @@
     <string name="spg_range">Выделить строки…</string>
     <string name="spg_memory">Память · %1$s</string>
     <string name="spg_memory_title">Память для спектрограммы</string>
-    <string name="spg_remove_cache">Удалить кэш обзора</string>
-    <string name="spg_cache_removed">Кэш обзора удалён. Записи сохранены.</string>
+    <string name="spg_remove_cache">Удалить кэш обзора и списка файлов</string>
+    <string name="spg_cache_removed">Кэш удалён. Записи сохранены.</string>
+    <string name="spg_cache_error">Не удалось очистить кэш списка файлов.</string>
     <string name="spg_order">Подтвердите порядок файлов</string>
     <string name="spg_order_message">Часть отметок времени неизвестна. Использовать этот порядок? Чтобы изменить его, отмените открытие и выберите файлы по порядку.\n\n%1$s</string>
     <string name="spg_bad_range">Строка вне записи</string>

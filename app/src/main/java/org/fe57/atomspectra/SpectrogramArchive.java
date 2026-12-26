@@ -30,6 +30,7 @@ final class SpectrogramArchive {
         final SpectrogramReader.Bounds bounds;
         final boolean complete;
         final String detector;
+        final SpectrogramMetadata header;
         volatile SpectrogramBlockSums blocks;
 
         Part(File file, int version, CancellationToken token) throws IOException {
@@ -49,6 +50,7 @@ final class SpectrogramArchive {
             activeKey = null;
             try (SpectrogramReader reader = new SpectrogramReader(file, version)) {
                 detector = reader.detector();
+                header = SpectrogramMetadata.aswfHeader(version, reader.metadata);
                 count = reader.rows;
                 complete = reader.complete;
                 channels = reader.channels;
@@ -61,6 +63,7 @@ final class SpectrogramArchive {
         Part(File file, String detector, int channels, long count) {
             this.file = file;
             this.detector = detector;
+            header = null;
             this.channels = channels;
             this.count = count;
             version = 8;

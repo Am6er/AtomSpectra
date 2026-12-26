@@ -21,6 +21,7 @@ final class SpectrogramLoader {
     private final AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
     private final String previous = model.getRecordingId();
     private final CancellationToken token = new CancellationToken();
+    private final android.os.CancellationSignal documentQuery = new android.os.CancellationSignal();
     private final List<File> staged = new ArrayList<>();
     private final List<File> converted = new ArrayList<>();
     private AlertDialog dialog;
@@ -65,7 +66,12 @@ final class SpectrogramLoader {
             if (lease != null) lease.restore(activity, token);
             List<String> names = new ArrayList<>();
             for (Uri uri : uris) {
-                String rawName = SpectrogramStorage.displayName(activity, uri);
+                token.check();
+                SpectrogramMetadataCache.Document before = localSeries ? null :
+                        SpectrogramMetadataCache.stat(activity, uri, documentQuery);
+                token.check();
+                String rawName = before != null && before.name != null ? before.name :
+                        SpectrogramStorage.displayName(activity, uri);
                 names.add(rawName);
                 token.check();
                 boolean direct = "file".equals(uri.getScheme());
@@ -110,6 +116,11 @@ final class SpectrogramLoader {
                 part.displayName = rawName;
                 part.owned = !direct && !legacy;
                 archive.parts.add(part);
+                if (before != null) {
+                    SpectrogramMetadata h = part.header;
+                    SpectrogramMetadataCache.opened(activity, before, legacy
+                            ? new SpectrogramMetadata(3, h.title, h.time) : h);
+                }
             }
             if (localSeries && !archive.parts.isEmpty()) {
                 String id = SpectrogramCatalog.id(activity, archive.parts.get(0).file);
@@ -312,6 +323,7 @@ final class SpectrogramLoader {
 
     void cancel() {
         token.cancel();
+        documentQuery.cancel();
         dismissDialogs();
         if (!running) finish();
     }

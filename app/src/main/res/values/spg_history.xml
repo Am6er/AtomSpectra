@@ -11,8 +11,9 @@
     <string name="spg_range">Select rows…</string>
     <string name="spg_memory">Memory · %1$s</string>
     <string name="spg_memory_title">Spectrogram memory usage</string>
-    <string name="spg_remove_cache">Clear overview cache</string>
-    <string name="spg_cache_removed">Overview cache cleared. Recordings are unchanged.</string>
+    <string name="spg_remove_cache">Clear overview and file list cache</string>
+    <string name="spg_cache_removed">Cache cleared. Recordings are unchanged.</string>
+    <string name="spg_cache_error">Could not clear the file list cache.</string>
     <string name="spg_order">Confirm file order</string>
     <string name="spg_order_message">Some timestamps are unknown. Use this order? To change it, cancel and select files in the required order.\n\n%1$s</string>
     <string name="spg_bad_range">Row outside recording</string>

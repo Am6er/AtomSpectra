@@ -4,10 +4,14 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.text.Editable;
 import android.text.SpannableStringBuilder;
@@ -15,10 +19,12 @@ import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -33,10 +39,13 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import static android.provider.DocumentsContract.Document.*;
+import org.fe57.atomspectra.SpectrogramMetadataCache.Document;
+import org.fe57.atomspectra.SpectrogramMetadataCache.Update;
 
 final class SpectrogramPicker {
     static final int TREE_REQUEST = 8316;
@@ -64,8 +73,10 @@ final class SpectrogramPicker {
         final String id, name;
         final boolean directory, device;
         final Uri uri, key;
-        final SpectrogramName parsed;
-        Entry(Uri tree, String id, String name, boolean directory, boolean device, long modified) {
+        final Document document;
+        SpectrogramName parsed;
+        boolean resolved;
+        Entry(Uri tree, String id, String name, boolean directory, boolean device, long modified, long size) {
             this.id = id;
             this.name = name;
             this.directory = directory;
@@ -73,8 +84,16 @@ final class SpectrogramPicker {
             uri = "file".equals(tree.getScheme()) ? Uri.fromFile(new File(id))
                     : DocumentsContract.buildDocumentUriUsingTree(tree, id);
             key = key(uri);
-            parsed = directory ? SpectrogramName.parse(name, modified)
-                    : SpectrogramStorage.describe(activity.getApplicationContext(), uri, name, modified);
+            parsed = SpectrogramName.parse(name, modified);
+            document = directory ? null : new Document(uri, size, modified);
+            resolved = directory;
+        }
+
+        boolean resolve(SpectrogramMetadata header) {
+            SpectrogramName previous = parsed;
+            parsed = parsed.forList(header);
+            resolved = true;
+            return previous.time != parsed.time || !previous.title.equals(parsed.title);
         }
     }
 
@@ -83,6 +102,8 @@ final class SpectrogramPicker {
     private final ArrayList<String> path = new ArrayList<>();
     private final LinkedHashMap<Uri, Selection> selected = new LinkedHashMap<>();
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    // A previous provider may ignore cancellation while blocked in read(). Keep browsing responsive.
+    private final ExecutorService headers = Executors.newFixedThreadPool(2);
     private final ExecutorService previews = Executors.newSingleThreadExecutor();
     private final ArrayList<Entry> entries = new ArrayList<>(), visible = new ArrayList<>();
     private String query = "";
@@ -101,6 +122,12 @@ final class SpectrogramPicker {
     private TextView empty;
     private Rows rows;
     private List<String> previewNames;
+    private View loading;
+    private boolean touching, scrolling, pendingFilter, finishedReading;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable reload = () -> display(false, true);
+    private ContentObserver observer;
+    private final List<Uri> watched = new ArrayList<>();
 
     SpectrogramPicker(Activity activity, Callback callback) {
         this.activity = activity;
@@ -215,7 +242,19 @@ final class SpectrogramPicker {
     }
 
     private void cancelQuery() {
+        cancelQuery(false);
+    }
+
+    private void cancelQuery(boolean keepObserver) {
         generation++;
+        main.removeCallbacks(reload);
+        main.removeCallbacks(applyPending);
+        pendingFilter = false;
+        if (!keepObserver && observer != null) {
+            activity.getContentResolver().unregisterContentObserver(observer);
+            observer = null;
+            watched.clear();
+        }
         if (signal != null) signal.cancel();
         if (task != null) task.cancel(true);
         signal = null;
@@ -224,11 +263,13 @@ final class SpectrogramPicker {
 
     void destroy() {
         destroyed = true;
+        main.removeCallbacks(endTouch);
         if (details != null) details.dismiss();
         cancelQuery();
         previewGeneration++;
         if (previewTask != null) previewTask.cancel(true);
         executor.shutdownNow();
+        headers.shutdownNow();
         previews.shutdownNow();
         if (dialog != null) dialog.dismiss();
         dialog = null;
@@ -237,26 +278,37 @@ final class SpectrogramPicker {
     }
 
     private void display() {
+        display(false, false);
+    }
+
+    private void display(boolean force, boolean keepPosition) {
         if (destroyed || tree == null || path.isEmpty()) return;
         ensureDialog();
         // show() also makes a previously hidden window visible after returning from SAF.
         dialog.show();
         if (!query.contentEquals(search.getText())) search.setText(query);
         updateHeader();
-        entries.clear();
-        filter();
-        empty.setText(R.string.spg_ui_reading_folder);
-        updateSelection();
-        cancelQuery();
+        if (!keepPosition) {
+            entries.clear();
+            filter();
+            empty.setText(R.string.spg_ui_reading_folder);
+        }
+        finishedReading = false;
+        loading.setVisibility(View.VISIBLE);
+        if (!keepPosition || force) updateSelection();
+        cancelQuery(keepPosition);
         final int request = generation;
         final Uri currentTree = tree;
         final boolean root = path.size() == 1;
         final String parent = path.get(path.size() - 1);
+        if ("content".equals(currentTree.getScheme()))
+            observe(DocumentsContract.buildChildDocumentsUriUsingTree(currentTree, parent));
         final CancellationSignal cancellation = new CancellationSignal();
         signal = cancellation;
         task = executor.submit(() -> {
             ArrayList<Entry> result = new ArrayList<>();
             boolean failed = false;
+            Uri notifications = null;
             try {
                 if ("file".equals(currentTree.getScheme())) {
                     File[] children = new File(parent).listFiles();
@@ -265,31 +317,46 @@ final class SpectrogramPicker {
                         cancellation.throwIfCanceled();
                         boolean dir = child.isDirectory();
                         if (dir || (child.isFile() && matches(child.getName())))
-                            result.add(new Entry(currentTree, child.getPath(), child.getName(), dir, false, child.lastModified()));
+                            result.add(new Entry(currentTree, child.getPath(), child.getName(), dir, false,
+                                    child.lastModified(), dir ? -1 : child.length()));
                     }
                 } else if (!Uri.EMPTY.equals(currentTree)) {
                     Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(currentTree, parent);
-                    String[] columns = {COLUMN_DOCUMENT_ID, COLUMN_MIME_TYPE, COLUMN_DISPLAY_NAME, COLUMN_LAST_MODIFIED};
+                    String[] columns = {COLUMN_DOCUMENT_ID, COLUMN_MIME_TYPE, COLUMN_DISPLAY_NAME, COLUMN_LAST_MODIFIED, COLUMN_SIZE};
                     try (Cursor cursor = activity.getContentResolver().query(children, columns, null, null, null, cancellation)) {
                         if (cursor == null) throw new IllegalStateException();
                         int idColumn = cursor.getColumnIndexOrThrow(COLUMN_DOCUMENT_ID);
                         int typeColumn = cursor.getColumnIndexOrThrow(COLUMN_MIME_TYPE);
                         int nameColumn = cursor.getColumnIndexOrThrow(COLUMN_DISPLAY_NAME);
                         int modifiedColumn = cursor.getColumnIndex(COLUMN_LAST_MODIFIED);
+                        int sizeColumn = cursor.getColumnIndex(COLUMN_SIZE);
+                        try { notifications = cursor.getNotificationUri(); }
+                        catch (UnsupportedOperationException ignored) { /* Optional provider feature. */ }
                         while (cursor.moveToNext()) {
                             cancellation.throwIfCanceled();
                             String id = cursor.getString(idColumn);
                             boolean dir = MIME_TYPE_DIR.equals(cursor.getString(typeColumn));
                             String name = cursor.getString(nameColumn);
-                            long modified = modifiedColumn < 0 || cursor.isNull(modifiedColumn) ? 0 : cursor.getLong(modifiedColumn);
+                            long modified = SpectrogramMetadataCache.number(cursor, modifiedColumn, 0);
                             if (id != null && (dir || matches(name)))
-                                result.add(new Entry(currentTree, id, name == null ? "" : name, dir, false, modified));
+                                result.add(new Entry(currentTree, id, name == null ? "" : name, dir, false,
+                                        modified, SpectrogramMetadataCache.number(cursor, sizeColumn, -1)));
                         }
                     }
                 }
                 if (root) for (File file : SpectrogramCatalog.localFiles(activity))
-                    result.add(new Entry(Uri.fromFile(file), file.getPath(), file.getName(), false, true, file.lastModified()));
+                    result.add(new Entry(Uri.fromFile(file), file.getPath(), file.getName(), false, true,
+                            file.lastModified(), file.length()));
             } catch (RuntimeException e) { failed = true; }
+            if (cancellation.isCanceled()) return;
+            List<Document> documents = new ArrayList<>();
+            for (Entry entry : result) if (!entry.directory) documents.add(entry.document);
+            Map<String, SpectrogramMetadata> cached = SpectrogramMetadataCache.lookup(activity, documents, force);
+            for (Entry entry : result) if (!entry.directory) {
+                SpectrogramMetadata header = cached.get(entry.document.key);
+                if (header != null) entry.resolve(header);
+            }
+            final Uri watch = notifications;
             final boolean error = failed;
             activity.runOnUiThread(() -> {
                 if (destroyed || !active || choosing || request != generation) return;
@@ -304,12 +371,100 @@ final class SpectrogramPicker {
                 } else {
                     entries.clear();
                     entries.addAll(result);
-                    filter();
+                    if (keepPosition) refreshRows(); else filter();
+                    if (watch != null) observe(watch);
+                    // The visible rows may still belong to an earlier snapshot during a gesture.
+                    Map<Uri, Entry> missing = new LinkedHashMap<>();
+                    for (Entry entry : entries) if (!entry.resolved) missing.put(entry.key, entry);
+                    if (missing.isEmpty()) {
+                        finishReading();
+                        return;
+                    }
+                    list.post(() -> {
+                        if (cancellation.isCanceled()) return;
+                        List<Entry> work = new ArrayList<>();
+                        int first = Math.max(0, list.getFirstVisiblePosition());
+                        for (int i = first; i < visible.size(); i++) {
+                            Entry item = visible.get(i);
+                            Entry current = item == null ? null : missing.remove(item.key);
+                            if (current != null) work.add(current);
+                        }
+                        work.addAll(missing.values());
+                        task = headers.submit(() -> fill(work, cancellation));
+                    });
                 }
             });
         });
     }
 
+    private void observe(Uri uri) {
+        if (watched.contains(uri)) return;
+        if (observer == null) observer = new ContentObserver(main) {
+            @Override public void onChange(boolean self) {
+                if (observer != this || destroyed || choosing) return;
+                main.removeCallbacks(reload);
+                main.postDelayed(reload, 350);
+            }
+        };
+        try {
+            activity.getContentResolver().registerContentObserver(uri, true, observer);
+            watched.add(uri);
+        } catch (RuntimeException ignored) { /* Optional, always enumerate again on open. */ }
+    }
+
+    private void fill(List<Entry> work, CancellationSignal cancellation) {
+        Map<Entry, Update> batch = new LinkedHashMap<>();
+        long last = SystemClock.uptimeMillis();
+        for (int i = 0; i < work.size(); i++) {
+            if (cancellation.isCanceled()) return;
+            Entry entry = work.get(i);
+            Update update = SpectrogramMetadataCache.read(activity, entry.document, cancellation);
+            if (cancellation.isCanceled()) return;
+            if (update != null) batch.put(entry, update);
+            boolean finished = i == work.size() - 1;
+            if (!finished && batch.size() < 64 && SystemClock.uptimeMillis() - last < 120) continue;
+            Map<Entry, Update> changes = batch;
+            batch = new LinkedHashMap<>();
+            SpectrogramMetadataCache.store(activity, new ArrayList<>(changes.values()), cancellation);
+            main.post(() -> {
+                if (cancellation.isCanceled()) return;
+                boolean changed = false;
+                for (Map.Entry<Entry, Update> change : changes.entrySet())
+                    changed |= change.getKey().resolve(change.getValue().header);
+                if (changed) refreshRows();
+                if (finished) finishReading();
+            });
+            last = SystemClock.uptimeMillis();
+        }
+    }
+
+    private void finishReading() {
+        finishedReading = true;
+        if (!pendingFilter) {
+            loading.setVisibility(View.GONE);
+            if (visible.isEmpty()) showEmpty();
+        }
+    }
+
+    private final Runnable applyPending = () -> {
+        if (pendingFilter && !touching && !scrolling) {
+            pendingFilter = false;
+            filter(true);
+            if (finishedReading) loading.setVisibility(View.GONE);
+        }
+    };
+
+    private void refreshRows() {
+        pendingFilter = true;
+        applyPending.run();
+    }
+
+    private final Runnable endTouch = () -> {
+        touching = false;
+        applyPending.run();
+    };
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility") // Observe gestures only. ListView handles clicks.
     private void ensureDialog() {
         if (dialog != null) return;
         dialog = new Dialog(activity, android.R.style.Theme_Holo_NoActionBar);
@@ -317,6 +472,8 @@ final class SpectrogramPicker {
         dialog.setOnCancelListener(d -> cancel());
         dialog.setContentView(R.layout.spectrogram_picker);
         location = dialog.findViewById(R.id.pickerLocation);
+        loading = dialog.findViewById(R.id.pickerLoading);
+        dialog.findViewById(R.id.pickerRefresh).setOnClickListener(v -> display(true, true));
         sortButton = dialog.findViewById(R.id.pickerSort);
         sortButton.setOnClickListener(v -> sortMenu());
         search = dialog.findViewById(R.id.pickerSearch);
@@ -336,7 +493,26 @@ final class SpectrogramPicker {
         list = dialog.findViewById(R.id.pickerList);
         rows = new Rows();
         list.setAdapter(rows);
-        list.setOnItemClickListener((parent, view, position, id) -> choose(position));
+        list.setOnItemClickListener((parent, view, position, id) -> choose((Entry) view.getTag()));
+        list.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                main.removeCallbacks(endTouch);
+                touching = true;
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                // ListView may dispatch its click after ACTION_UP, while clearing the pressed state.
+                main.postDelayed(endTouch, android.view.ViewConfiguration.getPressedStateDuration() + 16L);
+            }
+            return false;
+        });
+        list.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView view, int state) {
+                scrolling = state != SCROLL_STATE_IDLE;
+                if (!scrolling) main.post(applyPending);
+            }
+            @Override public void onScroll(AbsListView v, int first, int count, int total) {}
+        });
         empty = dialog.findViewById(R.id.pickerEmpty);
         preview = dialog.findViewById(R.id.pickerPreview);
         previewCaption = dialog.findViewById(R.id.pickerCaption);
@@ -390,7 +566,15 @@ final class SpectrogramPicker {
     }
 
     private void filter() {
+        filter(false);
+    }
+
+    private void filter(boolean preserve) {
         if (rows == null) return;
+        View top = preserve ? list.getChildAt(0) : null;
+        Entry anchor = top == null ? null : (Entry) top.getTag();
+        int offset = top == null ? 0 : top.getTop() - list.getPaddingTop();
+        boolean atStart = list.getFirstVisiblePosition() == 0 && offset == 0;
         String needle = query.trim().toLowerCase(Locale.ROOT);
         visible.clear();
         for (Entry e : entries) {
@@ -409,14 +593,27 @@ final class SpectrogramPicker {
         });
         if (path.size() > 1) visible.add(0, null);
         rows.notifyDataSetChanged();
-        list.setSelection(0);
-        empty.setText(needle.isEmpty() ? R.string.spg_picker_empty : R.string.spg_no_matches);
+        if (!preserve) list.setSelection(0);
+        else if (atStart) list.setSelectionFromTop(0, 0);
+        else if (anchor != null) {
+            for (int i = 0; i < visible.size(); i++) {
+                Entry item = visible.get(i);
+                if (item != null && item.key.equals(anchor.key)) {
+                    list.setSelectionFromTop(i, offset);
+                    break;
+                }
+            }
+        }
+        if (visible.isEmpty()) showEmpty();
         empty.setVisibility(visible.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
-    private void choose(int position) {
-        if (position < 0 || position >= visible.size()) return;
-        Entry e = visible.get(position);
+    private void showEmpty() {
+        empty.setText(!finishedReading ? R.string.spg_reading_headers :
+                query.trim().isEmpty() ? R.string.spg_picker_empty : R.string.spg_no_matches);
+    }
+
+    private void choose(Entry e) {
         if (e == null || e.directory) {
             query = "";
             if (e == null) path.remove(path.size() - 1); else path.add(e.id);
@@ -436,6 +633,7 @@ final class SpectrogramPicker {
             Entry e = getItem(position);
             View row = convert == null ? dialog.getLayoutInflater().inflate(
                     R.layout.spectrogram_picker_row, parent, false) : convert;
+            row.setTag(e);
             TextView name = row.findViewById(R.id.pickerTitle);
             TextView meta = row.findViewById(R.id.pickerDate);
             CheckBox check = row.findViewById(R.id.pickerChecked);

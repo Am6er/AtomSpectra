@@ -9,6 +9,8 @@
         <item name="android:textAllCaps">false</item>
     </style>
     <string name="spg_ui_clear">Clear search</string>
+    <string name="spg_refresh_headers">Refresh folder and reread file titles</string>
+    <string name="spg_reading_headers">Reading file titles…</string>
     <string name="spg_ui_reading_folder">Reading folder…</string>
     <string name="spg_ui_details">View file names</string>
     <string name="spg_ui_sort">Sort by</string>

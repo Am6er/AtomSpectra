@@ -669,7 +669,10 @@ final class SpectrogramStorage {
             throw new IOException("Cannot persist ASWF publication");
         }
         destinations(c).edit().remove(file.getName()).apply();
-        if (status == Status.COMPLETE) release(file);
+        if (status == Status.COMPLETE) {
+            release(file);
+            SpectrogramMetadataCache.published(c, target);
+        }
         int message = status == Status.DAMAGED ? R.string.spg_damaged_copy
                 : status == Status.INTERRUPTED ? R.string.spg_interrupted_copy : R.string.spg_saved;
         ToastHelper.showToastAndLog(c, TAG, c.getString(message, target.getPath()));

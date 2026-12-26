@@ -1,5 +1,7 @@
 <resources>
     <string name="spg_ui_clear">Очистить поиск</string>
+    <string name="spg_refresh_headers">Обновить папку и перечитать названия файлов</string>
+    <string name="spg_reading_headers">Чтение названий файлов…</string>
     <string name="spg_ui_reading_folder">Чтение папки…</string>
     <string name="spg_ui_details">Посмотреть имена файлов</string>
     <string name="spg_ui_sort">Сортировка</string>
