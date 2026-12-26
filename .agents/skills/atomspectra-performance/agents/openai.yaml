@@ -1,0 +1,6 @@
+interface:
+  display_name: "Atom Spectra · Производительность"
+  short_description: "Проверка отклика UI, открытия ASWF, жестов и срезов"
+
+policy:
+  allow_implicit_invocation: true

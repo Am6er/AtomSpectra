@@ -118,6 +118,16 @@ contract changes.
   sessions separate in `MapViewSession`. Regenerate `countries.geojson` using
   [the map instructions](tools/map/README.md). Keep Leaflet and its license intact.
 
+## Performance issues
+
+For Atom Spectra performance complaints or regressions, use
+[`$atomspectra-performance`](.agents/skills/atomspectra-performance/SKILL.md)
+before proposing a fix. This includes slow first results, unresponsive UI,
+ASWF opening, zoom, stuttering gestures and delayed slice or background previews.
+If automatic discovery is unavailable, read the linked file directly.
+Follow the affected UI action through to its visible result. For changes to
+shared spectrogram paths, check the full scenario matrix in the skill.
+
 ## Spectrograms and ASWF
 
 Read [the ASWF guide](docs/aswf.md) before changing import, recording,
