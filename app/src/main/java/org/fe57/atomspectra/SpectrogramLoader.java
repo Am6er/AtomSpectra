@@ -144,7 +144,7 @@ final class SpectrogramLoader {
         AtomSpectraSpectrogramData result = archive.window(0, limit, token,
                 n -> progress(R.string.spectrogram_loading_dialog_message, n));
         token.check();
-        result.prepare(SpectrogramUIViewState.instance.getCbin(activity.getResources().getConfiguration().orientation), 1);
+        result.prepareForOpen();
         post(() -> {
             if (AtomSpectraService.isRecording() || AtomSpectraService.isSpectrogramRecordingActive()
                     || SpectrogramRecorder.hasPendingWork()
@@ -291,11 +291,13 @@ final class SpectrogramLoader {
         running = true;
         order = null;
         message = progressMessage(R.string.spectrogram_loading_dialog_message, 0);
-        showProgress();
         new Thread(() -> {
             try { job.execute(); }
             catch (Exception e) { post(() -> fail(e)); }
         }, "ASWF-load").start();
+        // Progress and completion are posted back to this UI thread. Start reading
+        // while it builds the dialog, keeping Cancel available even on a slow import.
+        showProgress();
     }
 
     private void post(Runnable action) {

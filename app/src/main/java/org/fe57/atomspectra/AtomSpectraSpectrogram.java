@@ -164,8 +164,9 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                     }
                 }
                 @Override public void onStopPan() { navigator.interruptPan(); }
-                @Override public void onTimePinch(int group, long focus) {
-                    applySpectrumBin(group, focus);
+                @Override public void onTimePinch(int group, long focus, boolean overview) {
+                    if (overview) navigator.fitRecording();
+                    else applySpectrumBin(group, focus);
                 }
                 @Override public void onLivePageExpanded() {
                     if (AtomSpectraSpectrogramData.instance.releaseShortPage(spgView.getSnapshot())) {
@@ -611,7 +612,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         rangePreview.cancel();
         if (search != null) { search.close(false); search = null; }
         AtomSpectraSpectrogramData.Snapshot next = data.takeSnapshot();
-        state.onNewRecording(data.getRecordingId());
+        resetRecording(data.getRecordingId(), next.source);
         if (signal && Math.min(fg, fgEnd) >= tail.first) {
             state.fgLeftBound = next.project(fg - tail.first);
             state.fgRightBound = next.project(fgEnd - tail.first);
@@ -840,6 +841,13 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
 
     };
 
+    private void resetRecording(String id, SpectrogramArchive source) {
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        state.onNewRecording(id, source);
+        // Activity recreation reloads this preference even when the ID is unchanged.
+        state.setSbin(1, sharedPreferences);
+    }
+
     @Override
     protected void onStart() {
         super.onStart();
@@ -849,10 +857,9 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
         String currentRecordingId = AtomSpectraSpectrogramData.instance.getRecordingId();
         if (!Objects.equals(state.recordingId, currentRecordingId)) {
-            state.onNewRecording(currentRecordingId);
             SpectrogramArchive source = AtomSpectraSpectrogramData.instance.archive();
+            resetRecording(currentRecordingId, source);
             if (source != null && !source.live) state.resetVerticalScroll(false);
-            state.setSbin(1, sharedPreferences);
         }
 
         updateControlPanel();
@@ -1394,7 +1401,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         if (isActive) {
             SpectrogramUIViewState state = SpectrogramUIViewState.instance;
             String recording = AtomSpectraSpectrogramData.instance.getRecordingId();
-            if (!Objects.equals(recording, state.recordingId)) state.onNewRecording(recording);
+            if (!Objects.equals(recording, state.recordingId))
+                resetRecording(recording, AtomSpectraSpectrogramData.instance.archive());
             AtomSpectraSpectrogramData.Snapshot snapshot = AtomSpectraSpectrogramData.instance.snapshotForDisplay(state.autoScroll);
             navigator.bind(snapshot);
             if (snapshot.stride() > 1 && snapshot.stride() != state.sbin) {
@@ -1762,6 +1770,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
         AtomSpectraSpectrogramData.Snapshot snapshot = renderedSnapshot();
         value = Math.max(1, Math.min(value, SpectrogramUIViewState.MAX_SBIN));
+        boolean resetPitch = focus < 0 && (state.fitTime || state.intervalBin != 0);
         if (navigator.changeBin(value, focus)) return;
         if (snapshot != null && !snapshot.canBinRows(value)) {
             ToastHelper.showToastOnly(this, getString(R.string.spg_incompatible_bin));
@@ -1770,7 +1779,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         state.fitTime = false;
         int previous = state.sbin;
         state.setSbin(value, sharedPreferences);
-        if (state.sbin != previous) {
+        if (state.sbin != previous || resetPitch) {
             updateControlPanel();
             updateSpectrogram(false);
             colors.zoomReady();

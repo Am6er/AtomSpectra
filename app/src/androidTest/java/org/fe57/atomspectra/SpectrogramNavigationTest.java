@@ -816,6 +816,82 @@ public class SpectrogramNavigationTest {
         }
     }
 
+    @Test public void initialOverviewUsesTheLaidOutPlotAndHonorsEarlyTouch() throws Exception {
+        model.clear();
+        File file = new File(app.getCacheDir(), "fit-" + System.nanoTime() + ".aswf");
+        try {
+            long[] counts = new long[1024];
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), counts.length)) {
+                for (int i = 0; i < 2048; i++) {
+                    counts[0] = i + 1;
+                    writer.write(counts, 1000000);
+                }
+                writer.complete();
+            }
+            for (int rows : new int[]{512, 2048}) {
+                checkInitialOverview(file, rows, true, false);
+                checkInitialOverview(file, rows, false, false);
+            }
+            checkInitialOverview(file, 2048, true, true);
+        } finally {
+            file.delete();
+        }
+    }
+
+    private void checkInitialOverview(File file, int rows, boolean interrupt, boolean pinch) throws Exception {
+        SpectrogramArchive archive = new SpectrogramArchive();
+        CancellationToken token = new CancellationToken();
+        archive.append(new SpectrogramArchive.Part(file, 8, token));
+        AtomSpectraSpectrogramData first = archive.window(0, rows, token, ignored -> {});
+        try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                android.view.View status = a.findViewById(R.id.spgOverviewStatus);
+                model.replace(first, archive, 0);
+                SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+                state.onNewRecording(archive.id);
+                a.publishPage(-1, 0);
+                assertEquals(android.view.View.GONE, status.getVisibility());
+                if (rows == archive.total) {
+                    // A complete raw page can exceed the reduced budget before first draw.
+                    a.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW);
+                }
+                if (pinch) {
+                    SpectrogramZoomTest.pinch(plot, true, true, () -> {}, () -> {});
+                } else if (interrupt) {
+                    // Dispatch through the Activity's OnTouchListener as a real gesture does.
+                    long now = SystemClock.uptimeMillis();
+                    for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL}) {
+                        MotionEvent event = MotionEvent.obtain(now, now, action, 100, 100, 0);
+                        try { plot.dispatchTouchEvent(event); }
+                        finally { event.recycle(); }
+                    }
+                }
+                // Drive layout and pre-draw in this turn, before any posted task can run.
+                plot.layout(0, 0, 720, 600);
+                plot.getViewTreeObserver().dispatchOnPreDraw();
+                assertEquals(!interrupt, state.fitTime);
+                assertEquals(interrupt ? android.view.View.GONE : android.view.View.VISIBLE,
+                        status.getVisibility());
+            });
+            if (!interrupt) {
+                waitForPage(0, archive.total);
+                assertTrue(model.takeSnapshot().storedRows() <= SpectrogramMemory.rows());
+            } else if (rows == archive.total) {
+                long until = SystemClock.elapsedRealtime() + 5000;
+                while (model.takeSnapshot().storedRows() > 512 && SystemClock.elapsedRealtime() < until)
+                    SystemClock.sleep(25);
+                assertTrue(model.takeSnapshot().storedRows() <= 512);
+                assertEquals(1, model.takeSnapshot().stride());
+                assertFalse(SpectrogramUIViewState.instance.fitTime);
+                if (pinch) assertFalse(SpectrogramUIViewState.instance.fitChannels);
+            }
+        } finally {
+            SpectrogramMemory.reset();
+            model.clear();
+        }
+    }
+
     @Test public void archiveScrollSeekAndRotation() throws Exception {
         model.clear();
         int count = AtomSpectraSpectrogramData.MAX_ROWS + 1;

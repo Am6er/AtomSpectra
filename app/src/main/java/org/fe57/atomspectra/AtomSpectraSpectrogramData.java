@@ -88,6 +88,16 @@ public class AtomSpectraSpectrogramData {
         return frame;
     }
 
+    // onNewRecording resets both axes and the projection. Build that exact frame
+    // before publication, without changing the state of the still-visible file.
+    SpectrogramFrame prepareForOpen() {
+        Snapshot page = takeSnapshot();
+        SpectrogramFrame frame = new SpectrogramFrame(page, 1, 1, SpectrogramProjection.ORIGINAL);
+        page.installFrame(frame);
+        prepared = page;
+        return frame;
+    }
+
     void hold(Snapshot current) {
         synchronized (spectrogramSync) {
             if (current != null && current.source == archive && archive != null && archive.live && detached == null)
@@ -327,7 +337,7 @@ public class AtomSpectraSpectrogramData {
         limit = Integer.MAX_VALUE;
         s.stride = stride;
         s.rawRows += rows;
-        addDelta(counts, seconds, end, grid, last, null, gap, start, dose, compensated,
+        addDelta(counts, null, 0, seconds, end, grid, last, null, gap, start, dose, compensated,
                 peaks, lastPeakWithoutTail, peakCps, peakOffset);
     }
 
@@ -366,8 +376,9 @@ public class AtomSpectraSpectrogramData {
         // of the first displayed interval, even when it is a mid-file slice.
         Segment segment = lastSegment();
         if (segment.rowCount() == 0) segment.baseDate = row.startMillis;
-        addDelta(row.counts, SpectrogramReader.seconds(row.micros), row.millis, row.calibration,
-                row.telemetry, indexed ? row.identity : null, row.gapAfter(previous), row.startMillis);
+        addDelta(row.counts, row.nonzero, row.size, SpectrogramReader.seconds(row.micros), row.millis,
+                row.calibration, row.telemetry, indexed ? row.identity : null, row.gapAfter(previous),
+                row.startMillis, Double.NaN, Double.NaN, null, 0, 0, 0);
     }
 
     void addDelta(long[] channels, double duration, long timestamp, double[] calibration, RowTelemetry telemetry) {
@@ -381,11 +392,11 @@ public class AtomSpectraSpectrogramData {
 
     private void addDelta(long[] channels, double duration, long timestamp,
                           double[] calibration, RowTelemetry telemetry, Long identity, boolean gap, long start) {
-        addDelta(channels, duration, timestamp, calibration, telemetry, identity, gap, start,
+        addDelta(channels, null, 0, duration, timestamp, calibration, telemetry, identity, gap, start,
                 Double.NaN, Double.NaN, null, 0, 0, 0);
     }
 
-    private void addDelta(long[] channels, double duration, long timestamp,
+    private void addDelta(long[] channels, int[] nonzero, int size, double duration, long timestamp,
                           double[] calibration, RowTelemetry telemetry, Long identity, boolean gap, long start,
                           double dose, double compensated, float[] peaks, float lastPeakWithoutTail,
                           double peakCps, int peakOffset) {
@@ -395,10 +406,22 @@ public class AtomSpectraSpectrogramData {
         float[] rates = new float[m];
         float lastGroupWithoutTail = 0;
         long total = 0;
+        // scanRange lends sorted nonzero indices. Jump straight to each occupied
+        // display bin. Dense, live and pre-binned rows retain the sequential loop.
+        boolean sparse = nonzero != null && size < m;
         for (int k = 0, i = 0; k < m; k++) {
+            if (sparse) {
+                if (i == size) break;
+                // Inverse of floor((k + 1) * n / m), including unequal bin widths.
+                k = (int) (((nonzero[i] + 1L) * m - 1) / n);
+            }
             long sum = 0;
             int end = (k + 1) * n / m;
-            while (i < end) sum += channels[i++];
+            if (sparse) {
+                while (i < size && nonzero[i] < end) sum += channels[nonzero[i++]];
+            } else {
+                while (i < end) sum += channels[i++];
+            }
             rates[k] = duration == 0 ? 0 : (float) (sum / duration);
             if (k == m - 1 && duration > 0) {
                 // Subtract in integer space, before a large overflow channel can round away its neighbours.

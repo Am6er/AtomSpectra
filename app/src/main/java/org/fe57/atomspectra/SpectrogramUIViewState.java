@@ -39,11 +39,17 @@ public final class SpectrogramUIViewState {
     EnergyRequest energyRequest;
     // Explicit time windows can be shorter than a screen of ungrouped rows.
     int intervalLines, intervalBin;
+    // A pitch chosen by pinching a short recording can leave empty space.
+    // A time range selected by its endpoints must still allow data-level zoom.
+    boolean shortPitch;
 
     // A cached group can have a different pitch from the nominal pinch scale.
     int pinchBin;
 
-    void clearIntervalZoom() { intervalLines = intervalBin = pinchBin = 0; }
+    void clearIntervalZoom() {
+        intervalLines = intervalBin = pinchBin = 0;
+        shortPitch = false;
+    }
     public volatile boolean backgroundVisible = true;
     static final String HIDE_LAST = "spg-hide-last-channel";
     volatile boolean hideLast = true;
@@ -210,6 +216,12 @@ public final class SpectrogramUIViewState {
      * New spectrogram recording: clear selection and reset spectrum binning.
      * Does not reset palette, scale, channel bins, or visibility toggles.
      */
+    void onNewRecording(String newRecordingId, SpectrogramArchive source) {
+        onNewRecording(newRecordingId);
+        // An empty screen may receive its first live row under the same ID.
+        fitTime = source != null && !source.live;
+    }
+
     public void onNewRecording(String newRecordingId) {
         recordingId = newRecordingId != null ? newRecordingId : "";
         sbin = 1;

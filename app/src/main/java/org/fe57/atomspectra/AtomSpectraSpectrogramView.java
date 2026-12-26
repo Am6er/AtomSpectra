@@ -606,11 +606,16 @@ public class AtomSpectraSpectrogramView extends View {
         invalidate();
     }
 
-    // At 1:1 a short recording can leave space for incoming rows. A partial
-    // page of a longer archive must still zoom out by loading more data.
+    // When even the raw recording fits, pinch changes the pitch of the chosen
+    // groups. A partial page of a longer archive still needs data-level zoom.
     private boolean shortRecording() {
-        return spectrumBinning == 1 && snapshot != null && snapshot.firstRow() == 0
-                && snapshot.totalRows() <= linesPerScreen() && virtualRowsMeta.length <= linesPerScreen();
+        int lines = linesPerScreen();
+        if (snapshot == null || snapshot.firstRow() != 0 || virtualRowsMeta.length > lines) return false;
+        if (snapshot.totalRows() <= lines) return true;
+        // A live recording can outgrow one screen of raw rows while its groups
+        // still fit. Keep the chosen pitch until it returns to native height.
+        return boundViewState.shortPitch && boundViewState.intervalBin == spectrumBinning
+                && snapshot.totalRows() <= (long) lines * spectrumBinning;
     }
 
     private float shortRowPitch() {
@@ -628,7 +633,8 @@ public class AtomSpectraSpectrogramView extends View {
         boundViewState.fitTime = false;
         boundViewState.clearIntervalZoom();
         if (!nativePitch) {
-            boundViewState.intervalBin = 1;
+            boundViewState.shortPitch = true;
+            boundViewState.intervalBin = spectrumBinning;
             boundViewState.intervalLines = capacity;
         }
         verticalOffsetPx = first * (int) pitch;
@@ -641,6 +647,16 @@ public class AtomSpectraSpectrogramView extends View {
     // Fit mode may stretch a small number of groups to fill the plot. A detail
     // page uses the normal row pitch. Use it for both the anchor and preview.
     private float projectedGroupHeight(int next) {
+        // A complete page may leave room below the last group. Each part has
+        // its own partial group, and pause bands keep their height in rows.
+        if (snapshot.rowCount() == snapshot.totalRows()) {
+            long groups = 0;
+            for (AtomSpectraSpectrogramData.SegmentData part : segmentsData)
+                groups += (part.getRowCount() + (long) next - 1) / next;
+            for (GapMeta gap : gapsMeta) groups += gap.heightRows;
+            if (groups <= linesPerScreen())
+                return POINT_SIZE_PX * (float) groups / virtualRowsMeta.length;
+        }
         float pitch = POINT_SIZE_PX * (float) spectrumBinning / next;
         return Math.max(pitch, (float) spectrogramPlotHeightPx(getHeight()) / virtualRowsMeta.length);
     }
@@ -702,12 +718,14 @@ public class AtomSpectraSpectrogramView extends View {
         }
         if (factor > .92f && factor < 1.08f) return false;
         long total = snapshot.totalRows();
-        int limit = (int) Math.min(SpectrogramUIViewState.MAX_SBIN, Math.max(bin, 1 + (total - 1) / lines));
+        long fit = 1 + (total - 1) / lines;
+        int limit = (int) Math.min(SpectrogramUIViewState.MAX_SBIN, Math.max(bin, fit));
         int next = Math.max(1, Math.min(limit, Math.round(bin / factor)));
         if (next == bin) return false;
         pinchFocus = focus;
         predictedTimeBin = factor > 1 ? Math.round(next / factor) : 0;
-        stateChangedListener.onTimePinch(next, zoomCenter(total, center, lines, bin, next, pinchFocus));
+        stateChangedListener.onTimePinch(next, zoomCenter(total, center, lines, bin, next, pinchFocus),
+                next > bin && next == fit);
         return true;
     }
 
@@ -784,7 +802,7 @@ public class AtomSpectraSpectrogramView extends View {
             }
             predictedTimeBin = pinchFactor > 1 ? Math.round(next / pinchFactor) : 0;
             endPinch();
-            stateChangedListener.onTimePinch(next, focus);
+            stateChangedListener.onTimePinch(next, focus, next > current && next == fit);
         }
     }
 
@@ -904,7 +922,7 @@ public class AtomSpectraSpectrogramView extends View {
         default void onViewportChanged() {}
         default void onTimePan(int dy, int overflow) {}
         default void onStopPan() {}
-        default void onTimePinch(int group, long focus) {}
+        default void onTimePinch(int group, long focus, boolean overview) {}
         default void onLivePageExpanded() {}
         default void onChannelPinch(int group, int offset, SpectrogramUIViewState.EnergyRequest request) {}
         default void onColorChanged() {}
@@ -2315,15 +2333,16 @@ public class AtomSpectraSpectrogramView extends View {
         int virtualRowsCount = this.virtualRowsMeta.length;
         int colBinsCount = firstNonEmptyBinData.get(0).length; // first row of first segment
 
-        // A short recording (or the final few groups) still occupies the whole time axis.
-        lineHeight = spectrumBinning > 1 && virtualRowsCount > 0
-                ? Math.max(POINT_SIZE_PX, spgViewHeight / virtualRowsCount) : POINT_SIZE_PX;
-        if (boundViewState.fitTime && snapshot.source != null && !snapshot.source.live && snapshot.totalRows() == snapshot.rowCount() && virtualRowsCount > 0)
-            lineHeight = Math.max(1, spgViewHeight / virtualRowsCount);
+        // Grouping changes the data in a line, not its height. Only a complete
+        // overview fills the plot automatically, including fractional pixels.
+        // A growing live overview resumes scrolling when it reaches native pitch.
+        boolean fit = boundViewState.fitTime && snapshot.source != null
+                && snapshot.totalRows() == snapshot.rowCount() && virtualRowsCount > 0
+                && (!snapshot.source.live || virtualRowsCount <= linesPerScreen());
+        lineHeight = fit ? Math.max(1, spgViewHeight / virtualRowsCount) : POINT_SIZE_PX;
         if (selectionLines > 0) lineHeight = Math.max(1, Math.min(lineHeight, spgViewHeight / selectionLines));
         if (previewLine > 0) lineHeight = previewLine;
-        displayLineHeight = virtualRowsCount > 0 && virtualRowsCount <= spgViewHeight / lineHeight
-                && (spectrumBinning > 1 || boundViewState.fitTime && snapshot.source != null && !snapshot.source.live)
+        displayLineHeight = fit && virtualRowsCount <= spgViewHeight / lineHeight
                 ? (float) spgViewHeight / virtualRowsCount : lineHeight;
         int interval = intervalLines();
         if (interval > 0) {

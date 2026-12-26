@@ -7,7 +7,7 @@ import java.util.List;
 final class SpectrogramFrame {
     final int channelBin, timeBin;
     final boolean hideLast = SpectrogramUIViewState.instance.hideLast;
-    final SpectrogramProjection projection = SpectrogramUIViewState.instance.projection;
+    final SpectrogramProjection projection;
     final ArrayList<List<Rate>> traces = new ArrayList<>();
 
     static final class Rate {
@@ -51,13 +51,21 @@ final class SpectrogramFrame {
     static float maximum(float[] values, int first, int end) {
         float result = 0;
         for (int x = first; x < end; x++) {
-            float magnitude = Math.abs(values[x]);
+            // Avoid a Math.abs call per cell while ART is still interpreting the first page.
+            float value = values[x];
+            float magnitude = value < 0 ? -value : value;
             if (magnitude > result && magnitude < Float.POSITIVE_INFINITY) result = magnitude;
         }
         return result;
     }
 
     SpectrogramFrame(AtomSpectraSpectrogramData.Snapshot snapshot, int channelBin, int timeBin) {
+        this(snapshot, channelBin, timeBin, SpectrogramUIViewState.instance.projection);
+    }
+
+    SpectrogramFrame(AtomSpectraSpectrogramData.Snapshot snapshot, int channelBin, int timeBin,
+                     SpectrogramProjection projection) {
+        this.projection = projection;
         this.channelBin = channelBin;
         this.timeBin = timeBin;
         int width = (snapshot.channelCount() + channelBin - 1) / channelBin;

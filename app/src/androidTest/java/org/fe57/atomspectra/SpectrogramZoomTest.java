@@ -28,7 +28,12 @@ public class SpectrogramZoomTest {
         pinch(view, horizontal, false, moving, released);
     }
 
-    private static void pinch(View view, boolean horizontal, boolean spread, Runnable moving, Runnable released) {
+    static void pinch(View view, boolean horizontal, boolean spread, Runnable moving, Runnable released) {
+        pinch(view, horizontal, spread, .08f, moving, released);
+    }
+
+    private static void pinch(View view, boolean horizontal, boolean spread, float narrowSpan,
+                              Runnable moving, Runnable released) {
         long start = SystemClock.uptimeMillis();
         MotionEvent.PointerProperties p = new MotionEvent.PointerProperties(), q = new MotionEvent.PointerProperties();
         p.id = 0;
@@ -37,7 +42,7 @@ public class SpectrogramZoomTest {
         int[] actions = {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN | 256,
                 MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_UP | 256, MotionEvent.ACTION_UP};
         for (int i = 0; i < actions.length; i++) {
-            float span = (i < 2) != spread ? .22f : .08f;
+            float span = (i < 2) != spread ? .22f : narrowSpan;
             a.x = (.4f - (horizontal ? span : 0)) * view.getWidth();
             b.x = (.4f + (horizontal ? span : 0)) * view.getWidth();
             a.y = (.35f - (horizontal ? 0 : span)) * view.getHeight();
@@ -95,7 +100,7 @@ public class SpectrogramZoomTest {
             prefs.edit().putInt(portrait, 1).putInt(landscape, 1).putInt(Constants.CONFIG.CONF_SPG_SBIN, 1)
                     .putInt(SpectrogramUIViewState.CHARTS, SpectrogramChartsView.DEFAULT).apply();
             for (boolean auto : new boolean[]{true, false}) {
-                state.onNewRecording(model.getRecordingId());
+                state.onNewRecording(model.getRecordingId(), model.archive());
                 state.fitChannels = false;
                 try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
                     screen.onActivity(activity -> {
@@ -167,9 +172,260 @@ public class SpectrogramZoomTest {
         return canvas.bottom;
     }
 
+    @Test public void firstLiveRowOnAlreadyOpenEmptyScreenKeepsNativePitch() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        File file = SpectrogramStorage.newRecording(app);
+        model.clear();
+        try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            String id = model.getRecordingId();
+            model.startPart(app, new Spectrum(2), Uri.fromFile(file), "first", null);
+            assertEquals(id, model.getRecordingId());
+            model.addDelta(new long[]{100, 0}, 5, 5000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                int pitch = plot.spectrogramPlotHeightPx(plot.getHeight()) / plot.linesPerScreen();
+                a.publishPage(0, 0);
+                assertEquals(pitch, drawnBottom(plot));
+                for (int i = 2; i <= 91; i++)
+                    model.addDelta(new long[2], 5, i * 5000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+                a.publishPage(0, 0);
+                int chrome = plot.getHeight() - plot.spectrogramPlotHeightPx(plot.getHeight());
+                plot.layout(0, 0, plot.getWidth(), chrome + 60 * pitch);
+                SpectrogramUIViewState.instance.autoRange = true;
+                double before = plot.colorHigh();
+                pinch(plot, false, () -> {}, () -> {
+                    assertEquals(2, SpectrogramUIViewState.instance.sbin);
+                    assertTrue(plot.visibleMaximum() < before);
+                    assertEquals(plot.visibleMaximum(), plot.colorHigh(), .001);
+                });
+                a.applySpectrumBin(3);
+                model.clear();
+                a.publishPage(0, 0);
+                assertEquals(1, SpectrogramUIViewState.instance.sbin);
+            });
+            screen.recreate();
+            screen.onActivity(a -> assertEquals(1, SpectrogramUIViewState.instance.sbin));
+        } finally {
+            model.clear();
+            file.delete();
+        }
+    }
+
+    @Test public void pinchPreviewCountsPartialGroupsOnBothSidesOfPause() {
+        AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+        for (int part = 0; part < 2; part++) {
+            data.addWindowSegment(Uri.EMPTY, 8, 0, "test");
+            for (int i = 0; i < 45; i++)
+                data.addDelta(new long[]{1, 0}, 1, (part * 60 + i + 1) * 1000L,
+                        new double[]{0, 1}, RowTelemetry.EMPTY);
+        }
+        AtomSpectraSpectrogramData.Snapshot page = data.takeSnapshot();
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        boolean compact = state.compactGaps;
+        try {
+            state.onNewRecording("");
+            state.fitTime = false;
+            state.sbin = 3;
+            state.compactGaps = true;
+            state.setSelection(page.atRow(0), page.atRow(0), page.atRow(0), page.atRow(0));
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                plot.layout(0, 0, 900, 1200);
+                plot.renderSpectrogram(page, state, false);
+                int pitch = plot.linePixels();
+                assertEquals(31 * pitch, drawnBottom(plot));
+                plot.previewZoom(2, page.atRow(44), true);
+                assertEquals((23 + 1 + 23) * pitch, drawnBottom(plot));
+            });
+        } finally {
+            state.compactGaps = compact;
+            state.onNewRecording("");
+        }
+    }
+
+    @Test public void manualGroupingLeavesRoomForIncomingRowsAtNativePitch() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        int previous = prefs.getInt(Constants.CONFIG.CONF_SPG_SBIN, 1);
+        File file = SpectrogramStorage.newRecording(app);
+        model.clear();
+        try {
+            model.startPart(app, new Spectrum(128), Uri.fromFile(file), "group", null);
+            long[] row = new long[128];
+            row[12] = 8;
+            for (int i = 1; i <= 300; i++)
+                model.addDelta(row, 5, i * 5000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+            state.onNewRecording(model.getRecordingId(), model.archive());
+            state.setSbin(1, prefs);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    int pitch = plot.linePixels();
+                    int chrome = plot.getHeight() - plot.spectrogramPlotHeightPx(plot.getHeight());
+                    plot.layout(0, 0, plot.getWidth(), chrome + 600 * pitch);
+                    assertEquals(600, plot.linesPerScreen());
+                    assertEquals(300 * pitch, drawnBottom(plot));
+                    a.applySpectrumBin(2);
+                    assertEquals(150 * pitch, drawnBottom(plot));
+                    a.applySpectrumBin(3);
+                    assertEquals(100 * pitch, drawnBottom(plot));
+                    assertEquals(299, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    assertEquals(99.5f * pitch, plot.probeY(299), .01f);
+                    assertNull(plot.rowAt(100 * pitch));
+                    pinch(plot, false, true, () -> {}, () -> {});
+                    assertTrue(drawnBottom(plot) > 100 * pitch);
+                    assertEquals(3, state.sbin);
+                    pinch(plot, false, () -> {}, () -> {});
+                    assertEquals(100 * pitch, drawnBottom(plot));
+                    assertEquals(3, state.sbin);
+                    pinch(plot, false, true, () -> {}, () -> {});
+                    a.applySpectrumBin(3);
+                    assertEquals(100 * pitch, drawnBottom(plot));
+                    for (int i = 301; i <= 304; i++) {
+                        model.addDelta(row, 5, i * 5000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+                        a.publishPage(0, 0);
+                        assertEquals(((i + 2) / 3) * pitch, drawnBottom(plot));
+                        assertEquals(i - 1, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    }
+                    a.applySpectrumBin(1);
+                    assertEquals(304 * pitch, drawnBottom(plot));
+                    state.fitTime = true;
+                    a.publishPage(0, 0);
+                    assertEquals(600 * pitch, drawnBottom(plot));
+                    a.applySpectrumBin(1);
+                    assertEquals(304 * pitch, drawnBottom(plot));
+                    a.applySpectrumBin(3);
+                    for (int i = 305; i <= 600; i++)
+                        model.addDelta(row, 5, i * 5000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+                    a.publishPage(0, 0);
+                    pinch(plot, false, true, () -> {}, () -> {});
+                    int zoomed = drawnBottom(plot);
+                    assertTrue(zoomed > 200 * pitch && zoomed < 600 * pitch);
+                    model.addDelta(row, 5, 601 * 5000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+                    a.publishPage(0, 0);
+                    assertEquals(zoomed * 201.0 / 200, drawnBottom(plot), 1);
+                    pinch(plot, false, () -> {}, () -> {});
+                    assertEquals(201 * pitch, drawnBottom(plot));
+                    assertEquals(3, state.sbin);
+                    // Finish the last group, then append one row past the bottom.
+                    // A negative center follows the normal live update path.
+                    plot.layout(0, 0, plot.getWidth(), chrome + 201 * pitch);
+                    for (int i = 602; i <= 604; i++) {
+                        model.addDelta(row, 5, i * 5000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+                        a.publishPage(-1, 0);
+                        assertEquals(i == 604 ? 3 : 0, plot.getSnapshot().globalRow(plot.getVisibleStartRow()));
+                        assertEquals(i - 1, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    }
+                });
+            }
+        } finally {
+            model.clear();
+            file.delete();
+            state.onNewRecording("");
+            state.setSbin(previous, prefs);
+        }
+    }
+
+    private static void waitForStride(AtomSpectraSpectrogramData model, int stride) {
+        long deadline = SystemClock.elapsedRealtime() + 5000;
+        while (model.takeSnapshot().stride() != stride && SystemClock.elapsedRealtime() < deadline)
+            SystemClock.sleep(20);
+        assertEquals(stride, model.takeSnapshot().stride());
+    }
+
+    @Test public void fileOverviewFillsPlotButManualGroupingSurvivesRecreation() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        int previous = prefs.getInt(Constants.CONFIG.CONF_SPG_SBIN, 1);
+        File file = new File(app.getCacheDir(), "group-" + System.nanoTime() + ".aswf");
+        model.clear();
+        try {
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), 2)) {
+                for (int i = 0; i < 91; i++) writer.write(new long[]{1, i}, 5000000);
+                writer.complete();
+            }
+            SpectrogramArchive archive = new SpectrogramArchive();
+            CancellationToken token = new CancellationToken();
+            archive.append(new SpectrogramArchive.Part(file, 8, token));
+            model.replace(archive.window(0, 91, token, ignored -> {}), archive, 0);
+            state.onNewRecording(archive.id);
+            state.setSbin(1, prefs);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertEquals(plot.spectrogramPlotHeightPx(plot.getHeight()), drawnBottom(plot));
+                    a.applySpectrumBin(2);
+                });
+                waitForStride(model, 2);
+                for (int pass = 0; pass < 2; pass++) {
+                    if (pass == 1) screen.recreate();
+                    screen.onActivity(a -> {
+                        AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                        assertEquals(2, state.sbin);
+                        assertFalse(state.fitTime);
+                        int height = plot.spectrogramPlotHeightPx(plot.getHeight());
+                        int pitch = height / plot.linesPerScreen();
+                        assertEquals(46 * pitch, drawnBottom(plot));
+                        assertEquals(90, plot.getSnapshot().globalRow(plot.rowAt(46 * pitch - 1)));
+                        assertNull(plot.rowAt(46 * pitch));
+                    });
+                }
+                archive.clearLevels();
+                screen.onActivity(a -> a.applySpectrumBin(3));
+                waitForStride(model, 3);
+                // With all 91 rows in memory, spreading from manual ×3 to ×2
+                // must not stretch the preview or substitute a nearby cached level.
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    int pitch = plot.linePixels();
+                    int chrome = plot.getHeight() - plot.spectrogramPlotHeightPx(plot.getHeight());
+                    plot.layout(0, 0, plot.getWidth(), chrome + 60 * pitch);
+                    assertEquals(31 * pitch, drawnBottom(plot));
+                    pinch(plot, false, true, .14f, () -> {}, () ->
+                            assertEquals(46 * pitch, drawnBottom(plot), pitch));
+                });
+                waitForStride(model, 2);
+                // On a smaller plot an explicit 84-row interval uses 42 pairs.
+                // Spreading should now request individual rows from the file.
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    int chrome = plot.getHeight() - plot.spectrogramPlotHeightPx(plot.getHeight());
+                    assertEquals(46 * plot.linePixels(), drawnBottom(plot));
+                    state.intervalBin = 2;
+                    state.intervalLines = 42;
+                    plot.layout(0, 0, plot.getWidth(), chrome + 60 * plot.linePixels());
+                    assertEquals(60, plot.linesPerScreen());
+                    plot.centerOn(plot.getSnapshot().atRow(42));
+                    pinch(plot, false, true, () -> {}, () -> {});
+                });
+                waitForStride(model, 1);
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    int chrome = plot.getHeight() - plot.spectrogramPlotHeightPx(plot.getHeight());
+                    plot.layout(0, 0, plot.getWidth(), chrome + 60 * plot.linePixels());
+                    pinch(plot, false, () -> {}, () -> {});
+                    // The overview can group the existing raw page in memory.
+                    assertTrue(state.fitTime);
+                    assertEquals(2, state.sbin);
+                    assertEquals(90, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    assertEquals(plot.spectrogramPlotHeightPx(plot.getHeight()), drawnBottom(plot));
+                });
+            }
+        } finally {
+            model.clear();
+            file.delete();
+            state.onNewRecording("");
+            state.setSbin(previous, prefs);
+        }
+    }
+
     @Test public void shortLiveIntervalPinchesBackToNativePitchAndInAgain() throws Exception {
         AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        int previous = prefs.getInt(Constants.CONFIG.CONF_SPG_SBIN, 1);
         File file = SpectrogramStorage.newRecording(app);
         model.clear();
         try {
@@ -178,7 +434,8 @@ public class SpectrogramZoomTest {
             row[12] = 8;
             for (int i = 1; i <= 48; i++)
                 model.addDelta(row, 10, i * 10000L, new double[]{0, 1}, RowTelemetry.EMPTY);
-            state.onNewRecording(model.getRecordingId());
+            state.onNewRecording(model.getRecordingId(), model.archive());
+            state.setSbin(1, prefs);
             try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
                 screen.onActivity(a -> {
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
@@ -220,7 +477,8 @@ public class SpectrogramZoomTest {
             model.clear();
             file.delete();
             state.onNewRecording("");
-            state.loadFromPreferences(PrefHelper.getASSharedPreferences(app));
+            state.setSbin(previous, prefs);
+            state.loadFromPreferences(prefs);
         }
     }
 
