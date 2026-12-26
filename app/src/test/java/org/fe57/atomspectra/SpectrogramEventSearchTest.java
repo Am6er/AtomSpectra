@@ -162,6 +162,21 @@ public class SpectrogramEventSearchTest {
         assertEquals(events.chronological, new SpectrogramEvents(search.hits, 0).chronological);
     }
 
+    @Test public void shorterNestedBurstCannotShortenTheSeries() throws Exception {
+        SpectrogramEventSearch s = search(true, false, 0, 65);
+        for (int i = 0; i < 65; i++) {
+            long extra = i == 20 ? 44 : i >= 28 && i <= 31 ? 51 : i >= 35 && i <= 39 ? 10 : 0;
+            s.accept(row(i, 1, new long[]{1 + extra}));
+        }
+        SpectrogramEvents.Group group = new SpectrogramEvents(s.hits).groups.get(0);
+        assertEquals(2, group.members.size());
+        assertEquals(20, group.range().first);
+        assertEquals(35, group.range().last);
+        SpectrogramEventFrame.Interval next = new SpectrogramEventFrame.Interval(39, 39, 0, 0);
+        assertTrue(group.accepts(new SpectrogramEventSearch.Hit(next, next, next, false, false,
+                1, 5, 10, 0, 0, 1, group.strongest.segment, 39, 40, null), 3));
+    }
+
     @Test public void burstGroupingUsesEndToStartAndOffSeparatesAdjacentRows() {
         java.util.List<SpectrogramEventSearch.Hit> hits = new java.util.ArrayList<>();
         long[] times = {1000, 2000, 13000, 24001};

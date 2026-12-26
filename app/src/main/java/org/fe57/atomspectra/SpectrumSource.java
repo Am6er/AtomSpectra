@@ -83,6 +83,7 @@ public interface SpectrumSource {
 
     // +++ ACTION_SOURCE_READY +++
     String ACTION_SOURCE_READY = "org.fe57.atomspectra.ACTION_SOURCE_READY";
+    String EXTRA_UNVERIFIED_STOP = "org.fe57.atomspectra.EXTRA_UNVERIFIED_STOP";
     String EXTRA_SOURCE_STATUS = "org.fe57.atomspectra.EXTRA_SOURCE_STATUS";
     String EXTRA_SOURCE_DEVICE_ID = "org.fe57.atomspectra.EXTRA_SOURCE_DEVICE_ID";
     String EXTRA_SOURCE_CALIBRATION_COEFFS = "org.fe57.atomspectra.EXTRA_SOURCE_CALIBRATION_COEFFS";

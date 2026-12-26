@@ -3653,7 +3653,8 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
 
         connectDecisionDialog = DialogHelper.showStackedActions(this,
                 getString(R.string.device_connect_decision_title),
-                getString(R.string.device_connect_decision_text, userFacingDeviceName()),
+                getString(AtomSpectraService.hasUnverifiedStop()
+                        ? R.string.device_unverified_stop : R.string.device_connect_decision_text, userFacingDeviceName()),
                 false,
                 new DialogHelper.StackedAction(getString(R.string.device_decision_replace), () -> {
                     connectDecisionDialog = null;

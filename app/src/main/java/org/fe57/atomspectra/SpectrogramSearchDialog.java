@@ -59,6 +59,8 @@ final class SpectrogramSearchDialog {
         private int cursor;
         private boolean reveal;
         private boolean grouping = true;
+        private boolean choosingGap;
+        private String gapDraft;
         private int interval = SpectrogramEvents.DEFAULT_GAP_SECONDS;
         SpectrogramCompareDialog.State comparison;
         boolean comparisonShowing;
@@ -145,6 +147,8 @@ final class SpectrogramSearchDialog {
     private SpectrogramCompareDialog comparison;
     private Dialog trendDialog;
     private AlertDialog gapDialog;
+    private EditText gapInput;
+    private Runnable refreshGap;
     private SpectrogramTrendView trendView;
     private boolean rotating;
 
@@ -170,11 +174,22 @@ final class SpectrogramSearchDialog {
         dialog.setOnCancelListener(d -> stop());
         render();
         showFullScreen(dialog, root);
+        if (state.choosingGap && refreshGap != null) {
+            if (state.gapDraft == null) chooseGap(refreshGap);
+            else {
+                customGap(refreshGap);
+                gapInput.setText(state.gapDraft);
+            }
+            state.choosingGap = false;
+            state.gapDraft = null;
+        }
         if (state.graph != null) showTrend(state.graph);
         if (state.comparisonShowing && state.comparison != null) showComparison();
     }
 
     State retain() {
+        state.choosingGap = gapDialog != null && gapDialog.isShowing();
+        state.gapDraft = state.choosingGap && gapInput != null ? gapInput.getText().toString() : null;
         if (comparison != null && comparison.visible()) {
             state.comparison = comparison.retain();
             state.comparisonShowing = true;
@@ -331,6 +346,7 @@ final class SpectrogramSearchDialog {
     }
 
     private void chooseGap(Runnable update) {
+        gapInput = null;
         String[] labels = new String[GAPS.length + 1];
         int selected = GAPS.length;
         for (int i = 0; i < GAPS.length; i++) {
@@ -362,6 +378,7 @@ final class SpectrogramSearchDialog {
                 .setView(box).setPositiveButton(android.R.string.ok, null)
                 .setNegativeButton(android.R.string.cancel, null).create();
         gapDialog = editor;
+        gapInput = input;
         editor.setOnShowListener(d -> {
             View ok = editor.getButton(AlertDialog.BUTTON_POSITIVE);
             ok.setOnClickListener(v -> {
@@ -463,6 +480,7 @@ final class SpectrogramSearchDialog {
             start.setEnabled(state.fast || state.slow);
             start.setAlpha(start.isEnabled() ? 1f : .4f);
         };
+        refreshGap = refresh;
         gap.setOnClickListener(v -> chooseGap(refresh));
         sensitivity.setOnCheckedChangeListener((g, id) -> {
             state.sensitivity = g.indexOfChild(g.findViewById(id));

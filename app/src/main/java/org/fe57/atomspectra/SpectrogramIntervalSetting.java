@@ -23,7 +23,7 @@ final class SpectrogramIntervalSetting {
                 : activity.getString(active ? R.string.delta_active : R.string.delta_idle, seconds);
     }
 
-    static void choose(Activity activity, Runnable changed) {
+    static AlertDialog choose(Activity activity, Runnable changed) {
         SharedPreferences prefs = PrefHelper.getASSharedPreferences(activity);
         int step = Constants.SPG_DELTA_DURATION_MIN;
         String[] options = new String[1 + Constants.SPG_DELTA_DURATION_MAX / step];
@@ -38,5 +38,6 @@ final class SpectrogramIntervalSetting {
                     changed.run();
                 }).setNegativeButton(android.R.string.cancel, null).show();
         if (value <= 2 * step) chooser.getListView().setSelection(0);
+        return chooser;
     }
 }

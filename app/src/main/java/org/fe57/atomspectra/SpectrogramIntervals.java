@@ -19,7 +19,31 @@ import java.util.concurrent.Executors;
 
 /** Time fields are wall-clock boundaries. Selections remain inclusive original file rows. */
 final class SpectrogramIntervals {
-    interface Apply { void run(long first, long last); }
+    private static final class Draft {
+        final long[] days;
+        final boolean clock;
+        int pickerIndex;
+        android.os.Bundle pickerState;
+
+        Draft(long[] times, boolean clock) {
+            days = new long[]{times[2], times[3]};
+            this.clock = clock;
+        }
+    }
+
+    private android.app.Dialog picker;
+    private Draft editing;
+
+    private void pick(android.app.Dialog dialog, int index) {
+        picker = dialog;
+        editing.pickerIndex = index;
+        dialog.show();
+    }
+
+    void savePicker() {
+        if (editing != null)
+            editing.pickerState = picker != null && picker.isShowing() ? picker.onSaveInstanceState() : null;
+    }
 
     private final AtomSpectraSpectrogram activity;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -142,7 +166,7 @@ final class SpectrogramIntervals {
         view.setCompoundDrawablesRelative(null,null,arrow,null);
     }
 
-    void show(boolean viewport, boolean bg, Apply apply) {
+    void show(boolean viewport, boolean bg) {
         if (plot.getSnapshot()==null || worker.isShutdown()) return;
         SpectrogramArchive source = plot.getSnapshot().source;
         if (source == null || source.total <= 0) return;
@@ -162,7 +186,10 @@ final class SpectrogramIntervals {
                 times[3] = time(source,to,false);
             } catch (IOException | IllegalArgumentException ignored) { times[0] = 0; }
             activity.runOnUiThread(() -> {
-                if (valid(source,serial)) dialog(source,serial,viewport,bg,selected,from,to,times,apply);
+                if (!valid(source, serial)) return;
+                boolean clock = hasOrderedTimes(source) && times[0] != 0 && times[1] > times[0]
+                        && times[2] != 0 && times[3] >= times[2];
+                dialog(source, viewport, bg, selected, from, to, times, new Draft(times, clock));
             });
         });
     }
@@ -189,17 +216,20 @@ final class SpectrogramIntervals {
         final long initial;
         final String original;
         long day;
+        TextView time, pickDate;
         Runnable changed;
 
         Boundary(SpectrogramSheet sheet, int title, boolean clock, boolean dates, long initial, long row) {
             this.clock = clock;
-            this.day = this.initial = initial;
+            this.initial = initial;
+            int side = title == R.string.water_from ? 0 : 1;
+            this.day = editing.days[side];
             original = clock ? SpectrogramTime.clock(initial) : Long.toString(row + 1);
             input = sheet.field(title, original, clock ? InputType.TYPE_CLASS_TEXT
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS : InputType.TYPE_CLASS_NUMBER);
             if (!clock) return;
             LinearLayout container = (LinearLayout) input.getParent();
-            TextView time = sheet.text("◷", 25);
+            time = sheet.text("◷", 25);
             time.setContentDescription(activity.getString(R.string.time_pick, activity.getString(title)));
             time.setTextColor(0xff68e0ea);
             time.setGravity(android.view.Gravity.CENTER);
@@ -209,25 +239,25 @@ final class SpectrogramIntervals {
                 Calendar date = Calendar.getInstance();
                 try { date.setTimeInMillis(value()); }
                 catch (IllegalArgumentException ex) { date.setTimeInMillis(day); }
-                new TimePickerDialog(activity, (picker, h, m) ->
+                pick(new TimePickerDialog(activity, (picker, h, m) ->
                         input.setText(String.format(Locale.US, "%02d:%02d", h, m)),
-                        date.get(Calendar.HOUR_OF_DAY), date.get(Calendar.MINUTE), true).show();
+                        date.get(Calendar.HOUR_OF_DAY), date.get(Calendar.MINUTE), true), side * 2);
             });
             if (dates) {
                 SimpleDateFormat fmt = new SimpleDateFormat("dd.MM.yyyy", Locale.getDefault());
-                TextView pick = sheet.note(fmt.format(new Date(day)) + "  ▾");
+                TextView pick = pickDate = sheet.note(fmt.format(new Date(day)) + "  ▾");
                 pick.setTextColor(0xff68e0ea);
                 pick.setMinimumHeight(sheet.dp(44));
                 pick.setFocusable(true);
                 pick.setOnClickListener(v -> {
                     Calendar date = Calendar.getInstance();
                     date.setTimeInMillis(day);
-                    new DatePickerDialog(activity, (picker, year, month, d) -> {
+                    pick(new DatePickerDialog(activity, (picker, year, month, d) -> {
                         date.set(year, month, d, 12, 0, 0);
-                        day = date.getTimeInMillis();
+                        editing.days[side] = day = date.getTimeInMillis();
                         pick.setText(activity.getString(R.string.spg_dropdown, fmt.format(new Date(day))));
                         if (changed != null) changed.run();
-                    }, date.get(Calendar.YEAR), date.get(Calendar.MONTH), date.get(Calendar.DAY_OF_MONTH)).show();
+                    }, date.get(Calendar.YEAR), date.get(Calendar.MONTH), date.get(Calendar.DAY_OF_MONTH)), side * 2 + 1);
                 });
             }
         }
@@ -253,14 +283,16 @@ final class SpectrogramIntervals {
         }
     }
 
-    private void dialog(SpectrogramArchive source, int serial, boolean viewport, boolean bg,
-                        boolean selected, long from, long to, long[] t, Apply apply) {
+    private void dialog(SpectrogramArchive source, boolean viewport, boolean bg,
+                        boolean selected, long from, long to, long[] t, Draft draft) {
+        int serial = ++generation;
+        editing = draft;
         SpectrogramSheet sheet = new SpectrogramSheet(activity,viewport ? R.string.water_time
                 : bg ? R.string.water_background_title : R.string.water_signal_title);
         SimpleDateFormat day = new SimpleDateFormat("dd.MM.yyyy",Locale.getDefault());
         String date = day.format(new Date(t[0]));
         boolean sameDay = date.equals(day.format(new Date(t[1])));
-        boolean clock = hasOrderedTimes(source) && t[0]!=0 && t[1]>t[0] && t[2]!=0 && t[3]>=t[2];
+        boolean clock = draft.clock;
         String prefix = sameDay ? "" : date + " ";
         String suffix = sameDay ? "" : day.format(new Date(t[1])) + " ";
         String bounds = clock ? activity.getString(R.string.time_bounds,
@@ -328,11 +360,19 @@ final class SpectrogramIntervals {
                         return;
                     }
                     sheet.dismiss();
-                    apply.run(a, b);
+                    if (viewport) navigator.showInterval(a, b);
+                    else activity.applyRegion(bg, a, b);
                 });
             });
         });
         sheet.show();
+        activity.dialogs.track(sheet, a -> a.intervals.dialog(source, viewport, bg, selected, from, to, t, draft),
+                lo.input, hi.input);
+        if (draft.pickerState != null) {
+            View button = new View[]{lo.time, lo.pickDate, hi.time, hi.pickDate}[draft.pickerIndex];
+            if (button != null && button.performClick()) picker.onRestoreInstanceState(draft.pickerState);
+            draft.pickerState = null;
+        }
     }
 
     android.view.View describe(SpectrogramSheet sheet, java.util.List<AtomSpectraSpectrogramData.SegmentExportRange> ranges,
@@ -368,5 +408,9 @@ final class SpectrogramIntervals {
         return row;
     }
 
-    void close() { ++generation; worker.shutdownNow(); }
+    void close() {
+        ++generation;
+        if (picker != null) picker.dismiss();
+        worker.shutdownNow();
+    }
 }

@@ -147,8 +147,28 @@ public class AtomSpectraSpectrogramSettings extends Activity {
     private void setupSpgRecordingLocation() {
         TextView location = findViewById(R.id.spgRecordLocation);
         String folder = sp.getString(Constants.CONFIG.CONF_DIRECTORY_SELECTED, null);
-        location.setText(getString(R.string.spg_record_location, folder == null ?
-                getString(R.string.error_working_dir_not_set) : android.net.Uri.parse(folder).getPath()));
+        String missing = getString(R.string.error_working_dir_not_set);
+        location.setText(getString(R.string.spg_record_location, missing));
+        if (folder != null) {
+            android.net.Uri uri = android.net.Uri.parse(folder);
+            if ("file".equals(uri.getScheme())) {
+                location.setText(getString(R.string.spg_record_location, uri.getPath()));
+            } else {
+                new Thread(() -> {
+                    try {
+                        androidx.documentfile.provider.DocumentFile dir =
+                                androidx.documentfile.provider.DocumentFile.fromTreeUri(getApplicationContext(), uri);
+                        String name = dir == null ? null : dir.getName();
+                        if (name != null && !name.isEmpty()) runOnUiThread(() -> {
+                            if (!isDestroyed() && !isFinishing())
+                                location.setText(getString(R.string.spg_record_location, name));
+                        });
+                    } catch (IllegalArgumentException | SecurityException ignored) {
+                        // A revoked tree cannot supply a display name.
+                    }
+                }, "Spectrogram-FolderName").start();
+            }
+        }
         android.widget.Button retry = findViewById(R.id.spgRetryPublish);
         retry.setVisibility(View.GONE);
         Runnable refresh = () -> runOnUiThread(() -> {

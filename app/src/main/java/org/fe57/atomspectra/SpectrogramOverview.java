@@ -127,6 +127,7 @@ final class SpectrogramOverview {
         long index;
         Block block;
         boolean gapBefore;
+        long previousEnd;
         Builder(long count, Sink sink) {
             long step = 1;
             while (count / step > 4096) step *= 2;
@@ -138,11 +139,15 @@ final class SpectrogramOverview {
             if (block == null) {
                 block = new Block();
                 block.gap = index == 0 && gapBefore;
+                block.endTime = previousEnd;
             }
             block.add(index++, row);
         }
         void finish() throws IOException {
-            if (block != null) sink.accept(block);
+            if (block != null) {
+                previousEnd = block.endTime;
+                sink.accept(block);
+            }
             block = null;
         }
     }
@@ -169,7 +174,7 @@ final class SpectrogramOverview {
     }
 
     private static String key(SpectrogramArchive.Part p, SpectrogramReader r) {
-        return "5/" + p.file.getAbsolutePath() + "/" + p.file.lastModified() + "/" + p.file.length()
+        return "6/" + p.file.getAbsolutePath() + "/" + p.file.lastModified() + "/" + p.file.length()
                 + "/" + r.generation + "/" + r.rows + (r.complete ? "" : "/" + p.snapshotKey);
     }
 
@@ -270,20 +275,24 @@ final class SpectrogramOverview {
             long stride = new Builder(reader.rows, sink).stride;
             if ((reader.complete || part.deferred) && stride <= (to - from) / resolution) {
                 String key = key(part, reader);
+                long[] end = {0};
                 if (cached(path(c, key), key, reader.rows, token, block -> {
                     if (block.stop <= from || block.first >= to) return;
                     if (block.first >= from && block.stop <= to) sink.accept(block);
-                    else scan(reader, Math.max(from, block.first), Math.min(to, block.stop), token, sink);
+                    else scan(reader, Math.max(from, block.first), Math.min(to, block.stop), end[0], token, sink);
+                    end[0] = block.endTime;
                 })) return;
             }
-            scan(reader, from, to, token, sink);
+            scan(reader, from, to, 0, token, sink);
         }
     }
 
-    private static void scan(SpectrogramReader reader, long from, long to, CancellationToken token,
-                             Sink sink) throws IOException {
+    private static void scan(SpectrogramReader reader, long from, long to, long previousEnd,
+                             CancellationToken token, Sink sink) throws IOException {
         Builder builder = new Builder(to - from, sink);
         builder.index = from;
+        builder.previousEnd = previousEnd;
+        builder.gapBefore = reader.gapBefore();
         reader.scanRange(from, to, row -> { token.check(); builder.add(row); });
         builder.finish();
     }
@@ -357,15 +366,18 @@ final class SpectrogramOverview {
         long stride = new Builder(rows, sink).stride;
         long checkpoint = Math.max(256, stride);
         long confirmed = Math.min(rows, reader.confirmed) / checkpoint * checkpoint;
-        String key = "live/4/" + p.activeKey + "/" + stride;
+        String key = "live/5/" + p.activeKey + "/" + stride;
         long saved = p.cacheStride == stride && p.cachePrefix <= confirmed ? p.cachePrefix : 0;
         try (Cache cache = confirmed > saved ? new Cache(c, key, confirmed) : null) {
             Sink emit = b -> {
                 if (cache != null && b.stop <= confirmed) cache.add(b);
                 sink.accept(b);
             };
-            long start = saved > 0 && cached(path(c, key), key, saved, token, emit) ? saved : 0;
             Builder builder = new Builder(rows, emit);
+            long start = saved > 0 && cached(path(c, key), key, saved, token, b -> {
+                builder.previousEnd = b.endTime;
+                emit.accept(b);
+            }) ? saved : 0;
             builder.stride = stride;
             builder.index = start;
             builder.gapBefore = reader.gapBefore();

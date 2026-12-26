@@ -134,8 +134,90 @@ public class SpectrogramDeviceTest {
             assertEquals(60, reader.readRow(6).counts[10]);
             assertEquals(30000000, reader.readRow(6).durationUs);
         }
-        assertTrue(SpectrogramStorage.hasPending(app));
+        assertPublication(file, 7);
         assertTrue(file.exists());
+    }
+
+    private void assertPublication(File file, long rows) {
+        long pending = app.getSharedPreferences("pending-aswf", Context.MODE_PRIVATE)
+                .getLong(file.getName(), Long.MIN_VALUE);
+        assertTrue(file.getName(), pending == rows || SpectrogramStorage.hasReceipt(app, file));
+    }
+
+    @Test public void rejectedTailPublishesCompletedPrefixAndReportsOnce() throws Exception {
+        for (boolean invalid : new boolean[]{false, true}) {
+            data.clear();
+            List<String> events = new ArrayList<>();
+            AtomicReference<Exception> error = new AtomicReference<>();
+            CountDownLatch done = new CountDownLatch(1);
+            SpectrogramRecorder recorder = new SpectrogramRecorder(app, new SpectrogramRecorder.Listener() {
+                public void opened() {}
+                public void updated() {}
+                public void closed() { events.add("closed"); }
+                public void failed(Exception e) { events.add("failed"); error.set(e); }
+            }, new SpectrogramRecorder.FreeSpace() {
+                boolean first = true;
+                public long bytes(File file) {
+                    if (!first) return 0;
+                    first = false;
+                    return Long.MAX_VALUE;
+                }
+            });
+            for (int i = 0; i < (invalid ? 4 : 3); i++) {
+                Spectrum s = new Spectrum(2).setSpectrum(new long[]{i, 0})
+                        .setSpectrumTime(new double[]{0, 5, 6, Double.NaN}[i])
+                        .setSpectrumDate(1700000000000L + i * 5000L).setDeviceInfo("Test");
+                recorder.frame(s, "tail", 5, false, null, Float.NaN, null, SensitivityProfile.NANO8);
+            }
+            recorder.boundary(false, true);
+            recorder.shutdown(done::countDown);
+            assertTrue(done.await(10, TimeUnit.SECONDS));
+            assertEquals(java.util.Arrays.asList("closed", "failed"), events);
+            assertEquals(invalid ? 1 : 0, error.get().getSuppressed().length);
+            File file = data.archive().tail().file;
+            assertFalse(data.archive().incomplete);
+            assertPublication(file, 1);
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+                assertTrue(reader.isComplete());
+                assertEquals(1, reader.rowCount());
+                assertEquals(1, reader.readRow(0).counts[0]);
+            }
+        }
+    }
+
+    @Test public void clockRollbackSplitsWithoutDroppingCounts() throws Exception {
+        data.clear();
+        List<File> files = new ArrayList<>();
+        AtomicReference<Exception> error = new AtomicReference<>();
+        CountDownLatch done = new CountDownLatch(1);
+        SpectrogramRecorder recorder = new SpectrogramRecorder(app, new SpectrogramRecorder.Listener() {
+            public void opened() { files.add(data.archive().tail().file); }
+            public void updated() {}
+            public void closed() {}
+            public void failed(Exception e) { error.set(e); }
+        });
+        for (int i = 0; i < 4; i++) {
+            Spectrum s = new Spectrum(2).setSpectrum(new long[]{10L * i, 0}).setSpectrumTime(i)
+                    .setSpectrumDate(1700000000000L + i * 1000L - (i < 2 ? 0 : 86400000L)).setDeviceInfo("Test");
+            recorder.frame(s, "clock", 5, true, null, Float.NaN, null, SensitivityProfile.NANO8);
+        }
+        recorder.shutdown(done::countDown);
+        assertTrue(done.await(10, TimeUnit.SECONDS));
+        if (error.get() != null) throw error.get();
+        assertEquals(2, files.size());
+        for (int i = 0; i < files.size(); i++) {
+            try (SpectrogramReader reader = new SpectrogramReader(files.get(i), 8)) {
+                assertTrue(reader.complete);
+                assertEquals(i == 1, reader.gapBefore());
+                assertEquals(1, reader.rows);
+                int seconds = i + 1;
+                reader.readRange(0, 1, row -> {
+                    assertTrue(row.hasStart && row.startTicks <= row.endTicks);
+                    assertEquals(10L * seconds, row.counts[0]);
+                    assertEquals(1000000L * seconds, row.micros);
+                });
+            }
+        }
     }
 
     @Test public void sdkExamplesOpenOnAndroidWithoutFileExtension() throws Exception {

@@ -6,6 +6,7 @@
     <string name="spg_recovery_copy">Восстановить копию</string>
     <string name="spg_recovery_error">Ошибка восстановления: %1$s</string>
     <string name="spg_resume_unavailable">Перед продолжением включите запись спектрограмм в настройках, выберите тот же прибор и остановите сбор.</string>
+    <string name="spg_clock_gap">Часы переведены назад. Запись продолжается в новой части.</string>
     <string name="spg_resume_gap">Непрерывность счётчиков не подтверждена. Будет начата новая часть.</string>
     <string name="spg_last_confirmed">Последняя подтверждённая строка: %1$s</string>
     <string name="spg_recovery_resume">Восстановить и продолжить</string>

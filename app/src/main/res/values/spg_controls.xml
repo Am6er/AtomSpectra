@@ -13,7 +13,8 @@
     <string name="spg_peaks">Events</string>
     <string name="spg_whole">Full recording · %1$,d rows</string>
     <string name="spg_at_row">Open row %1$,d</string>
-    <string name="spg_graph_limit">Choose up to four charts</string>
+    <string name="spg_event_navigation">%1$s\n%2$s\u00A0 ·\u00A0 %3$s</string>
+    <string name="spg_event_description">%1$s. %2$s. %3$s</string>
     <string name="spg_view_all">Show full recording</string>
     <string name="spg_select_prompt">Select rows for the spectrum</string>
     <string name="spg_preparing">Preparing the full recording…</string>

@@ -110,7 +110,11 @@ public class SpectrogramHistoryTest {
         });
         try {
             for (int i : new int[]{0, 1, 2, 3, 100, 101, 102}) {
-                if (i == 100) recorder.boundary(false, true);
+                if (i == 100) {
+                    recorder.boundary(false, true);
+                    recorder.commandFailed(); // Stop rejection, then a Start rejected before its first frame.
+                    recorder.commandFailed();
+                }
                 recorder.frame(frame(i), "history", 1, false, null, Float.NaN, null, SensitivityProfile.NANO8);
             }
             assertTrue(rows.await(15, TimeUnit.SECONDS));
@@ -310,7 +314,7 @@ public class SpectrogramHistoryTest {
         byte[] gps = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putDouble(0).putDouble(31).array();
         try (aswf8.AswfWriter.WriterSession w = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
             for (int i = 0; i < 12000; i++) {
-                w.write(aswf8.Spectrum.of(10000000L * (i + 1), 1000000, 1, i, 0,
+                w.write(aswf8.Spectrum.of(10000000L * (i + (i >= 8 ? 4 : 1)), 1000000, 1, i, 0,
                         new long[]{1, i == 5999 ? 500 : 0, 0}, null,
                         i < 6 && i % 2 == 0 ? Collections.singletonMap(1, gps) : Collections.emptyMap()));
             }
@@ -334,6 +338,11 @@ public class SpectrogramHistoryTest {
                     totals[1]++;
                 }
             });
+            List<SpectrogramOverview.Block> window = new java.util.ArrayList<>();
+            SpectrogramOverview.readWindow(app, part, 1, 9, 2, token, window::add);
+            SpectrogramOverview.Block last = window.get(window.size() - 1);
+            assertEquals(8, last.first);
+            assertTrue(last.gap);
             assertEquals(12500, totals[0]);
             assertEquals(1, totals[1]);
         }

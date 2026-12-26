@@ -291,6 +291,9 @@ The source handler remembers the serial at READY and snapshots it on detach. Ret
 that original serial. A collecting return needs a matching known serial
 from the new handshake for silent recovery. Deferred Stop also requires a matching serial. Otherwise the source emits
 DISCONNECTED and takes the ordinary collecting handshake through READY.
+If either serial was unavailable for a deferred Stop, a collecting READY
+carries EXTRA_UNVERIFIED_STOP so the service asks before adoption. A known
+different serial still follows the normal replacement path.
 
 Detach while collecting is eligible for silent recovery. Detach while idle or
 busy takes the regular disconnect path. The status stays `STATUS_RECOVERING`

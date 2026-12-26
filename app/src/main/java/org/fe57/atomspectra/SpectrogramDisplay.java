@@ -97,7 +97,7 @@ final class SpectrogramDisplay {
         if (selected) items.add(bg ? R.string.spg_clear_bg : R.string.spg_slice_clear);
         String[] labels = new String[items.size()];
         for (int i = 0; i < items.size(); i++) labels[i] = str(items.get(i));
-        new AlertDialog.Builder(activity).setTitle(title).setItems(labels, (d, i) -> {
+        AlertDialog choices = new AlertDialog.Builder(activity).setTitle(title).setItems(labels, (d, i) -> {
             if (plot.getSnapshot().source != page.source) return;
             plot.cancelSlice();
             int action = items.get(i);
@@ -112,6 +112,7 @@ final class SpectrogramDisplay {
                 activity.clearRegion(bg);
             else plot.armSlice(bg);
         }).setNegativeButton(android.R.string.cancel, null).show();
+        activity.dialogs.track(choices, a -> a.display.regionOptions(bg));
     }
 
     private void showBackground() {
@@ -338,6 +339,7 @@ final class SpectrogramDisplay {
                 .setView(scroll).setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, null).create();
         editor.show();
+        activity.dialogs.track(editor, a -> a.display.editAxis(peak), low, high, auto);
         editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
                 plot.rates().setAxis(peak, auto.isChecked() ? null : SpectrogramEventFrame.RateAxis.fixed(

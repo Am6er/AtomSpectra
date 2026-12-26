@@ -6,6 +6,7 @@
     <string name="spg_recovery_copy">Recover a copy</string>
     <string name="spg_recovery_error">Recovery failed: %1$s</string>
     <string name="spg_resume_unavailable">Enable spectrogram recording, select the same device and stop acquisition before continuing.</string>
+    <string name="spg_clock_gap">The clock moved backwards. Recording continues in a new part.</string>
     <string name="spg_resume_gap">Counter continuity could not be verified. A new part will be started.</string>
     <string name="spg_last_confirmed">Last confirmed row: %1$s</string>
     <string name="spg_recovery_resume">Recover and continue</string>

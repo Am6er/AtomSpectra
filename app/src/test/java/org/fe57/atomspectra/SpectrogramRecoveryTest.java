@@ -21,9 +21,13 @@ public class SpectrogramRecoveryTest {
                 .put("original", new JSONObject().put("device_id", "detector"));
         try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(
                 file.getPath(), meta, 2, new long[]{10, 20})) {
-            writer.write(new long[]{2, 4}, 2000000);
+            writer.write(aswf8.Spectrum.of(1700000000000L * 10000L, 2000000, 1, 0, 0,
+                    new long[]{2, 4}, null, java.util.Collections.emptyMap()));
             writer.complete();
         }
+        current.setSpectrumDate(1699999999999L);
+        assertFalse(SpectrogramRecovery.matches(file, "detector", current));
+        current.setSpectrumDate(1700000000000L);
         assertTrue(SpectrogramRecovery.matches(file, "detector", current));
         assertFalse(SpectrogramRecovery.matches(file, "other", current));
         current.setSpectrum(new long[]{13, 24});

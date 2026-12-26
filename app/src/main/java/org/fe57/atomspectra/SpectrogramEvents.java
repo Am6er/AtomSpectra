@@ -14,15 +14,17 @@ final class SpectrogramEvents {
     static final class Group {
         final List<Hit> members = new ArrayList<>();
         Hit strongest;
+        private Hit furthest;
         boolean expanded;
 
         void add(Hit h) {
             members.add(h);
+            if (furthest == null || h.range.last > furthest.range.last) furthest = h;
             if (strongest == null || h.score > strongest.score) strongest = h;
         }
 
         boolean accepts(Hit next, int gapSeconds) {
-            Hit last = members.get(members.size() - 1);
+            Hit last = furthest;
             if (gapSeconds == 0 || last.segment != next.segment || next.growth || last.growth) return false;
             if (last.range.end > 0 && next.range.start > 0)
                 return next.range.start - last.range.end <= gapSeconds * 1000L;
@@ -30,7 +32,7 @@ final class SpectrogramEvents {
         }
 
         SpectrogramEventFrame.Interval range() {
-            Hit first = members.get(0), last = members.get(members.size() - 1);
+            Hit first = members.get(0), last = furthest;
             return new SpectrogramEventFrame.Interval(first.range.first, last.range.last,
                     first.range.start, last.range.end);
         }

@@ -31,6 +31,24 @@ public class SpectrogramMetadataTest {
         assertEquals(1700000000000L, SpectrogramName.parse("Field.txt", 5).forList(data).time);
     }
 
+    @Test public void longCommentDoesNotHideTheTimestampOrTitle() throws Exception {
+        for (String eol : new String[]{"\r", "\n", "\r\n"}) {
+            String txt = String.join(eol, "FORMAT: 3", new String(new char[9000]).replace('\0', 'x'),
+                    "1700000000000", "0", "0", "0", "Река", "B3");
+            SpectrogramMetadata data = SpectrogramMetadata.read(text(txt));
+            assertEquals(3, data.format);
+            assertEquals(1700000000000L, data.time);
+            assertEquals("Река", data.title);
+        }
+    }
+
+    @Test public void longTitleIsBoundedForPickerButSanitizedBeforeNaming() throws Exception {
+        String txt = "FORMAT: 3\ncomment\n42\n0\n0\n0\n" + new String(new char[9000]).replace('\0', '.') + "River\n";
+        assertEquals(512, SpectrogramMetadata.read(text(txt)).title.length());
+        assertEquals("River", SpectrogramName.parse("Spectrogram-.txt", 0).readHeader(text(txt)).title);
+        assertEquals(0, SpectrogramMetadata.read(text("This is an unrelated long line")).format);
+    }
+
     @Test public void convertedAndNativeTitlesAndFallbacks() throws Exception {
         JSONObject json = new JSONObject().put("source", "atom3").put("original", new JSONObject()
                 .put("lines", new JSONArray(Arrays.asList("FORMAT: 3", "", "42", "", "", "", "Town"))));

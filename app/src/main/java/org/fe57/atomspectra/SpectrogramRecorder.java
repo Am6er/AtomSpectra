@@ -127,6 +127,7 @@ final class SpectrogramRecorder {
 
     private static final class Frame {
         final Spectrum spectrum;
+        final long receivedAt = android.os.SystemClock.elapsedRealtime();
         final String source;
         final int interval;
         final boolean midnight;
@@ -185,8 +186,7 @@ final class SpectrogramRecorder {
                         context.getString(R.string.log_spg_autosave_start_error), e);
                 stopGeneration();
                 // Only an input rejection leaves the previous pending interval safe to flush.
-                closeFile(e instanceof InvalidFrame);
-                listener.failed(e);
+                closeFile(e instanceof InvalidFrame, e);
             } finally {
                 releaseResume();
                 slots.release();
@@ -207,8 +207,7 @@ final class SpectrogramRecorder {
             }
             accepting = false;
             enqueue(() -> {
-                closeFile();
-                listener.failed(new IOException(context.getString(R.string.spg_queue_full)));
+                if (!failed) closeFile(true, new IOException(context.getString(R.string.spg_queue_full)));
             });
             return;
         }
@@ -219,6 +218,11 @@ final class SpectrogramRecorder {
 
     synchronized void forgetPause() {
         if (!worker.isShutdown()) enqueue(() -> pausedTail = null);
+    }
+
+    // A rejected command with no frames must not discard an earlier paused tail.
+    synchronized void commandFailed() {
+        if (queued) boundary(false);
     }
 
     void boundary(boolean clear) { boundary(clear, false); }
@@ -360,6 +364,7 @@ final class SpectrogramRecorder {
                 ToastHelper.showToastOnly(context, context.getString(R.string.spg_resume_gap));
             }
         }
+        Spectrum baseline = next;
         if (base != null && (!frame.source.equals(detector) || !continuous(latest.spectrum, next))) {
             boolean changedDevice = !frame.source.equals(detector);
             closeFile();
@@ -370,7 +375,16 @@ final class SpectrogramRecorder {
             long[] start = base.getDataArray(), end = next.getDataArray();
             for (int i = 0; i < end.length; i++)
                 if (end[i] - start[i] > 0xffffffffL) throw new InvalidFrame("ASWF delta outside u32");
-            if (frame.midnight && day(now) != day) {
+            if (now < latest.spectrum.getSpectrumDate()) {
+                // Rebase the last accepted counters onto the new wall clock. The
+                // monotonic interval spans the adjustment without losing a delta.
+                long elapsed = frame.receivedAt - latest.receivedAt;
+                baseline = new Spectrum(latest.spectrum).setSpectrumDate(
+                        Math.max(Long.MIN_VALUE / 10000, now - elapsed));
+                closeFile();
+                gapBefore = true;
+                ToastHelper.showToastOnly(context, context.getString(R.string.spg_clock_gap));
+            } else if (frame.midnight && day(now) != day) {
                 AtomSpectraLog.event(context, LogTag.SERVICE, context.getString(R.string.log_spg_midnight_restart));
                 latest = frame;
                 closeFile();
@@ -384,7 +398,7 @@ final class SpectrogramRecorder {
                     .getString(SpectrogramName.PREFERENCE, ""), next.getSuffix(), next.getDeviceInfo());
             file = SpectrogramStorage.newRecording(context, title, now > 0 ? now : System.currentTimeMillis());
             JSONObject meta = new JSONObject().put("kind", "segment").put("source", "native")
-                    .put("base_us", Long.toString(Math.round(next.getSpectrumTime() * 1000000)))
+                    .put("base_us", Long.toString(Math.round(baseline.getSpectrumTime() * 1000000)))
                     .put("model", next.getDeviceInfo()).put("title", title)
                     .put("original", new JSONObject().put("device_id", detector)
                             .put("dose_source", "Atom Spectra non-compensated delta")
@@ -393,15 +407,15 @@ final class SpectrogramRecorder {
             for (double v : next.getSpectrumCalibration().getCoeffArray()) cal.put(v);
             meta.put("calibration", cal);
             writer = aswf8.AswfWriter.createLive(file.getAbsolutePath(), meta,
-                    next.getDataArray().length, next.getDataArray());
+                    baseline.getDataArray().length, baseline.getDataArray());
             gapBefore = false;
             sequence = 0;
             uri = Uri.fromFile(file);
-            base = next;
+            base = baseline;
             latest = frame;
             File previous = pausedTail;
             pausedTail = null;
-            AtomSpectraSpectrogramData.instance.startPart(context, next, uri, detector, seriesId, previous);
+            AtomSpectraSpectrogramData.instance.startPart(context, baseline, uri, detector, seriesId, previous);
             seriesId = SpectrogramCatalog.id(context, file);
             confirmedRows = 0;
             lastSize = file.length();
@@ -409,7 +423,7 @@ final class SpectrogramRecorder {
             bytesPerSecond = 0;
             startPublication();
             listener.opened();
-            return;
+            if (baseline == next) return;
         }
         latest = frame;
         if (next.getSpectrumTime() - base.getSpectrumTime() >= frame.interval) append(frame);
@@ -498,10 +512,10 @@ final class SpectrogramRecorder {
         listener.updated();
     }
 
-    private void closeFile() { closeFile(!failed); }
+    private void closeFile() { closeFile(!failed, null); }
 
-    private void closeFile(boolean flush) {
-        Exception problem = null;
+    private void closeFile(boolean flush, Exception problem) {
+        if (writer == null && base == null && problem == null) return;
         if (flush && base != null && latest != null && continuous(base, latest.spectrum)) {
             Spectrum end = latest.spectrum;
             // A detector with a whole-second clock may report extra counts at the
@@ -511,37 +525,36 @@ final class SpectrogramRecorder {
                 try {
                     append(latest);
                 } catch (Exception e) {
-                    problem = e;
+                    if (problem == null) problem = e;
+                    else problem.addSuppressed(e);
                 }
             }
         }
         if (writer != null) {
-            // A rejected input frame cannot invalidate earlier committed rows. Do
-            // not append a footer after an error with an uncertain disk outcome.
-            boolean complete = false;
+            // Rejection before a write leaves the prefix publishable. Never
+            // append a footer if the outcome of the last write is unknown.
+            boolean complete = !uncertainWrite;
             try (aswf8.AswfWriter.WriterSession session = writer) {
-                if (!uncertainWrite) {
+                if (complete) {
                     session.complete();
                     if (publication != null) publication.update(session);
                 }
             } catch (Exception e) {
+                complete = false;
                 if (problem == null) problem = e;
                 else problem.addSuppressed(e);
             }
-            if (!uncertainWrite && problem == null) {
-                complete = true;
+            if (complete) {
                 if (sequence > 0 && base != null) listener.confirmed(base.getSpectrumDate());
-            }
-            if (complete) SpectrogramStorage.publishLater(context, file, sequence, publication);
-            else {
+                SpectrogramStorage.publishLater(context, file, sequence, publication);
+            } else {
                 SpectrogramStorage.retainInterrupted(context, file, publication);
                 AtomSpectraSpectrogramData.instance.interrupted(file);
                 seriesId = null;
             }
         }
         if (problem != null) {
-            stopGeneration();
-            listener.failed(problem);
+            if (!failed) stopGeneration();
         } else if (base != null && !failed) {
             AtomSpectraLog.event(context, LogTag.SERVICE, context.getString(R.string.log_spg_autosave_completed));
         }
@@ -553,5 +566,6 @@ final class SpectrogramRecorder {
         uri = null;
         file = null;
         listener.closed();
+        if (problem != null) listener.failed(problem);
     }
 }

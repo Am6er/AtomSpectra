@@ -312,6 +312,13 @@ public class SpectrogramEventsTest {
                     android.util.DisplayMetrics metrics = graph.getResources().getDisplayMetrics();
                     assertTrue(graph.getWidth() >= metrics.widthPixels * .94f);
                     assertTrue(graph.getHeight() >= metrics.heightPixels * .55f);
+                    View panel = root.findViewById(R.id.spgControlPanel);
+                    assertTrue(panel.getHeight() <= ((View) panel.getParent()).getHeight());
+                    ViewGroup toolbar = (ViewGroup) find(root, hint).getParent();
+                    TextView rates = (TextView) toolbar.getChildAt(0);
+                    assertTrue(rates.isShown());
+                    assertTrue(rates.getText().toString(), rates.getText().toString().matches("(?s).*\\d.*"));
+                    assertTrue(rates.getLayout().getLineEnd(rates.getLineCount() - 1) >= rates.length());
                     plot.set(graph);
                     if (pinch) {
                         pinchHorizontally(curve);
@@ -433,6 +440,37 @@ public class SpectrogramEventsTest {
                     a.findViewById(R.id.spgSearch).performClick();
                 });
                 Context ui = localized.get();
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    for (View root : WindowInspector.getGlobalWindowViews()) {
+                        View gap = root.findViewById(R.id.searchGap);
+                        if (gap != null) {
+                            gap.performClick();
+                            return;
+                        }
+                    }
+                    fail("Missing event grouping controls");
+                });
+                click(ui.getString(R.string.search_gap_custom));
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    for (View root : WindowInspector.getGlobalWindowViews()) {
+                        View input = find(root, "120");
+                        if (input instanceof android.widget.EditText) {
+                            ((android.widget.EditText) input).setText("127");
+                            return;
+                        }
+                    }
+                    fail("Missing custom interval");
+                });
+                screen.recreate();
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    for (View root : WindowInspector.getGlobalWindowViews())
+                        if (find(root, "127") instanceof android.widget.EditText) return;
+                    fail("Lost custom interval");
+                });
+                click(ui.getString(android.R.string.cancel));
                 String scope = ui.getString(R.string.search_slice, 3301, 3400);
                 click(scope);
                 screen.recreate();

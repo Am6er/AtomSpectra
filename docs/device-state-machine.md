@@ -615,6 +615,15 @@ Start, a worker restores any missing parts from verified documents, checks
 their digests, device identities and row sequences, then the input handler
 rechecks the request, source, screen ownership and series order. Restored
 files stay pinned until the recorder handles the first frame or cancels.
+The service freezes the idle spectrum before Start and waits for the selected
+source to report STATUS_CONNECTED_COLLECTING. Earlier DATA cannot start the
+file writer. A failed Start or Stop with no accepted frames preserves the
+previous explicit pause. A new Start still creates its own file.
+
+When a deferred USB Stop cannot be matched because a serial is missing,
+a collecting READY requires an explicit decision before recording. While
+waiting, the service ignores data, Clear and Stop. Disconnect leaves the
+instrument alone and acceptance adopts its spectrum.
 
 The live writer publishes its checkpoint every 256 rows and on normal close.
 With the optional early sync setting enabled, a new row after five minutes

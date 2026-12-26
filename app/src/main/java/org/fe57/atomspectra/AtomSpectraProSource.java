@@ -205,6 +205,7 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
     // the status stays CONNECTING (or RECOVERING) instead of EXECUTING_COMMAND while it runs
     private boolean handshakePending;
     private boolean stopOnReturn;
+    private boolean unverifiedStop;
     // deviceId changes during -cal, before the service has accepted the returning source.
     private String readySerial;
 
@@ -340,8 +341,12 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
     }
 
     private boolean shouldStopReturnedInstrument() {
-        if (stopOnReturn && (readySerial == null ||
-                !readySerial.equals(SpectrogramRecovery.usbIdentity(identity, deviceId)))) {
+        if (!stopOnReturn) return false;
+        String returned = SpectrogramRecovery.usbIdentity(identity, deviceId);
+        if (readySerial == null || !readySerial.equals(returned)) {
+            // Never stop an unidentified instrument. Let the user decide whether
+            // to adopt an already collecting device before recording its data.
+            unverifiedStop = readySerial == null || returned == null;
             stopOnReturn = false;
         }
         return stopOnReturn;
@@ -773,8 +778,11 @@ public class AtomSpectraProSource implements SerialInputOutputManager.Listener, 
 
     private void emitReady() {
         readySerial = SpectrogramRecovery.usbIdentity(identity, deviceId);
+        boolean ask = unverifiedStop && status == STATUS_CONNECTED_COLLECTING;
+        unverifiedStop = false;
         this.lastError = null;
         this.broadcastReply(new Intent(SpectrumSource.ACTION_SOURCE_READY)
+                .putExtra(SpectrumSource.EXTRA_UNVERIFIED_STOP, ask)
                 .putExtra(SpectrumSource.EXTRA_SOURCE_CALIBRATION_COEFFS, this.calibrationCoeffs)
                 .putExtra(SpectrumSource.EXTRA_SOURCE_CHANNEL_COUNT, this.channelCount())
                 .putExtra(SpectrumSource.EXTRA_SOURCE_STATUS, this.status)

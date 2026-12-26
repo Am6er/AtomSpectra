@@ -22,41 +22,56 @@ import java.util.Map;
 final class AtomTxtConverter implements Closeable {
     // A malformed document with no newline must not turn a streaming
     // conversion into a single allocation the size of the whole document.
-    private final InputStreamReader input;
-    private final char[] chars = new char[32768];
-    private int pos, len;
-    private boolean skipLf;
+    static final int LINE_LIMIT = 2 * 1024 * 1024;
+    static final class Lines implements Closeable {
+        private final InputStreamReader input;
+        private final char[] chars;
 
-    private String line() throws IOException {
-        StringBuilder pending = null;
-        while (true) {
-            if (pos == len) {
-                int n = input.read(chars);
-                if (n < 0) return pending == null ? null : pending.toString();
-                pos = 0;
-                len = n;
-            }
-            if (skipLf) {
-                skipLf = false;
-                if (chars[pos] == '\n') {
-                    pos++;
-                    continue;
+        Lines(InputStream stream, int bufferSize) {
+            input = new InputStreamReader(stream, StandardCharsets.UTF_8.newDecoder());
+            chars = new char[bufferSize];
+        }
+
+        @Override public void close() throws IOException { input.close(); }
+        private int pos, len;
+        private boolean skipLf;
+
+        static final class TooLong extends IOException {
+            TooLong(int limit) { super("FORMAT 3 line exceeds " + limit + " characters"); }
+        }
+
+        String line(int limit) throws IOException {
+            StringBuilder pending = null;
+            while (true) {
+                if (pos == len) {
+                    int n = input.read(chars);
+                    if (n < 0) return pending == null ? null : pending.toString();
+                    pos = 0;
+                    len = n;
                 }
+                if (skipLf) {
+                    skipLf = false;
+                    if (chars[pos] == '\n') {
+                        pos++;
+                        continue;
+                    }
+                }
+                int start = pos;
+                while (pos < len && chars[pos] != '\n' && chars[pos] != '\r') pos++;
+                int size = pos - start;
+                if ((pending == null ? 0 : pending.length()) + size > limit)
+                    throw new TooLong(limit);
+                if (pos < len) {
+                    skipLf = chars[pos++] == '\r';
+                    return pending == null ? new String(chars, start, size) : pending.append(chars, start, size).toString();
+                }
+                if (pending == null) pending = new StringBuilder(size);
+                pending.append(chars, start, size);
             }
-            int start = pos;
-            while (pos < len && chars[pos] != '\n' && chars[pos] != '\r') pos++;
-            int size = pos - start;
-            if ((pending == null ? 0 : pending.length()) + size > 2 * 1024 * 1024)
-                throw new IOException("FORMAT 3 line exceeds 2 Mi characters");
-            if (pos < len) {
-                skipLf = chars[pos++] == '\r';
-                return pending == null ? new String(chars, start, size) : pending.append(chars, start, size).toString();
-            }
-            if (pending == null) pending = new StringBuilder(size);
-            pending.append(chars, start, size);
         }
     }
 
+    private final Lines input;
     private final String[] header = new String[11];
     final double[] calibration, baseline;
     final String baseUs;
@@ -64,7 +79,7 @@ final class AtomTxtConverter implements Closeable {
     private long index;
 
     AtomTxtConverter(InputStream stream) throws IOException {
-        input = new InputStreamReader(stream, StandardCharsets.UTF_8.newDecoder());
+        input = new Lines(stream, 32768);
         try {
             for (int i = 0; i < header.length; i++) header[i] = required();
             if (header[0].startsWith("\ufeff")) header[0] = header[0].substring(1);
@@ -91,7 +106,7 @@ final class AtomTxtConverter implements Closeable {
     }
 
     private String required() throws IOException {
-        String line = line();
+        String line = input.line(LINE_LIMIT);
         if (line == null) throw new IOException("Unexpected EOF");
         return line;
     }
@@ -143,7 +158,7 @@ final class AtomTxtConverter implements Closeable {
     aswf8.Spectrum next() throws IOException {
         try {
             String date;
-            do date = line(); while (date != null && date.isEmpty());
+            do date = input.line(LINE_LIMIT); while (date != null && date.isEmpty());
             if (date == null) return null;
             long ms = Long.parseLong(date);
             if (ms > Long.MAX_VALUE / 10000 || ms < Long.MIN_VALUE / 10000)

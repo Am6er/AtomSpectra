@@ -1,6 +1,5 @@
 package org.fe57.atomspectra;
 
-import android.app.Activity;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.view.View;
@@ -81,7 +80,7 @@ final class SpectrogramChartsView {
         return button;
     }
 
-    void choose(Activity activity, Runnable editBand) {
+    void choose(AtomSpectraSpectrogram activity, Runnable editBand) {
         SpectrogramSheet sheet = new SpectrogramSheet(activity, R.string.side_title);
         String[] labels = activity.getResources().getStringArray(R.array.side_names);
         String[] units = activity.getResources().getStringArray(R.array.side_units);
@@ -149,6 +148,10 @@ final class SpectrogramChartsView {
             if ((initial & 1) == 0 && (selection[0] & 1) != 0) editBand.run();
         });
         sheet.show();
+        View[] inputs = java.util.Arrays.copyOf(boxes, boxes.length + 2, View[].class);
+        inputs[boxes.length] = fromZero;
+        inputs[boxes.length + 1] = visible;
+        activity.dialogs.track(sheet, AtomSpectraSpectrogram::chooseCharts, inputs);
     }
 
     double value(int type, SpectrogramFrame frame, VirtualRowMeta meta) {

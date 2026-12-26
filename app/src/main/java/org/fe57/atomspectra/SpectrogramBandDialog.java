@@ -20,7 +20,7 @@ import java.util.Locale;
 final class SpectrogramBandDialog {
     private SpectrogramBandDialog() { }
 
-    static void show(android.app.Activity activity, AtomSpectraSpectrogramData.Snapshot snapshot,
+    static void show(AtomSpectraSpectrogram activity, AtomSpectraSpectrogramData.Snapshot snapshot,
                      SpectrogramChartsView charts) {
         if (snapshot == null || charts == null) return;
         int channels = snapshot.originalChannels();
@@ -141,6 +141,8 @@ final class SpectrogramBandDialog {
             });
         });
         dialog.show();
+        activity.dialogs.track(dialog, AtomSpectraSpectrogram::chooseBand,
+                channelsChoice, energyChoice, lower, upper);
     }
 
     private static Calibration calibration(AtomSpectraSpectrogramData.Snapshot snapshot, int channels) {

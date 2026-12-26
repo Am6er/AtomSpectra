@@ -113,7 +113,7 @@ final class SpectrogramCompareDialog {
         close.setImageResource(R.drawable.ic_water_close);
         close.setContentDescription(activity.getString(R.string.event_back));
         close.setOnClickListener(v -> dialog.dismiss());
-        body.addView(periods, MATCH, dp(45));
+        body.addView(periods);
         LinearLayout actions = layout(false);
         AppCompatImageButton save = new AppCompatImageButton(activity);
         save.setImageResource(R.drawable.spv_save);
@@ -145,11 +145,12 @@ final class SpectrogramCompareDialog {
         LinearLayout toolbar = layout(false);
         toolbar.setPadding(dp(10), 0, dp(10), 0);
         TextView unit = text(12, MUTED, Gravity.START);
+        unit.setMaxLines(3);
         unit.setText(activity.getString(R.string.spv_rate_unit, activity.getString(R.string.spg_cps)));
         toolbar.addView(unit, new LinearLayout.LayoutParams(0, MATCH, 1));
         TextView fit = text(13, CYAN, Gravity.END);
         fit.setText(R.string.spv_fit);
-        toolbar.addView(fit, dp(100), MATCH);
+        toolbar.addView(fit, dp(82), MATCH);
         body.addView(toolbar, MATCH, dp(48));
         curves = new AtomSpectraSpectrogramPreviewView(activity);
         activity.bindPreviewStyle(actions, curves);
@@ -246,18 +247,18 @@ final class SpectrogramCompareDialog {
         SpectrogramComparison.Mode mode = state.mode;
         if (values == null) return;
         String description;
-        if (state.backgroundOnly || mode == SpectrogramComparison.Mode.BACKGROUND) {
+        if (state.background != null && !referenceAvailable && mode != SpectrogramComparison.Mode.SLICE) {
+            description = activity.getString(R.string.event_bad_grid);
+        } else if (state.backgroundOnly || mode == SpectrogramComparison.Mode.BACKGROUND) {
             description = activity.getString(R.string.event_interval, activity.getString(R.string.event_bg),
                     activity.getString(R.string.spg_rate_value, state.backgroundOnly ? values[1] : values[0]));
-        } else if (state.background != null && !referenceAvailable && mode != SpectrogramComparison.Mode.SLICE) {
-            description = activity.getString(R.string.event_bad_grid);
         } else if (mode == SpectrogramComparison.Mode.DIFFERENCE) {
             description = activity.getString(R.string.spg_net_rate, values[1] - values[0], activity.getString(R.string.spg_cps));
         } else if (mode == SpectrogramComparison.Mode.SLICE) {
             description = activity.getString(R.string.spg_slice_rate, values[1], activity.getString(R.string.spg_cps));
         } else if (state.hit != null) description = SpectrogramSearchDialog.rates(activity, state.hit);
         else description = activity.getString(R.string.event_rates, activity.getString(R.string.event_rate_total), values[0], values[1], activity.getString(R.string.spg_cps));
-        rates.setContentDescription(rates.getText() + " · " + description);
+        rates.setText(description);
     }
 
     private boolean current(CancellationToken request) {

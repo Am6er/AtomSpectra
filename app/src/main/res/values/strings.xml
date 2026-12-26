@@ -81,6 +81,7 @@
     <string name="device_select_status_timed">%1$s %2$ds</string>
     <string name="device_connection_description">%1$s - %2$s</string>
     <string name="device_select_selected_description">%1$s, selected</string>
+    <string name="device_unverified_stop">%1$s is collecting. Its serial number could not be verified, so no Stop command was sent. Replace the spectrum on screen and record from this device?</string>
     <string name="device_connect_decision_title">Device connected</string>
     <string name="device_connect_decision_text">Device %1$s is connected. The spectrum on the screen is not saved and will be replaced by the device spectrum.</string>
     <string name="device_decision_replace">Replace with device spectrum</string>

@@ -514,16 +514,19 @@ public class SpectrogramZoomTest {
                 archive.clearLevels();
                 screen.onActivity(a -> a.applySpectrumBin(3));
                 waitForStride(model, 3);
-                // With all 91 rows in memory, spreading from manual ×3 to ×2
-                // must not stretch the preview or substitute a nearby cached level.
+                // The preview and the exact ×2 page must both hold the ×3 row under the fingers.
+                long[] anchor = new long[1];
+                float[] focusY = new float[1];
                 screen.onActivity(a -> {
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
                     int pitch = plot.linePixels();
                     int chrome = plot.getHeight() - plot.spectrogramPlotHeightPx(plot.getHeight());
                     plot.layout(0, 0, plot.getWidth(), chrome + 60 * pitch);
                     assertEquals(31 * pitch, drawnBottom(plot));
+                    focusY[0] = .35f * plot.getHeight();
+                    anchor[0] = plot.getSnapshot().globalRow(plot.rowAt(focusY[0]));
                     pinch(plot, false, true, .14f, () -> {}, () ->
-                            assertEquals(46 * pitch, drawnBottom(plot), pitch));
+                            assertEquals(focusY[0], projectedY(plot, anchor[0]), pitch));
                 });
                 waitForStride(model, 2);
                 // On a smaller plot an explicit 84-row interval uses 42 pairs.
@@ -531,7 +534,12 @@ public class SpectrogramZoomTest {
                 screen.onActivity(a -> {
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
                     int chrome = plot.getHeight() - plot.spectrogramPlotHeightPx(plot.getHeight());
-                    assertEquals(46 * plot.linePixels(), drawnBottom(plot));
+                    assertEquals(focusY[0], plot.probeY(anchor[0]), plot.linePixels());
+                    // The provisional bitmap may still be fading over the exact grid.
+                    assertEquals(2, plot.getSnapshot().stride());
+                    float last = plot.probeY(90);
+                    assertEquals(90, plot.getSnapshot().globalRow(plot.rowAt(last)));
+                    assertNull(plot.rowAt(last + plot.linePixels()));
                     state.intervalBin = 2;
                     state.intervalLines = 42;
                     plot.layout(0, 0, plot.getWidth(), chrome + 60 * plot.linePixels());

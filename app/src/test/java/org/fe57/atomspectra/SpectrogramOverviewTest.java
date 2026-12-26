@@ -7,6 +7,18 @@ import org.fe57.atomspectra.SpectrogramEventFrame.Line;
 import static org.junit.Assert.*;
 
 public class SpectrogramOverviewTest {
+    @Test public void gapAtBlockBoundaryBelongsToFollowingBlock() throws Exception {
+        java.util.List<SpectrogramOverview.Block> blocks = new java.util.ArrayList<>();
+        SpectrogramOverview.Builder builder = new SpectrogramOverview.Builder(3, blocks::add);
+        for (int t : new int[]{1, 4, 5})
+            builder.add(new SpectrogramReader.Row(new long[]{1}, null, 1000000, t * 10000000L,
+                    1, t, Collections.emptyMap(), true));
+        builder.finish();
+        assertFalse(blocks.get(0).gap);
+        assertTrue(blocks.get(1).gap);
+        assertFalse(blocks.get(2).gap);
+    }
+
     @Test public void automaticOverviewRespectsTheLevelBudget() {
         assertEquals(966, SpectrogramLevels.fitBin(963, 263699, 3276));
         assertEquals(964, SpectrogramLevels.fitBin(963, 263699, 2000));

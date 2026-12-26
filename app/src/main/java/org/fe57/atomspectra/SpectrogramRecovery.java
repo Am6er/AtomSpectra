@@ -103,7 +103,8 @@ final class SpectrogramRecovery {
             long[] time = {Long.parseLong(meta.optString("base_us", "-1"))};
             boolean[] valid = {time[0] >= 0};
             reader.readAll(row -> {
-                if (row.session != 1 || row.sequence != row.index || row.counts.length != counts.length
+                if (row.endTicks > current.getSpectrumDate() * 10000L
+                        || row.session != 1 || row.sequence != row.index || row.counts.length != counts.length
                         || row.durationUs < 0 || Long.MAX_VALUE - time[0] < row.durationUs) {
                     valid[0] = false;
                     return;

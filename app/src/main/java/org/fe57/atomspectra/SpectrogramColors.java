@@ -150,15 +150,44 @@ final class SpectrogramColors {
         return true;
     }
 
-    void colorOptions() {
+    private Editor editor;
+
+    static final class Draft {
+        final SpectrogramArchive archive = AtomSpectraSpectrogramData.instance.archive();
+        final double lower, upper;
+        final String low, high, scale;
+        final boolean auto, visible;
+
+        Draft(Editor e, SpectrogramUIViewState state) {
+            lower = e.lowerValue;
+            upper = e.upperValue;
+            low = e.low == null ? null : e.low.getText().toString();
+            high = e.high.getText().toString();
+            scale = state.scale;
+            auto = state.autoRange;
+            visible = state.visibleChannelsOnly;
+        }
+    }
+
+    Draft retain() {
+        return sheet != null && sheet.isShowing() ? new Draft(editor, state) : null;
+    }
+
+    void colorOptions() { colorOptions(null); }
+
+    void colorOptions(Draft draft) {
+        if (draft != null && draft.archive != AtomSpectraSpectrogramData.instance.archive()) return;
         if (closed || editing || plot.getSnapshot() == null) return;
         editing = true;
         handler.removeCallbacks(fit);
         sheet = new SpectrogramSheet(activity, R.string.spg_ui_color, true);
-        Editor editor = new Editor(sheet);
-        sheet.setOnCancelListener(d -> editor.restore());
+        editor = new Editor(sheet);
+        Editor opened = editor;
+        if (draft != null) editor.resume(draft);
+        sheet.setOnCancelListener(d -> opened.restore());
         sheet.setOnDismissListener(d -> {
             editing = false;
+            editor = null;
             sheet = null;
             showScale();
             viewportChanged();
@@ -323,6 +352,23 @@ final class SpectrogramColors {
             showScale();
         }
 
+        void resume(Draft draft) {
+            state.visibleChannelsOnly = draft.visible;
+            state.scale = draft.scale;
+            state.autoRange = draft.auto;
+            if (draft.auto) fitVisible();
+            else if (valid(draft.lower, draft.upper)) setLimits(draft.lower, draft.upper);
+            plot.refreshColors();
+            sync();
+            syncing = true;
+            visible.setChecked(draft.visible);
+            lowerValue = draft.lower;
+            upperValue = draft.upper;
+            if (low != null) low.setText(draft.low);
+            high.setText(draft.high);
+            syncing = false;
+        }
+
         void restore() {
             if (committed) return;
             state.colorCeiling = oldCeiling;
@@ -418,6 +464,9 @@ final class SpectrogramColors {
     void close() {
         closed = true;
         handler.removeCallbacksAndMessages(null);
-        if (sheet != null && sheet.isShowing()) sheet.cancel();
+        if (sheet != null && sheet.isShowing()) {
+            editor.restore();
+            sheet.dismiss();
+        }
     }
 }

@@ -75,9 +75,9 @@ final class SpectrogramName {
 
     // Keep conversion naming independent of the title displayed by the picker.
     SpectrogramName readHeader(InputStream input) throws IOException {
-        SpectrogramMetadata header = SpectrogramMetadata.text(input);
+        SpectrogramMetadata header = SpectrogramMetadata.text(input, true);
         if (header.format == 0) return this;
-        return new SpectrogramName(title.isEmpty() ? title("", header.title, "") : title,
+        return new SpectrogramName(title.isEmpty() ? header.title : title,
                 type, !dated && header.time > 0 ? header.time : time, stamp);
     }
 

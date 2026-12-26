@@ -49,8 +49,11 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     private GestureDetector gestureDetector;
 
     private Menu optionsMenu;
-    private SpectrogramIntervals intervals;
+    final SpectrogramDialogs dialogs = new SpectrogramDialogs();
+    private SpectrogramDialogs.State restoreForm;
+    SpectrogramIntervals intervals;
     private SpectrogramColors colors;
+    private SpectrogramColors.Draft restoreColors;
     private SpectrogramLoader loader;
     private SpectrogramPicker picker;
     private SpectrogramArchive titledSource;
@@ -232,6 +235,12 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                     savedInstanceState.getBoolean("viewportSlice"));
         }
         Object savedDialog = getLastNonConfigurationInstance();
+        if (savedDialog instanceof SpectrogramDialogs.State) {
+            restoreForm = (SpectrogramDialogs.State) savedDialog;
+            savedDialog = restoreForm.underlying;
+        }
+        if (savedDialog instanceof SpectrogramColors.Draft)
+            restoreColors = (SpectrogramColors.Draft) savedDialog;
         if (savedDialog instanceof SpectrogramLoader) {
             loader = (SpectrogramLoader) savedDialog;
             loader.attach(this, this::opened, () -> loader = null);
@@ -261,8 +270,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
 
     @Override public Object onRetainNonConfigurationInstance() {
         if (loader != null) return loader;
-        if (search != null && search.visible()) return search.retain();
-        return display.retain();
+        SpectrogramColors.Draft draft = colors.retain();
+        if (draft != null) return draft;
+        intervals.savePicker();
+        return dialogs.retain(search != null && search.visible() ? search.retain() : display.retain());
     }
 
     private static final String PREVIEW_SMOOTH = "spg-preview-smooth", PREVIEW_BARS = "spg-preview-bars";
@@ -449,6 +460,15 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             }
             sheet.cancelButton();
             sheet.show();
+            long first = reading.first;
+            dialogs.track(sheet, a -> {
+                AtomSpectraSpectrogramView next = a.findViewById(R.id.viewSpectrogram);
+                AtomSpectraSpectrogramData.Snapshot snapshot = next.getSnapshot();
+                if (snapshot != null && snapshot.atRow(first) != null) {
+                    a.showProbe(next, snapshot.atRow(first), column);
+                    a.findViewById(R.id.spgProbe).performClick();
+                }
+            });
         });
     }
 
@@ -639,6 +659,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             return;
         }
 
+        confirmClear();
+    }
+
+    private void confirmClear() {
         List<DialogHelper.StackedAction> actions = new ArrayList<>();
         if (AtomSpectraSpectrogramData.instance.hasCompletedSegments()) {
             SpectrogramArchive source = AtomSpectraSpectrogramData.instance.archive();
@@ -652,11 +676,16 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         }));
         actions.add(new DialogHelper.StackedAction(getString(R.string.dialog_cancel_button), null));
 
-        DialogHelper.showStackedActions(this,
+        AlertDialog confirm = DialogHelper.showStackedActions(this,
                 getString(R.string.spectrogram_clear_title),
                 getString(R.string.spectrogram_clear_text),
                 true,
                 actions.toArray(new DialogHelper.StackedAction[0]));
+        // Never replay Clear if recording has stopped during rotation.
+        dialogs.track(confirm, a -> {
+            if (AtomSpectraService.isSpectrogramRecordingActive() || SpectrogramRecorder.hasPendingWork())
+                a.confirmClear();
+        });
     }
 
     private void applyPalette(String newPalette) {
@@ -873,6 +902,20 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             restoreSearch = null;
         }
         navigator.resume();
+        if (restoreColors != null) {
+            SpectrogramColors.Draft draft = restoreColors;
+            restoreColors = null;
+            findViewById(R.id.viewSpectrogram).post(() -> {
+                if (!isDestroyed() && !isFinishing()) colors.colorOptions(draft);
+            });
+        }
+        if (restoreForm != null) {
+            SpectrogramDialogs.State form = restoreForm;
+            restoreForm = null;
+            findViewById(R.id.viewSpectrogram).post(() -> {
+                if (!isDestroyed() && !isFinishing()) form.restore(this);
+            });
+        }
     }
 
     @Override
@@ -903,6 +946,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             if (isChangingConfigurations()) loader.detach();
             else loader.cancel();
         }
+        dialogs.close();
         intervals.close();
         colors.close();
         if (search != null) search.close(isChangingConfigurations());
@@ -915,7 +959,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     }
 
     private void chooseRecordingInterval() {
-        SpectrogramIntervalSetting.choose(this, this::updateRecordingState);
+        dialogs.track(SpectrogramIntervalSetting.choose(this, this::updateRecordingState),
+                AtomSpectraSpectrogram::chooseRecordingInterval);
     }
 
     private void updateRecordingState() {
@@ -967,8 +1012,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         String label = getString(R.string.search_index, title, state.index() + 1, state.count());
         String band = hit.low == 0 && hit.high == hit.channels - 1 ? getString(R.string.event_rate_total)
                 : getString(R.string.event_band, hit.low, hit.high);
-        current.setText(label + "\n" + band + "  ·  " + getString(R.string.search_time_order));
-        current.setContentDescription(label + ". " + band + ". " + getString(R.string.search_return));
+        current.setText(getString(R.string.spg_event_navigation, label, band, getString(R.string.search_time_order)));
+        current.setContentDescription(getString(R.string.spg_event_description, label, band, getString(R.string.search_return)));
     }
 
     private void showSearch() {
@@ -1029,6 +1074,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         }
         sheet.accept(android.R.string.ok, sheet::dismiss);
         sheet.show();
+        dialogs.track(sheet, AtomSpectraSpectrogram::showInfo);
     }
 
     void showDisplayOptions() {
@@ -1042,6 +1088,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 + getString(menuScaleLabels()[menuScaleIndex()]));
         sheet.cancelButton();
         sheet.show();
+        dialogs.track(sheet, AtomSpectraSpectrogram::showDisplayOptions);
     }
 
     private void showControls() {
@@ -1102,6 +1149,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         }
         menu.action(R.drawable.ic_smenu_trash, R.string.smenu_close, null, this::confirmCloseRecording);
         menu.show();
+        dialogs.track(menu, AtomSpectraSpectrogram::showControls);
     }
 
     private void confirmCloseRecording() {
@@ -1129,6 +1177,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             openPicker();
         });
         sheet.show();
+        dialogs.track(sheet, AtomSpectraSpectrogram::confirmCloseRecording);
     }
 
     private int[] menuPaletteLabels() {
@@ -1152,9 +1201,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         int[] ids = menuPaletteLabels();
         String[] labels = new String[ids.length];
         for (int i = 0; i < ids.length; i++) labels[i] = getString(ids[i]);
-        new AlertDialog.Builder(this).setTitle(R.string.spectrogram_palette)
+        AlertDialog dialogShown = new AlertDialog.Builder(this).setTitle(R.string.spectrogram_palette)
                 .setSingleChoiceItems(labels, menuPaletteIndex(), (d, i) -> { d.dismiss(); applyPalette(menuPalettes()[i]); })
                 .setNegativeButton(android.R.string.cancel, null).show();
+        dialogs.track(dialogShown, AtomSpectraSpectrogram::menuPaletteOptions);
     }
 
     private int[] menuScaleLabels() {
@@ -1176,9 +1226,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         int[] ids = menuScaleLabels();
         String[] labels = new String[ids.length];
         for (int i = 0; i < ids.length; i++) labels[i] = getString(ids[i]);
-        new AlertDialog.Builder(this).setTitle(R.string.spectrogram_scale)
+        AlertDialog dialogShown = new AlertDialog.Builder(this).setTitle(R.string.spectrogram_scale)
                 .setSingleChoiceItems(labels, menuScaleIndex(), (d, i) -> { d.dismiss(); applyScale(menuScales()[i]); })
                 .setNegativeButton(android.R.string.cancel, null).show();
+        dialogs.track(dialogShown, AtomSpectraSpectrogram::menuScaleOptions);
     }
 
     private static String energyText(double value) {
@@ -1232,6 +1283,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             sheet.dismiss();
         });
         sheet.show();
+        dialogs.track(sheet, AtomSpectraSpectrogram::energyRange, lo, hi);
     }
 
     private void openPicker() {
@@ -1269,7 +1321,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         int bin = navigator.requestedBin();
         String[] actions = {getString(R.string.spg_view_all), getString(R.string.spg_zoom_in),
                 getString(R.string.spg_zoom_out), getString(R.string.spg_detail), getString(R.string.spg_custom)};
-        new AlertDialog.Builder(this).setTitle(getString(R.string.spg_group, bin))
+        AlertDialog dialogShown = new AlertDialog.Builder(this).setTitle(getString(R.string.spg_group, bin))
                 .setItems(actions, (d, index) -> {
                     switch (index) {
                         case 0: navigator.fitRecording(); break;
@@ -1279,6 +1331,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                         case 4: showSpectrumBinDialog(); break;
                     }
                 }).show();
+        dialogs.track(dialogShown, AtomSpectraSpectrogram::timeOptions);
     }
 
     private void fitAllChannels() {
@@ -1296,12 +1349,13 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             if (!state.fitChannels && bins[i] == state.getCbin(getResources().getConfiguration().orientation))
                 selected = i + 1;
         }
-        new AlertDialog.Builder(this).setTitle(R.string.spectrogram_channel_bin)
+        AlertDialog dialogShown = new AlertDialog.Builder(this).setTitle(R.string.spectrogram_channel_bin)
                 .setSingleChoiceItems(labels, selected, (d, i) -> {
                     d.dismiss();
                     if (i == 0) fitAllChannels();
                     else applyChannelBin(bins[i - 1]);
                 }).show();
+        dialogs.track(dialogShown, AtomSpectraSpectrogram::channelOptions);
     }
 
     private static String rate(double value) {
@@ -1311,19 +1365,19 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         return fmt.format(value);
     }
 
-    private void chooseCharts() {
+    void chooseCharts() {
         AtomSpectraSpectrogramView plot = findViewById(R.id.viewSpectrogram);
         plot.rates().charts.choose(this, this::chooseBand);
     }
 
-    private void chooseBand() {
+    void chooseBand() {
         AtomSpectraSpectrogramView plot = findViewById(R.id.viewSpectrogram);
         SpectrogramBandDialog.show(this, renderedSnapshot(), plot.rates().charts);
     }
 
     private SpectrogramNavigator navigator;
     private final SpectrogramSelectionPreview rangePreview = new SpectrogramSelectionPreview();
-    private SpectrogramDisplay display;
+    SpectrogramDisplay display;
 
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
@@ -1358,31 +1412,26 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         else updateSpectrogram(false);
     }
 
-    private void selectRows() { selectRows(false, null); }
-    void editRegion(boolean background) { selectRows(background, null); }
+    private void selectRows() { editRegion(false); }
+    void editRegion(boolean background) { intervals.show(false, background); }
 
-    void viewTime() {
-        intervals.show(true, false, navigator::showInterval);
-    }
+    void viewTime() { intervals.show(true, false); }
 
-    private void selectRows(boolean bg, Runnable after) {
-        intervals.show(false, bg, (lo, hi) -> {
-            AtomSpectraSpectrogramData.Snapshot snapshot = renderedSnapshot();
-            if (snapshot == null || snapshot.source == null || hi >= snapshot.totalRows()) return;
-            SpectrogramUIViewState state = SpectrogramUIViewState.instance;
-            state.selectRegion(bg);
-            if (bg) {
-                if (!state.backgroundVisible) state.setBackgroundVisible(true, sharedPreferences);
-                state.bgLeftBound = snapshot.project(lo);
-                state.bgRightBound = snapshot.project(hi);
-            } else {
-                state.fgLeftBound = snapshot.project(lo);
-                state.fgRightBound = snapshot.project(hi);
-            }
-            if (after != null) after.run();
-            else if (!state.previewVisible) togglePreview(true);
-            else updateSpectrogram(false);
-        });
+    void applyRegion(boolean bg, long lo, long hi) {
+        AtomSpectraSpectrogramData.Snapshot snapshot = renderedSnapshot();
+        if (snapshot == null || snapshot.source == null || hi >= snapshot.totalRows()) return;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        state.selectRegion(bg);
+        if (bg) {
+            if (!state.backgroundVisible) state.setBackgroundVisible(true, sharedPreferences);
+            state.bgLeftBound = snapshot.project(lo);
+            state.bgRightBound = snapshot.project(hi);
+        } else {
+            state.fgLeftBound = snapshot.project(lo);
+            state.fgRightBound = snapshot.project(hi);
+        }
+        if (!state.previewVisible) togglePreview(true);
+        else updateSpectrogram(false);
     }
 
     private void updateSpectrogram(boolean scrollToBottom) {
@@ -1545,7 +1594,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         ((AtomSpectraSpectrogramView) findViewById(R.id.viewSpectrogram)).cancelSlice();
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
         if (!state.previewVisible && !state.fgSelected && !(state.bgSelected && state.backgroundVisible)) {
-            selectRows(false, () -> togglePreview(true));
+            selectRows();
             return;
         }
         togglePreview(!state.previewVisible);
@@ -1706,6 +1755,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             }, "Spectrogram-Export").start();
         });
         names.show();
+        dialogs.track(names, a -> {
+            if (!isExportingSpectrum && Objects.equals(recording, AtomSpectraSpectrogramData.instance.getRecordingId()))
+                a.showSpectrumExportNameDialog(snapshot, foreground, baseline, mode, compatible);
+        }, fileName, saveBackground);
     }
 
     private void showSpectrumExportingDialog() {
@@ -1799,7 +1852,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         input.setText(String.valueOf(SpectrogramUIViewState.instance.sbin));
         input.selectAll();
 
-        new AlertDialog.Builder(this)
+        AlertDialog dialogShown = new AlertDialog.Builder(this)
                 .setTitle(R.string.spectrogram_spectrum_bin)
                 .setMessage(getString(R.string.spectrogram_spectrum_bin_text, SpectrogramUIViewState.MAX_SBIN))
                 .setView(input)
@@ -1812,5 +1865,6 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 })
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
+        dialogs.track(dialogShown, AtomSpectraSpectrogram::showSpectrumBinDialog, input);
     }
 }

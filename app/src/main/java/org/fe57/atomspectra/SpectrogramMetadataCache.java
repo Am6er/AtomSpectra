@@ -25,7 +25,7 @@ import static android.provider.DocumentsContract.Document.*;
 /** Disposable UI metadata only. Never used for import, publication receipts or measurement data. */
 final class SpectrogramMetadataCache extends SQLiteOpenHelper {
     // Bump when the interpretation of a header changes. Old rows are cheap to rebuild.
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     private static final int BATCH = 400;
     private static final ExecutorService updates = Executors.newSingleThreadExecutor();
     private static final ExecutorService closer = Executors.newSingleThreadExecutor();

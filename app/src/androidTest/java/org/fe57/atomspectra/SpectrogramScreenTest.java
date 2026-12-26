@@ -344,6 +344,7 @@ public class SpectrogramScreenTest {
                     assertEquals(style, bars.getContentDescription());
                     assertEquals(304, ((AtomSpectraSpectrogramView)a.findViewById(R.id.viewSpectrogram)).sliceFirst());
                 });
+                checkIntervalRotation(screen);
                 checkExportOptions(screen, archive);
                 checkSidePanel(screen);
                 screen.onActivity(a -> a.findViewById(R.id.spgLocation).performClick());
@@ -403,6 +404,36 @@ public class SpectrogramScreenTest {
                     .putInt(SpectrogramUIViewState.CHARTS, charts)
                     .putBoolean(SpectrogramUIViewState.CHARTS_FROM_ZERO, fromZero)
                     .putFloat("spg-split", portrait).putFloat("spg-split-wide", landscape).apply();
+        }
+    }
+
+    private void checkIntervalRotation(ActivityScenario<AtomSpectraSpectrogram> screen) {
+        screen.onActivity(a -> a.editRegion(false));
+        for (int pass = 0; pass <= 1; pass++) {
+            boolean restored = pass == 1;
+            if (restored) screen.recreate();
+            AtomicBoolean found = new AtomicBoolean();
+            long deadline = SystemClock.elapsedRealtime() + 5000;
+            while (!found.get() && SystemClock.elapsedRealtime() < deadline) {
+                screen.onActivity(a -> {
+                    for (View root : WindowInspector.getGlobalWindowViews()) {
+                        ArrayList<View> fields = new ArrayList<>();
+                        root.findViewsWithText(fields, a.getString(R.string.water_from),
+                                View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+                        for (View view : fields) if (view instanceof EditText) {
+                            EditText from = (EditText) view;
+                            if (restored) {
+                                assertEquals("5", from.getText().toString());
+                                find(a.getString(android.R.string.cancel)).performClick();
+                            } else from.setText("5");
+                            found.set(true);
+                            return;
+                        }
+                    }
+                });
+                if (!found.get()) SystemClock.sleep(30);
+            }
+            assertTrue(found.get());
         }
     }
 
@@ -572,10 +603,25 @@ public class SpectrogramScreenTest {
             assertNotEquals(before,SpectrogramUIViewState.instance.visibleChannelsOnly);
         });
         capture("05-Colors");
-        screen.onActivity(a -> find(a.getString(android.R.string.cancel)).performClick());
+        screen.onActivity(a -> colorHigh(a).setText("123.45"));
+        screen.recreate();
+        inst.waitForIdleSync();
+        screen.onActivity(a -> {
+            assertEquals("123.45", colorHigh(a).getText().toString());
+            assertNotEquals(before, SpectrogramUIViewState.instance.visibleChannelsOnly);
+            find(a.getString(android.R.string.cancel)).performClick();
+        });
         // Dialog.cancel dispatches its listener through the main looper.
         inst.waitForIdleSync();
         screen.onActivity(a -> assertEquals(before, SpectrogramUIViewState.instance.visibleChannelsOnly));
+    }
+
+    // Locate the editor by its localized accessibility label.
+    private static EditText colorHigh(AtomSpectraSpectrogram screen) {
+        ArrayList<View> fields = new ArrayList<>();
+        find(screen.getString(R.string.water_auto)).getRootView().findViewsWithText(fields,
+                screen.getString(R.string.water_high), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        return (EditText) fields.get(0);
     }
 
     // Change direction mid-gesture. The first movement must lock the time axis.

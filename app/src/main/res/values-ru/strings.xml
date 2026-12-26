@@ -81,6 +81,7 @@
     <string name="device_select_status_timed">%1$s %2$d с</string>
     <string name="device_connection_description">%1$s - %2$s</string>
     <string name="device_select_selected_description">%1$s, выбрано</string>
+    <string name="device_unverified_stop">%1$s ведёт измерение. Серийный номер не удалось проверить, поэтому команда остановки не отправлена. Заменить спектр на экране и начать запись с этого прибора?</string>
     <string name="device_connect_decision_title">Устройство подключено</string>
     <string name="device_connect_decision_text">Подключено устройство %1$s. Спектр на экране не сохранён и будет заменён спектром устройства.</string>
     <string name="device_decision_replace">Заменить спектром устройства</string>
