@@ -105,6 +105,17 @@ public class AtomSpectraSpectrogramData {
         synchronized (spectrogramSync) { detached = null; held = null; cached = null; }
     }
 
+    // A zoomed-out view can reveal rows added after hold(). Only replace the
+    // page in place if its origin is still present in the live buffer.
+    boolean releaseShortPage(Snapshot page) {
+        synchronized (spectrogramSync) {
+            if (archive == null || archive != page.source || !archive.live || firstRow != 0
+                    || page.firstRow() != 0 || (held == null && detached == null)) return false;
+            followTail();
+            return true;
+        }
+    }
+
     Snapshot snapshotForDisplay(boolean follow) {
         synchronized (spectrogramSync) {
             Snapshot page = takeSnapshot();

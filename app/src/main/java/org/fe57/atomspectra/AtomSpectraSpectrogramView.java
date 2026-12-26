@@ -600,11 +600,41 @@ public class AtomSpectraSpectrogramView extends View {
             float count = (snapshot.channelCount()+channelBinning-1)/channelBinning;
             pinchFactor = Math.max((lastColumn-firstColumn+1)/count, Math.min(startChannelBin(), factor));
         } else {
-            // A short, ungrouped recording already shows every row at native pitch.
-            if (intervalLines() > 0) pinchFactor = factor;
-            else if (spectrumBinning == 1 && snapshot.totalRows() <= linesPerScreen()) pinchFactor = 1;
+            if (shortRecording() || intervalLines() > 0) pinchFactor = factor;
             else pinchFactor = Math.min(spectrumBinning, factor);
         }
+        invalidate();
+    }
+
+    // At 1:1 a short recording can leave space for incoming rows. A partial
+    // page of a longer archive must still zoom out by loading more data.
+    private boolean shortRecording() {
+        return spectrumBinning == 1 && snapshot != null && snapshot.firstRow() == 0
+                && snapshot.totalRows() <= linesPerScreen() && virtualRowsMeta.length <= linesPerScreen();
+    }
+
+    private float shortRowPitch() {
+        return Math.max(POINT_SIZE_PX, Math.min(spectrogramPlotHeightPx(getHeight()),
+                displayLineHeight * pinchFactor));
+    }
+
+    private void finishShortPinch() {
+        int height = spectrogramPlotHeightPx(getHeight());
+        int capacity = Math.max(1, Math.round(height / shortRowPitch()));
+        boolean nativePitch = capacity >= linesPerScreen();
+        float pitch = nativePitch ? POINT_SIZE_PX : (float) height / capacity;
+        int first = Math.round(timeOffset(pitch) / pitch);
+        endPinch();
+        boundViewState.fitTime = false;
+        boundViewState.clearIntervalZoom();
+        if (!nativePitch) {
+            boundViewState.intervalBin = 1;
+            boundViewState.intervalLines = capacity;
+        }
+        verticalOffsetPx = first * (int) pitch;
+        updateViewport();
+        syncViewportToViewState();
+        if (snapshot.source.live && capacity >= virtualRowsMeta.length) stateChangedListener.onLivePageExpanded();
         invalidate();
     }
 
@@ -707,6 +737,8 @@ public class AtomSpectraSpectrogramView extends View {
             }
             int offset = next == 0 ? 0 : Math.round(pinchColumnStart(span/channelBinning)*channelBinning/next);
             stateChangedListener.onChannelPinch(next, offset*POINT_SIZE_PX, null);
+        } else if (shortRecording()) {
+            finishShortPinch();
         } else {
             int lines = Math.max(1, Math.min(linesPerScreen(), SpectrogramMemory.rows()));
             int manual = intervalLines();
@@ -873,6 +905,7 @@ public class AtomSpectraSpectrogramView extends View {
         default void onTimePan(int dy, int overflow) {}
         default void onStopPan() {}
         default void onTimePinch(int group, long focus) {}
+        default void onLivePageExpanded() {}
         default void onChannelPinch(int group, int offset, SpectrogramUIViewState.EnergyRequest request) {}
         default void onColorChanged() {}
         default void onRateSelection(long first, long last) {}
@@ -1505,7 +1538,8 @@ public class AtomSpectraSpectrogramView extends View {
             int lines = Math.round(linesPerScreen() * (float) boundViewState.pinchBin / spectrumBinning);
             return Math.min(Math.max(1, lines), virtualRowsMeta.length);
         }
-        return Math.min(boundViewState.intervalLines, virtualRowsMeta.length);
+        // The viewport capacity may exceed the number of rows already recorded.
+        return Math.min(boundViewState.intervalLines, shortRecording() ? linesPerScreen() : virtualRowsMeta.length);
     }
 
     private float displayOffset() {
@@ -2616,7 +2650,8 @@ public class AtomSpectraSpectrogramView extends View {
         projectedOffset = displayOffset();
         if (!pinchX && (pinchFactor != 1 || projectedCenter >= 0)) {
             float minimum = Math.min(oldHeight, (float)plotHeight/virtualRowsMeta.length);
-            float h = Math.max(minimum, oldHeight*pinchFactor);
+            float h = shortRecording() && projectedCenter < 0 ? shortRowPitch()
+                    : Math.max(minimum, oldHeight*pinchFactor);
             projectedOffset = Math.round(timeOffset(h));
             displayLineHeight = h;
         }

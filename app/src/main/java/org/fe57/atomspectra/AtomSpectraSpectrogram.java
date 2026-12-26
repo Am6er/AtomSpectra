@@ -167,6 +167,14 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 @Override public void onTimePinch(int group, long focus) {
                     applySpectrumBin(group, focus);
                 }
+                @Override public void onLivePageExpanded() {
+                    if (AtomSpectraSpectrogramData.instance.releaseShortPage(spgView.getSnapshot())) {
+                        // Keep the first row fixed. The refreshed viewport decides
+                        // whether the newest row is visible, including any gaps.
+                        SpectrogramUIViewState.instance.autoScroll = false;
+                        updateSpectrogram(false);
+                    }
+                }
                 @Override public void onChannelPinch(int group, int offset, SpectrogramUIViewState.EnergyRequest request) {
                     changeChannels(group, offset, request);
                 }

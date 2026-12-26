@@ -25,6 +25,10 @@ public class SpectrogramZoomTest {
     private final Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
 
     private static void pinch(View view, boolean horizontal, Runnable moving, Runnable released) {
+        pinch(view, horizontal, false, moving, released);
+    }
+
+    private static void pinch(View view, boolean horizontal, boolean spread, Runnable moving, Runnable released) {
         long start = SystemClock.uptimeMillis();
         MotionEvent.PointerProperties p = new MotionEvent.PointerProperties(), q = new MotionEvent.PointerProperties();
         p.id = 0;
@@ -33,7 +37,7 @@ public class SpectrogramZoomTest {
         int[] actions = {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN | 256,
                 MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_UP | 256, MotionEvent.ACTION_UP};
         for (int i = 0; i < actions.length; i++) {
-            float span = i < 2 ? .22f : .08f;
+            float span = (i < 2) != spread ? .22f : .08f;
             a.x = (.4f - (horizontal ? span : 0)) * view.getWidth();
             b.x = (.4f + (horizontal ? span : 0)) * view.getWidth();
             a.y = (.35f - (horizontal ? 0 : span)) * view.getHeight();
@@ -154,6 +158,69 @@ public class SpectrogramZoomTest {
             restore.apply();
             state.onNewRecording("");
             state.loadFromPreferences(prefs);
+        }
+    }
+
+    private static int drawnBottom(AtomSpectraSpectrogramView plot) {
+        Draws canvas = new Draws();
+        plot.draw(canvas);
+        return canvas.bottom;
+    }
+
+    @Test public void shortLiveIntervalPinchesBackToNativePitchAndInAgain() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        File file = SpectrogramStorage.newRecording(app);
+        model.clear();
+        try {
+            model.startPart(app, new Spectrum(128), Uri.fromFile(file), "short", null);
+            long[] row = new long[128];
+            row[12] = 8;
+            for (int i = 1; i <= 48; i++)
+                model.addDelta(row, 10, i * 10000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+            state.onNewRecording(model.getRecordingId());
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    int nativeBottom = drawnBottom(plot), height = plot.spectrogramPlotHeightPx(plot.getHeight());
+                    assertEquals(48 * plot.linePixels(), nativeBottom);
+                    // Same held page and viewport as a manually selected five-minute interval.
+                    model.hold(plot.getSnapshot());
+                    state.fitTime = state.autoScroll = false;
+                    state.intervalBin = 1;
+                    state.intervalLines = 30;
+                    plot.centerOn(plot.getSnapshot().atRow(15));
+                    assertEquals(height, drawnBottom(plot));
+                    for (int i = 49; i <= 90; i++)
+                        model.addDelta(row, 10, i * 10000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+                    a.publishPage(15, 0);
+                    assertEquals(29, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    pinch(plot, false, () -> assertTrue("Preview can shrink below full height",
+                            drawnBottom(plot) < height), () -> {});
+                    // The newly exposed area must contain data, without jumping to the tail.
+                    assertTrue(state.intervalLines > 48 && state.intervalLines < 90);
+                    assertEquals(0, plot.getSnapshot().globalRow(plot.getVisibleStartRow()));
+                    assertEquals(state.intervalLines - 1, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    assertFalse(model.followsTail());
+                    for (int i = 0; i < 4 && state.intervalLines != 0; i++)
+                        pinch(plot, false, () -> {}, () -> {});
+                    assertEquals(0, state.intervalLines);
+                    assertEquals(1, state.sbin);
+                    assertTrue(model.followsTail());
+                    int fullBottom = 90 * nativeBottom / 48;
+                    assertEquals(fullBottom, drawnBottom(plot));
+                    assertEquals(89, plot.getSnapshot().globalRow(plot.rowAt(fullBottom - 1)));
+                    assertNull(plot.rowAt(drawnBottom(plot) + 1));
+                    pinch(plot, false, true, () -> {}, () -> {});
+                    assertTrue(drawnBottom(plot) > fullBottom);
+                    assertEquals(1, state.sbin);
+                });
+            }
+        } finally {
+            model.clear();
+            file.delete();
+            state.onNewRecording("");
+            state.loadFromPreferences(PrefHelper.getASSharedPreferences(app));
         }
     }
 
