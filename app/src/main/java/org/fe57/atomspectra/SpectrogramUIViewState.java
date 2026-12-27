@@ -65,23 +65,83 @@ public final class SpectrogramUIViewState {
     private final float[] lows = new float[3], highs = {1, 1, 1};
     private final long[] firstRows = new long[3], lastRows = new long[3];
 
-    void switchProjection(SpectrogramProjection next) {
-        int old = projection.mode, mode = next.mode;
-        if (projection == next) return;
+    private void saveColorRange() {
+        int old = projection.mode;
         ceilings[old] = colorCeiling;
         lows[old] = colorBarMinFraction;
         highs[old] = colorBarMaxFraction;
         firstRows[old] = colorFirst;
         lastRows[old] = colorLast;
+    }
+
+    void switchProjection(SpectrogramProjection next) {
+        if (projection == next) return;
+        saveColorRange();
         projection = next;
         boolean newReference = next.difference() && next != lastDifference;
         if (next.difference()) lastDifference = next;
+        loadColorRange(newReference);
+    }
+
+    private void loadColorRange(boolean newReference) {
+        int mode = projection.mode;
         colorCeiling = newReference ? 0 : ceilings[mode];
         colorBarMinFraction = lows[mode];
         colorBarMaxFraction = highs[mode];
         if (newReference) colorBarMaxFraction = 1;
         colorFirst = firstRows[mode];
         colorLast = lastRows[mode];
+    }
+
+    // A single edit can visit several modes and create a temporary reference region.
+    final class ColorSettings {
+        final SpectrogramProjection selected = projection, reference = lastDifference;
+        final boolean difference = wantDifference, auto = autoRange, visible = visibleChannelsOnly;
+        final String curve = scale, colors = palette;
+        final boolean background = backgroundVisible, selectedBg = bgSelected, lostBg = bgLost;
+        final AtomSpectraSpectrogramView.SelectionBound left = bgLeftBound, right = bgRightBound;
+        private final double[] limits;
+        private final float[] min, max;
+        private final long[] first, last;
+
+        ColorSettings() {
+            saveColorRange();
+            limits = ceilings.clone();
+            min = lows.clone();
+            max = highs.clone();
+            first = firstRows.clone();
+            last = lastRows.clone();
+        }
+
+        void restorePreferences() {
+            backgroundVisible = background;
+            autoRange = auto;
+            visibleChannelsOnly = visible;
+            scale = curve;
+            palette = colors;
+        }
+
+        void restoreBackground() {
+            backgroundVisible = background;
+            bgSelected = selectedBg;
+            bgLost = lostBg;
+            bgLeftBound = left;
+            bgRightBound = right;
+        }
+
+        void restore() {
+            restorePreferences();
+            restoreBackground();
+            projection = selected;
+            lastDifference = reference;
+            wantDifference = difference;
+            System.arraycopy(limits, 0, ceilings, 0, limits.length);
+            System.arraycopy(min, 0, lows, 0, min.length);
+            System.arraycopy(max, 0, highs, 0, max.length);
+            System.arraycopy(first, 0, firstRows, 0, first.length);
+            System.arraycopy(last, 0, lastRows, 0, last.length);
+            loadColorRange(false);
+        }
     }
 
     boolean readChannelVisibility(SharedPreferences preferences) {

@@ -116,7 +116,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         findViewById(R.id.eventNext).setOnClickListener(v -> moveEvent(1));
         findViewById(R.id.recordHint).setOnClickListener(v -> chooseRecordingInterval());
         findViewById(R.id.recordInterval).setOnClickListener(v -> chooseRecordingInterval());
-        findViewById(R.id.spgScaleInfo).setOnClickListener(v -> colors.colorOptions());
+        findViewById(R.id.spgScaleInfo).setOnClickListener(v -> showDisplayOptions());
         findViewById(R.id.buttonPreviewToggle).setOnClickListener(this::onClick_previewToggle);
         findViewById(R.id.buttonExportSpectrum).setOnClickListener(v -> savePreview());
 
@@ -1078,17 +1078,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     }
 
     void showDisplayOptions() {
-        SpectrogramSheet sheet = new SpectrogramSheet(this, R.string.display_group);
-        display.addModes(sheet);
-        sheet.note(getString(R.string.display_color));
-        sheet.option(R.string.spg_ui_color, colors::colorOptions);
-        sheet.option(R.string.spectrogram_palette, this::menuPaletteOptions).append(" · "
-                + getString(menuPaletteLabels()[menuPaletteIndex()]));
-        sheet.option(R.string.smenu_scale, this::menuScaleOptions).append(" · "
-                + getString(menuScaleLabels()[menuScaleIndex()]));
-        sheet.cancelButton();
-        sheet.show();
-        dialogs.track(sheet, AtomSpectraSpectrogram::showDisplayOptions);
+        colors.colorOptions();
     }
 
     private void showControls() {
@@ -1178,58 +1168,6 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         });
         sheet.show();
         dialogs.track(sheet, AtomSpectraSpectrogram::confirmCloseRecording);
-    }
-
-    private int[] menuPaletteLabels() {
-        return new int[]{R.string.smenu_iron, R.string.smenu_lime, R.string.smenu_yellow,
-                R.string.smenu_glow, R.string.smenu_gray, R.string.spectrogram_palette_ocean};
-    }
-
-    private String[] menuPalettes() {
-        return new String[]{AtomSpectraSpectrogramView.PALETTE_IRON, AtomSpectraSpectrogramView.PALETTE_LIME,
-                AtomSpectraSpectrogramView.PALETTE_YELLOW, AtomSpectraSpectrogramView.PALETTE_GLOW,
-                AtomSpectraSpectrogramView.PALETTE_GRAY, AtomSpectraSpectrogramView.PALETTE_OCEAN};
-    }
-
-    private int menuPaletteIndex() {
-        String[] values = menuPalettes();
-        for (int i = 0; i < values.length; i++) if (values[i].equals(SpectrogramUIViewState.instance.palette)) return i;
-        return 0;
-    }
-
-    private void menuPaletteOptions() {
-        int[] ids = menuPaletteLabels();
-        String[] labels = new String[ids.length];
-        for (int i = 0; i < ids.length; i++) labels[i] = getString(ids[i]);
-        AlertDialog dialogShown = new AlertDialog.Builder(this).setTitle(R.string.spectrogram_palette)
-                .setSingleChoiceItems(labels, menuPaletteIndex(), (d, i) -> { d.dismiss(); applyPalette(menuPalettes()[i]); })
-                .setNegativeButton(android.R.string.cancel, null).show();
-        dialogs.track(dialogShown, AtomSpectraSpectrogram::menuPaletteOptions);
-    }
-
-    private int[] menuScaleLabels() {
-        return new int[]{R.string.smenu_linear, R.string.smenu_sqrt, R.string.smenu_log};
-    }
-
-    private String[] menuScales() {
-        return new String[]{AtomSpectraSpectrogramView.SCALE_LIN, AtomSpectraSpectrogramView.SCALE_SQRT,
-                AtomSpectraSpectrogramView.SCALE_LOG};
-    }
-
-    private int menuScaleIndex() {
-        String[] values = menuScales();
-        for (int i = 0; i < values.length; i++) if (values[i].equals(SpectrogramUIViewState.instance.scale)) return i;
-        return 0;
-    }
-
-    private void menuScaleOptions() {
-        int[] ids = menuScaleLabels();
-        String[] labels = new String[ids.length];
-        for (int i = 0; i < ids.length; i++) labels[i] = getString(ids[i]);
-        AlertDialog dialogShown = new AlertDialog.Builder(this).setTitle(R.string.spectrogram_scale)
-                .setSingleChoiceItems(labels, menuScaleIndex(), (d, i) -> { d.dismiss(); applyScale(menuScales()[i]); })
-                .setNegativeButton(android.R.string.cancel, null).show();
-        dialogs.track(dialogShown, AtomSpectraSpectrogram::menuScaleOptions);
     }
 
     private static String energyText(double value) {

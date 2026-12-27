@@ -230,6 +230,16 @@ public class SpectrogramEventsTest {
                 View result = find(group.getChildAt(i), label);
                 if (result != null) return result;
             }
+            // In landscape the last palette entries are outside the dialog's visible list.
+            if (group instanceof android.widget.ListView) {
+                android.widget.ListView list = (android.widget.ListView) group;
+                for (int i = 0; i < list.getCount(); i++) {
+                    if (label.equals(list.getItemAtPosition(i))) {
+                        list.setSelection(i);
+                        break;
+                    }
+                }
+            }
         }
         return null;
     }
@@ -570,6 +580,76 @@ public class SpectrogramEventsTest {
     }
 
     @SdkSuppress(minSdkVersion = 29)
+    @Test public void displayPreviewSurvivesRotationAndCancelsAllModes() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String oldPalette = prefs.getString(Constants.CONFIG.CONF_SPG_PALETTE, null);
+        String oldScale = prefs.getString(Constants.CONFIG.CONF_SPG_SCALE, null);
+        boolean oldBg = prefs.getBoolean(Constants.CONFIG.CONF_SPG_BACKGROUND_VISIBLE, true);
+        File file = new File(app.getCacheDir(), "display-" + System.nanoTime() + ".aswf");
+        model.clear();
+        try {
+            CancellationToken token = new CancellationToken();
+            SpectrogramArchive archive = recording(file, token);
+            model.replace(archive.window(0, 1000, token, p -> {}), archive, 0);
+            state.onNewRecording(archive.id);
+            state.fitTime = false;
+            state.setPalette(AtomSpectraSpectrogramView.PALETTE_IRON, prefs);
+            state.setScale(AtomSpectraSpectrogramView.SCALE_SQRT, prefs);
+            state.setBackgroundVisible(false, prefs);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                AtomicReference<Context> localized = new AtomicReference<>();
+                screen.onActivity(a -> {
+                    localized.set(a);
+                    a.findViewById(R.id.spgScaleInfo).performClick();
+                });
+                Context ui = localized.get();
+                click(ui.getString(R.string.spectrogram_palette));
+                click(ui.getString(R.string.smenu_lime));
+                click(ui.getString(R.string.smenu_scale));
+                click(ui.getString(R.string.smenu_log));
+                click(ui.getString(R.string.display_values));
+                click(ui.getString(R.string.display_diff));
+                long end = SystemClock.elapsedRealtime() + 5000;
+                while (!state.projection.difference() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(20);
+                assertTrue(state.projection.difference());
+                screen.recreate();
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    assertTrue(state.projection.difference());
+                    assertTrue(state.bgSelected && state.backgroundVisible);
+                    assertFalse(prefs.getBoolean(Constants.CONFIG.CONF_SPG_BACKGROUND_VISIBLE, true));
+                    assertEquals(AtomSpectraSpectrogramView.PALETTE_LIME, state.palette);
+                    assertEquals(AtomSpectraSpectrogramView.SCALE_LOG, state.scale);
+                });
+                click(ui.getString(android.R.string.cancel));
+                screen.onActivity(a -> {
+                    assertSame(SpectrogramProjection.ORIGINAL, state.projection);
+                    assertFalse(state.bgSelected || state.backgroundVisible);
+                    assertEquals(AtomSpectraSpectrogramView.PALETTE_IRON, state.palette);
+                    assertEquals(AtomSpectraSpectrogramView.SCALE_SQRT, state.scale);
+                    a.showDisplayOptions();
+                });
+                click(ui.getString(R.string.spectrogram_palette));
+                click(ui.getString(R.string.smenu_gray));
+                click(ui.getString(R.string.smenu_scale));
+                click(ui.getString(R.string.smenu_linear));
+                click(ui.getString(R.string.water_done));
+                assertEquals(AtomSpectraSpectrogramView.PALETTE_GRAY, prefs.getString(Constants.CONFIG.CONF_SPG_PALETTE, null));
+                assertEquals(AtomSpectraSpectrogramView.SCALE_LIN, prefs.getString(Constants.CONFIG.CONF_SPG_SCALE, null));
+            }
+        } finally {
+            model.clear();
+            file.delete();
+            assertTrue(prefs.edit().putString(Constants.CONFIG.CONF_SPG_PALETTE, oldPalette)
+                    .putString(Constants.CONFIG.CONF_SPG_SCALE, oldScale)
+                    .putBoolean(Constants.CONFIG.CONF_SPG_BACKGROUND_VISIBLE, oldBg).commit());
+            state.loadFromPreferences(prefs);
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
     @Test public void openPeakAfterModeSwitchAndRotation() throws Exception {
         AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
         model.clear();
@@ -591,7 +671,9 @@ public class SpectrogramEventsTest {
                     a.showDisplayOptions();
                 });
                 Context ui = localized.get();
+                click(ui.getString(R.string.display_values));
                 click(ui.getString(R.string.event_maxima));
+                click(ui.getString(R.string.water_done));
                 screen.onActivity(a -> {
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
                     assertSame(SpectrogramProjection.PEAKS, state.projection);

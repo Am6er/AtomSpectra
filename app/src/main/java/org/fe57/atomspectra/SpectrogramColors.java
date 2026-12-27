@@ -1,6 +1,6 @@
 package org.fe57.atomspectra;
 
-import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -22,11 +22,21 @@ import android.widget.TextView;
 
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
+import java.util.Arrays;
 import java.util.Locale;
 
 /** Color limits and the temporary color editor. All limits are in count-rate units. */
 final class SpectrogramColors {
-    private final Activity activity;
+    private static final String[] PALETTES = {AtomSpectraSpectrogramView.PALETTE_IRON,
+            AtomSpectraSpectrogramView.PALETTE_LIME, AtomSpectraSpectrogramView.PALETTE_YELLOW,
+            AtomSpectraSpectrogramView.PALETTE_GLOW, AtomSpectraSpectrogramView.PALETTE_GRAY,
+            AtomSpectraSpectrogramView.PALETTE_OCEAN};
+    private static final int[] PALETTE_NAMES = {R.string.smenu_iron, R.string.smenu_lime,
+            R.string.smenu_yellow, R.string.smenu_glow, R.string.smenu_gray, R.string.spectrogram_palette_ocean};
+    private static final String[] SCALES = {AtomSpectraSpectrogramView.SCALE_LIN,
+            AtomSpectraSpectrogramView.SCALE_SQRT, AtomSpectraSpectrogramView.SCALE_LOG};
+    private static final int[] SCALE_NAMES = {R.string.smenu_linear, R.string.smenu_sqrt, R.string.smenu_log};
+    private final AtomSpectraSpectrogram activity;
     private final AtomSpectraSpectrogramView plot;
     private final SpectrogramNavigator navigator;
     private final SpectrogramUIViewState state = SpectrogramUIViewState.instance;
@@ -39,7 +49,7 @@ final class SpectrogramColors {
     };
     private SpectrogramSheet sheet;
 
-    SpectrogramColors(Activity activity, AtomSpectraSpectrogramView plot, SpectrogramNavigator navigator) {
+    SpectrogramColors(AtomSpectraSpectrogram activity, AtomSpectraSpectrogramView plot, SpectrogramNavigator navigator) {
         this.activity = activity;
         this.plot = plot;
         this.navigator = navigator;
@@ -69,6 +79,10 @@ final class SpectrogramColors {
     private boolean shownAuto, shownAvailable;
 
     void showScale() {
+        if (editor != null && !closed && sheet.isShowing()) {
+            if (plot.getSnapshot() == null || editor.archive != plot.getSnapshot().source) sheet.cancel();
+            else editor.updateMode();
+        }
         TextView low = activity.findViewById(R.id.spgLow), high = activity.findViewById(R.id.spgHigh);
         View ramp = activity.findViewById(R.id.spgRamp);
         View control = activity.findViewById(R.id.spgScaleInfo);
@@ -153,19 +167,20 @@ final class SpectrogramColors {
     private Editor editor;
 
     static final class Draft {
-        final SpectrogramArchive archive = AtomSpectraSpectrogramData.instance.archive();
+        final SpectrogramArchive archive;
+        final SpectrogramUIViewState.ColorSettings settings;
         final double lower, upper;
-        final String low, high, scale;
-        final boolean auto, visible;
+        final String low, high;
+        final int picker;
 
         Draft(Editor e, SpectrogramUIViewState state) {
+            archive = e.archive;
+            settings = state.new ColorSettings();
             lower = e.lowerValue;
             upper = e.upperValue;
-            low = e.low == null ? null : e.low.getText().toString();
+            low = e.low.getText().toString();
             high = e.high.getText().toString();
-            scale = state.scale;
-            auto = state.autoRange;
-            visible = state.visibleChannelsOnly;
+            picker = e.openPicker;
         }
     }
 
@@ -180,12 +195,14 @@ final class SpectrogramColors {
         if (closed || editing || plot.getSnapshot() == null) return;
         editing = true;
         handler.removeCallbacks(fit);
-        sheet = new SpectrogramSheet(activity, R.string.spg_ui_color, true);
+        plot.stopMotion();
+        plot.cancelSlice();
+        sheet = new SpectrogramSheet(activity, R.string.display_group, true);
         editor = new Editor(sheet);
         Editor opened = editor;
-        if (draft != null) editor.resume(draft);
         sheet.setOnCancelListener(d -> opened.restore());
         sheet.setOnDismissListener(d -> {
+            if (opened.picker != null) opened.picker.dismiss();
             editing = false;
             editor = null;
             sheet = null;
@@ -193,34 +210,40 @@ final class SpectrogramColors {
             viewportChanged();
         });
         sheet.show();
+        if (draft != null) editor.resume(draft);
     }
 
     private final class Editor {
         final SpectrogramSheet dialog;
-        final double oldCeiling = state.colorCeiling;
-        final float oldLow = state.colorBarMinFraction, oldHigh = state.colorBarMaxFraction;
-        final long oldFirst = state.colorFirst, oldLast = state.colorLast;
-        final boolean oldAuto = state.autoRange, signed = state.projection.difference();
-        final String oldScale = state.scale;
+        final SpectrogramArchive archive = plot.getSnapshot().source;
+        final SpectrogramUIViewState.ColorSettings original = state.new ColorSettings();
+        SpectrogramProjection projection;
+        boolean signed, waiting;
         final EditText low, high;
         final CheckBox auto, visible;
-        final boolean oldVisible = state.visibleChannelsOnly;
-        final TextView scale, fitOnce;
+        final TextView lowLabel, mode, palette, scale, fitOnce;
         final RangeBar bar;
-        final double ceiling;
+        final TextView done;
+        AlertDialog picker;
+        int openPicker;
         // Keep the original precision of each limit until that field is edited.
         double lowerValue, upperValue;
         boolean syncing, committed;
 
         Editor(SpectrogramSheet dialog) {
             this.dialog = dialog;
-            double max = Math.max(plot.colorHigh(), plot.visibleMaximum());
-            ceiling = Math.max(1, Math.min(Float.MAX_VALUE, max * 1.5));
+            boolean available = plot.getSnapshot().rowCount() > 0;
+            LinearLayout modeRow = dialog.row();
+            mode = choice(modeRow, R.string.display_values);
+            if (archive == null || !available) modeRow.setVisibility(View.GONE);
             LinearLayout row = dialog.row();
-            low = signed ? null : field(row, R.string.water_low);
+            lowLabel = dialog.text(activity.getString(R.string.water_low), 14);
+            row.addView(lowLabel, -2, -2);
+            low = field(row, R.string.water_low);
+            row.addView(dialog.text(activity.getString(R.string.water_high), 14), -2, -2);
             high = field(row, R.string.water_high);
             row.addView(dialog.text(activity.getString(R.string.water_cps), 14), -2, -2);
-            bar = new RangeBar(ceiling, signed);
+            bar = new RangeBar();
             dialog.add(bar);
             auto = new CheckBox(activity);
             auto.setText(R.string.water_auto);
@@ -233,42 +256,48 @@ final class SpectrogramColors {
             visible.setTextSize(14);
             visible.setTextColor(0xffebedef);
             visible.setMinHeight(dp(42));
-            dialog.add(visible);
-            ((LinearLayout.LayoutParams) visible.getLayoutParams()).setMarginStart(dp(18));
-            visible.setChecked(oldVisible);
+            LinearLayout fitRow = dialog.row();
+            fitRow.addView(visible, new LinearLayout.LayoutParams(0, -2, 1));
+            visible.setChecked(state.visibleChannelsOnly);
             visible.setOnCheckedChangeListener((v, checked) -> {
                 if (syncing) return;
                 state.visibleChannelsOnly = checked;
                 if (state.autoRange) fitVisible();
                 sync();
             });
-            LinearLayout options = dialog.row();
             fitOnce = dialog.text(activity.getString(R.string.water_once), 14);
-            scale = dialog.text("", 14);
-            for (TextView button : new TextView[]{fitOnce, scale}) {
-                button.setTextColor(0xff68e0ea);
-                button.setGravity(button == fitOnce ? Gravity.START | Gravity.CENTER_VERTICAL : Gravity.END | Gravity.CENTER_VERTICAL);
-                button.setFocusable(true);
-                button.setBackgroundResource(android.R.drawable.list_selector_background);
-                options.addView(button, new LinearLayout.LayoutParams(0, dp(44), 1));
+            fitOnce.setTextColor(0xff68e0ea);
+            fitOnce.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            fitOnce.setMinHeight(dp(44));
+            fitOnce.setFocusable(true);
+            fitOnce.setBackgroundResource(android.R.drawable.list_selector_background);
+            fitRow.addView(fitOnce, -2, -2);
+            if (!available) {
+                row.setVisibility(View.GONE);
+                bar.setVisibility(View.GONE);
+                auto.setVisibility(View.GONE);
+                fitRow.setVisibility(View.GONE);
             }
-            sync();
+            LinearLayout options = dialog.row();
+            palette = choice(options, R.string.spectrogram_palette);
+            scale = choice(options, R.string.smenu_scale);
             TextWatcher watcher = new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
                 @Override public void afterTextChanged(Editable s) {
                     if (syncing) return;
-                    if (low != null && s == low.getText()) lowerValue = parse(low);
+                    if (s == low.getText()) lowerValue = parse(low);
                     else upperValue = parse(high);
                     if (valid(lowerValue, upperValue)) {
                         setLimits(lowerValue, upperValue);
                         state.autoRange = false;
                         auto.setChecked(false);
+                        updateVisible();
                         bar.invalidate();
                     }
                 }
             };
-            if (low != null) low.addTextChangedListener(watcher);
+            low.addTextChangedListener(watcher);
             high.addTextChangedListener(watcher);
             auto.setOnCheckedChangeListener((v, checked) -> {
                 if (syncing) return;
@@ -281,17 +310,14 @@ final class SpectrogramColors {
                 fitVisible();
                 sync();
             });
-            scale.setOnClickListener(v -> {
-                state.scale = AtomSpectraSpectrogramView.SCALE_SQRT.equals(state.scale)
-                        ? AtomSpectraSpectrogramView.SCALE_LOG
-                        : AtomSpectraSpectrogramView.SCALE_LOG.equals(state.scale)
-                        ? AtomSpectraSpectrogramView.SCALE_LIN : AtomSpectraSpectrogramView.SCALE_SQRT;
-                plot.refreshColors();
-                sync();
-            });
             dialog.cancelButton();
-            dialog.accept(R.string.water_done, () -> {
-                if (!valid(lowerValue, upperValue)) {
+            done = dialog.action(R.string.water_done, () -> {
+                if (archive != AtomSpectraSpectrogramData.instance.archive()) {
+                    dialog.cancel();
+                    return;
+                }
+                if (available && !valid(lowerValue, upperValue)
+                        && !(lowerValue == 0 && upperValue == 0 && plot.colorHigh() == 0)) {
                     high.setError(activity.getString(R.string.spg_invalid));
                     return;
                 }
@@ -299,14 +325,101 @@ final class SpectrogramColors {
                 committed = true;
                 preferences.edit().putBoolean(SpectrogramUIViewState.AUTO_RANGE, state.autoRange)
                         .putBoolean(SpectrogramUIViewState.VISIBLE_CHANNELS, state.visibleChannelsOnly)
+                        .putBoolean(Constants.CONFIG.CONF_SPG_BACKGROUND_VISIBLE, state.backgroundVisible)
+                        .putString(Constants.CONFIG.CONF_SPG_PALETTE, state.palette)
                         .putString(Constants.CONFIG.CONF_SPG_SCALE, state.scale).apply();
                 dialog.dismiss();
             });
+            done.setTextColor(0xff68e0ea);
+            updateMode();
+        }
+
+        TextView choice(LinearLayout row, int title) {
+            LinearLayout button = new LinearLayout(activity);
+            button.setOrientation(LinearLayout.VERTICAL);
+            button.setGravity(Gravity.CENTER_VERTICAL);
+            button.setMinimumHeight(dp(48));
+            button.setFocusable(true);
+            button.setBackgroundResource(android.R.drawable.list_selector_background);
+            button.setOnClickListener(v -> choose(title));
+            TextView label = dialog.text(activity.getString(title), 12);
+            label.setTextColor(0xffc1cacd);
+            button.addView(label);
+            TextView value = dialog.text("", 15);
+            value.setTextColor(0xff68e0ea);
+            button.addView(value);
+            row.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+            return value;
+        }
+
+        void choose(int title) {
+            boolean cells = title == R.string.display_values, colors = title == R.string.spectrogram_palette;
+            int[] names = cells ? SpectrogramDisplay.MODES : colors ? PALETTE_NAMES : SCALE_NAMES;
+            int selected = cells ? (state.wantDifference ? 1 : state.projection.mode)
+                    : colors ? Arrays.asList(PALETTES).indexOf(state.palette) : Arrays.asList(SCALES).indexOf(state.scale);
+            String[] labels = new String[names.length];
+            for (int i = 0; i < names.length; i++) labels[i] = activity.getString(names[i]);
+            openPicker = title;
+            picker = new AlertDialog.Builder(activity).setTitle(title)
+                    .setSingleChoiceItems(labels, selected, (d, i) -> {
+                        d.dismiss();
+                        if (selected == i || archive != AtomSpectraSpectrogramData.instance.archive()) return;
+                        if (cells) {
+                            activity.display.previewMode(i, original);
+                        } else {
+                            if (colors) state.palette = PALETTES[i];
+                            else state.scale = SCALES[i];
+                            plot.refreshColors();
+                            bar.invalidate();
+                            updateChoices();
+                            showScale();
+                        }
+                    }).setNegativeButton(android.R.string.cancel, null).show();
+            picker.setOnDismissListener(d -> {
+                if (picker == d) {
+                    picker = null;
+                    openPicker = 0;
+                }
+            });
+        }
+
+        String dropdown(int value) {
+            return activity.getString(R.string.spg_dropdown, activity.getString(value));
+        }
+
+        void updateChoices() {
+            mode.setText(dropdown(activity.display.modeLabel()));
+            palette.setText(signed || waiting ? activity.getString(R.string.display_diverging)
+                    : dropdown(PALETTE_NAMES[Arrays.asList(PALETTES).indexOf(state.palette)]));
+            View button = (View) palette.getParent();
+            button.setEnabled(!signed && !waiting);
+            button.setAlpha(signed || waiting ? .6f : 1f);
+            scale.setText(dropdown(SCALE_NAMES[Arrays.asList(SCALES).indexOf(state.scale)]));
+        }
+
+        void updateMode() {
+            boolean pending = state.wantDifference && !state.projection.difference();
+            if (projection == state.projection && waiting == pending) return;
+            boolean changed = projection != null && projection != state.projection;
+            projection = state.projection;
+            signed = projection.difference();
+            waiting = pending;
+            // Until the reference arrives the plot still contains the previous mode's rates.
+            for (View control : new View[]{low, high, auto, bar, fitOnce, done}) {
+                control.setEnabled(!waiting);
+                control.setAlpha(waiting ? .45f : 1);
+            }
+            done.setText(waiting ? R.string.display_loading : R.string.water_done);
+            updateChoices();
+            lowLabel.setVisibility(signed ? View.GONE : View.VISIBLE);
+            low.setVisibility(signed ? View.GONE : View.VISIBLE);
+            if (changed && state.autoRange) fitVisible();
+            double max = Math.max(plot.colorHigh(), plot.visibleMaximum());
+            bar.max = Math.max(1, Math.min(Float.MAX_VALUE, max * 1.5));
+            sync();
         }
 
         EditText field(LinearLayout row, int label) {
-            TextView title = dialog.text(activity.getString(label), 14);
-            row.addView(title, -2, -2);
             EditText field = new EditText(activity);
             field.setSingleLine(true);
             field.setTextSize(16);
@@ -340,59 +453,49 @@ final class SpectrogramColors {
             syncing = true;
             lowerValue = signed ? 0 : Math.max(0, plot.colorLow());
             upperValue = Math.max(0, plot.colorHigh());
-            if (low != null) low.setText(number(lowerValue));
+            low.setText(number(lowerValue));
             high.setText(number(upperValue));
             auto.setChecked(state.autoRange);
-            visible.setEnabled(state.autoRange);
-            visible.setAlpha(state.autoRange ? 1f : .45f);
-            scale.setText(AtomSpectraSpectrogramView.SCALE_SQRT.equals(state.scale) ? R.string.water_scale_sqrt
-                    : AtomSpectraSpectrogramView.SCALE_LOG.equals(state.scale) ? R.string.water_scale_log : R.string.water_scale_linear);
+            visible.setChecked(state.visibleChannelsOnly);
+            updateVisible();
             bar.invalidate();
             syncing = false;
             showScale();
         }
 
+        void updateVisible() {
+            visible.setEnabled(state.autoRange && !waiting);
+            visible.setAlpha(visible.isEnabled() ? 1f : .45f);
+        }
+
         void resume(Draft draft) {
-            state.visibleChannelsOnly = draft.visible;
-            state.scale = draft.scale;
-            state.autoRange = draft.auto;
-            if (draft.auto) fitVisible();
-            else if (valid(draft.lower, draft.upper)) setLimits(draft.lower, draft.upper);
-            plot.refreshColors();
+            activity.display.restoreColors(draft.settings);
+            if (state.autoRange) fitVisible();
+            updateChoices();
             sync();
             syncing = true;
-            visible.setChecked(draft.visible);
             lowerValue = draft.lower;
             upperValue = draft.upper;
-            if (low != null) low.setText(draft.low);
+            low.setText(draft.low);
             high.setText(draft.high);
             syncing = false;
+            if (draft.picker != 0) choose(draft.picker);
         }
 
         void restore() {
             if (committed) return;
-            state.colorCeiling = oldCeiling;
-            state.colorBarMinFraction = oldLow;
-            state.colorBarMaxFraction = oldHigh;
-            state.colorFirst = oldFirst;
-            state.colorLast = oldLast;
-            state.autoRange = oldAuto;
-            state.visibleChannelsOnly = oldVisible;
-            state.scale = oldScale;
-            plot.refreshColors();
+            if (archive == AtomSpectraSpectrogramData.instance.archive()) activity.display.restoreColors(original);
+            else original.restorePreferences();
         }
 
         final class RangeBar extends View {
-            final double max;
-            final boolean symmetric;
+            double max;
             final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
             final RectF rect = new RectF();
             int handle;
 
-            RangeBar(double max, boolean symmetric) {
+            RangeBar() {
                 super(SpectrogramColors.this.activity);
-                this.max = max;
-                this.symmetric = symmetric;
                 setMinimumHeight(dp(45));
                 setContentDescription(activity.getString(R.string.spg_ui_color));
             }
@@ -409,7 +512,7 @@ final class SpectrogramColors {
                 GradientDrawable drawable = gradient();
                 drawable.setBounds((int)rect.left, (int)rect.top, (int)rect.right, (int)rect.bottom);
                 drawable.draw(c);
-                if (!symmetric) knob(c, x(Math.max(0, plot.colorLow())), y);
+                if (!signed) knob(c, x(Math.max(0, plot.colorLow())), y);
                 knob(c, x(plot.colorHigh()), y);
             }
 
@@ -425,11 +528,12 @@ final class SpectrogramColors {
             }
 
             @Override public boolean onTouchEvent(MotionEvent e) {
+                if (!isEnabled()) return false;
                 int action = e.getActionMasked();
                 float at = Math.max(0, Math.min(1, (e.getX() - left()) / (right() - left())));
                 if (action == MotionEvent.ACTION_DOWN) {
                     getParent().requestDisallowInterceptTouchEvent(true);
-                    handle = symmetric || Math.abs(e.getX() - x(plot.colorHigh()))
+                    handle = signed || Math.abs(e.getX() - x(plot.colorHigh()))
                             < Math.abs(e.getX() - x(plot.colorLow())) ? 1 : 0;
                     lowFocus();
                 }
@@ -453,7 +557,7 @@ final class SpectrogramColors {
             }
 
             void lowFocus() {
-                if (low != null) low.clearFocus();
+                low.clearFocus();
                 high.clearFocus();
             }
 
@@ -465,6 +569,7 @@ final class SpectrogramColors {
         closed = true;
         handler.removeCallbacksAndMessages(null);
         if (sheet != null && sheet.isShowing()) {
+            if (editor.picker != null) editor.picker.dismiss();
             editor.restore();
             sheet.dismiss();
         }

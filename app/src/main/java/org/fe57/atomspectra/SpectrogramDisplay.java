@@ -26,7 +26,7 @@ final class SpectrogramDisplay {
     private SpectrogramArchive source;
     private long loadingFirst, loadingLast;
 
-    private final int[] modes = {R.string.event_signal, R.string.display_diff, R.string.event_maxima};
+    static final int[] MODES = {R.string.event_signal, R.string.display_diff, R.string.event_maxima};
 
     SpectrogramDisplay(AtomSpectraSpectrogram activity, AtomSpectraSpectrogramView plot,
                        SpectrogramSelectionPreview preview, Runnable refresh) {
@@ -42,30 +42,27 @@ final class SpectrogramDisplay {
     }
     private int dp(int value) { return Math.round(value * activity.getResources().getDisplayMetrics().density); }
 
-    int modeLabel() { return modes[state.projection.mode]; }
+    int modeLabel() { return MODES[state.wantDifference ? 1 : state.projection.mode]; }
 
-    void addModes(SpectrogramSheet sheet) {
+    void previewMode(int mode, SpectrogramUIViewState.ColorSettings original) {
         Snapshot page = plot.getSnapshot();
         if (page == null || page.source == null || page.totalRows() == 0) return;
-        plot.stopMotion();
-        plot.cancelSlice();
-        sheet.note(str(R.string.display_values));
-        for (int i = 0; i < modes.length; i++) {
-            int mode = i;
-            TextView option = sheet.option(modes[i], () -> {
-                if (plot.getSnapshot() == null || plot.getSnapshot().source != page.source) return;
-                if (mode == 1) {
-                    state.wantDifference = true;
-                    if (!state.bgSelected) defaultBackground();
-                    else { showBackground(); refresh.run(); }
-                } else change(mode == 0 ? SpectrogramProjection.ORIGINAL : SpectrogramProjection.PEAKS);
-            });
-            if (i == state.projection.mode) {
-                option.append("   ✓");
-                option.setTextColor(0xff68e0ea);
-                option.setSelected(true);
-            }
+        if (mode == 1) {
+            state.wantDifference = true;
+            // Only Done should persist a change to background visibility.
+            state.backgroundVisible = true;
+            if (!state.bgSelected) defaultBackground();
+            else refresh.run();
+        } else {
+            original.restoreBackground();
+            change(mode == 0 ? SpectrogramProjection.ORIGINAL : SpectrogramProjection.PEAKS);
         }
+    }
+
+    void restoreColors(SpectrogramUIViewState.ColorSettings settings) {
+        cancel();
+        settings.restore();
+        refresh.run();
     }
 
     void chooseRegion(boolean bg) {

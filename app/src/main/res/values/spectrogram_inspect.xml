@@ -26,7 +26,8 @@
     <string name="energy_outside">Range is outside the calibrated scale</string>
     <string name="display_group">Display</string>
     <string name="display_values">Cell values</string>
-    <string name="display_color">Color and intensity</string>
+    <string name="display_diverging">Blue – yellow</string>
+    <string name="display_loading">Loading baseline…</string>
     <string name="display_diff">Changes from baseline</string>
     <string name="search_peak_rate">Go to maximum total rate in visible time · %1$s</string>
     <string name="comparison_title">Compare spectra</string>

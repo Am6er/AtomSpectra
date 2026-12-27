@@ -34,9 +34,6 @@
     <string name="water_interval_error">No data in this interval</string>
     <string name="water_range_title">Energy, keV</string>
     <string name="water_draw_hint">Drag vertically across the interval</string>
-    <string name="water_scale_sqrt">√ Square root</string>
-    <string name="water_scale_log">Logarithmic</string>
-    <string name="water_scale_linear">Linear</string>
     <string name="water_txt">%1$s.txt</string>
     <string name="water_txt_timed">%1$s %2$s.txt</string>
     <string name="water_reading">%1$s %2$s · %3$s %4$s</string>

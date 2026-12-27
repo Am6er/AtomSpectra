@@ -16,7 +16,7 @@
     <string name="water_draw">Выделить на экране</string>
     <string name="water_auto">Автодиапазон по видимым строкам</string>
     <string name="water_visible_channels">Только видимые каналы</string>
-    <string name="water_once">Подобрать один раз</string>
+    <string name="water_once">Разовый подбор</string>
     <string name="water_auto_prefix">А · %1$s</string>
     <string name="water_cps">имп/с</string>
     <string name="water_done">Готово</string>
@@ -34,9 +34,6 @@
     <string name="water_interval_error">Нет данных в этом интервале</string>
     <string name="water_range_title">Энергия, кэВ</string>
     <string name="water_draw_hint">Проведи по высоте нужного участка</string>
-    <string name="water_scale_sqrt">√ Корень</string>
-    <string name="water_scale_log">Логарифм</string>
-    <string name="water_scale_linear">Линейная</string>
     <string name="water_txt">%1$s.txt</string>
     <string name="water_txt_timed">%1$s %2$s.txt</string>
     <string name="water_reading">%1$s %2$s · %3$s %4$s</string>

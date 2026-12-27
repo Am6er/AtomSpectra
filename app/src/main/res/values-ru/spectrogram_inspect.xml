@@ -26,7 +26,8 @@
     <string name="energy_outside">Диапазон вне калиброванной шкалы</string>
     <string name="display_group">Отображение</string>
     <string name="display_values">Значения ячеек</string>
-    <string name="display_color">Цвет и интенсивность</string>
+    <string name="display_diverging">Голубой – жёлтый</string>
+    <string name="display_loading">Расчёт фона…</string>
     <string name="display_diff">Изменения относительно фона</string>
     <string name="search_peak_rate">Перейти к максимуму полной скорости за видимое время · %1$s</string>
     <string name="comparison_title">Сравнение спектров</string>
