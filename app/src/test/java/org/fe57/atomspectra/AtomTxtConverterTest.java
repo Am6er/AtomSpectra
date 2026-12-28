@@ -16,6 +16,20 @@ public class AtomTxtConverterTest {
     private static final String HEADER = "\ufeffFORMAT: 3\nспектр\n0\n0\n0\n0\nname\ndevice\n0.000123\n2\n1\n0\n3\n0.125\n10\n";
     private static final String ROW = "1700000000000\n0\n30\n1.000001\n2\t3.0\t\n";
 
+    @Test public void onlyTimedRowsAfterTheBaselineIdentifyALegacyRecording() throws Exception {
+        for (String end : new String[]{"", "\n\n", "\r\n"}) {
+            byte[] baseline = (HEADER + end).getBytes(StandardCharsets.UTF_8);
+            try (AtomTxtConverter input = new AtomTxtConverter(new java.io.ByteArrayInputStream(baseline))) {
+                assertNull("A standalone spectrum has no time series", input.next());
+            }
+            byte[] series = (HEADER + end + ROW).getBytes(StandardCharsets.UTF_8);
+            try (AtomTxtConverter input = new AtomTxtConverter(new java.io.ByteArrayInputStream(series))) {
+                assertArrayEquals(new long[]{2, 3}, input.next().counts);
+                assertNull(input.next());
+            }
+        }
+    }
+
     @Test public void interruptedWriteIdentifiesItsRowAndLeavesNoPartialConversion() throws Exception {
         File src = tmp.newFile(), dest = new File(tmp.getRoot(), "interrupted.aswf");
         StringBuilder text = new StringBuilder(HEADER);

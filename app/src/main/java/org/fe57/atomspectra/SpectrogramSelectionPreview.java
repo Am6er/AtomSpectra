@@ -12,10 +12,41 @@ final class SpectrogramSelectionPreview {
     // of an in-flight interval will find the completed sum when its turn arrives.
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     final SpectrogramSelectionSums sums = new SpectrogramSelectionSums();
+    // Make completed data eligible for the upcoming traversal even if the
+    // selection handles have already invalidated the plot for that frame.
+    private final android.os.Handler results =
+            androidx.core.os.HandlerCompat.createAsync(android.os.Looper.getMainLooper());
     private CancellationToken pending;
     private CancellationToken lifetime;
     private String previous;
+    private Result completed;
     private final Read signalRead = new Read(), backgroundRead = new Read();
+
+    // One rendered selection, independent of the worker's mutable signal/background slots.
+    // Keep it across hide/show, but never reuse it for another opening of the same file.
+    private static final class Result {
+        final CancellationToken lifetime;
+        final String key;
+        final double[] back, front, energies;
+        final int[] channels;
+        final boolean incompatible;
+
+        Result(CancellationToken lifetime, String key, double[] back, double[] front,
+               double[] energies, int[] channels, boolean incompatible) {
+            this.lifetime = lifetime;
+            this.key = key;
+            this.back = back;
+            this.front = front;
+            this.energies = energies;
+            this.channels = channels;
+            this.incompatible = incompatible;
+        }
+
+        void show(AtomSpectraSpectrogramPreviewView view) {
+            view.setArchiveSpectra(back, front, energies, channels);
+            if (incompatible) view.setReferenceUnavailable();
+        }
+    }
 
     // UI-thread ownership. Replacing the result does not have to interrupt the
     // worker while it is summing the unchanged half of a new selection.
@@ -54,7 +85,7 @@ final class SpectrogramSelectionPreview {
 
     boolean loading() { return pending != null; }
 
-    void close() { cancel(); worker.shutdownNow(); }
+    void close() { cancel(); completed = null; worker.shutdownNow(); }
 
     static double[] rates(SpectrogramRangeExporter.Sum sum, boolean hideLast) {
         if (sum == null) return null;
@@ -79,6 +110,14 @@ final class SpectrogramSelectionPreview {
         CancellationToken readBg = backgroundRead.select(source, bg);
         lifetime = source.lifetime;
         previous = key;
+        if (completed != null && completed.lifetime == lifetime && completed.key.equals(key)
+                && !source.live && source.failure == null && !lifetime.isCancelled() && !a.isDestroyed()) {
+            pending = null;
+            completed.show(view);
+            if (a instanceof AtomSpectraSpectrogram) ((AtomSpectraSpectrogram)a).updateExportButton();
+            return;
+        }
+        if (completed != null && completed.lifetime != lifetime) completed = null;
         CancellationToken token = new CancellationToken();
         pending = token;
         if (a instanceof AtomSpectraSpectrogram) ((AtomSpectraSpectrogram)a).updateExportButton();
@@ -131,12 +170,14 @@ final class SpectrogramSelectionPreview {
                         energies[i] = energies[i] * channels[i] + grid.calibration[k];
                 }
                 boolean calibrated = grid.calibration.length >= 2;
-                a.runOnUiThread(() -> {
+                Result result = new Result(source.lifetime, key, back, front,
+                        calibrated ? energies : null, calibrated ? null : channels, incompatible);
+                results.post(() -> {
                     if (token == pending && !a.isDestroyed()) {
                         pending = null;
                         if (a instanceof AtomSpectraSpectrogram) ((AtomSpectraSpectrogram)a).updateExportButton();
-                        view.setSpectra(back, front, calibrated ? energies : null, calibrated ? null : channels);
-                        if (incompatible) view.setReferenceUnavailable();
+                        completed = source.live || source.failure != null ? null : result;
+                        result.show(view);
                     }
                 });
             } catch (IOException | RuntimeException e) {

@@ -40,10 +40,10 @@ final class SpectrogramRecovery {
         aswf8.AswfReader snapshot;
         boolean repairOnly = false;
         try {
-            snapshot = aswf8.AswfReader.openLive(file.getPath());
+            snapshot = SpectrogramDirect.read(file, true, false);
         } catch (IOException normal) {
             // A stale closed checkpoint followed by a valid resumed row is repair-only.
-            snapshot = aswf8.AswfReader.inspectRecovery(file.getPath());
+            snapshot = SpectrogramDirect.read(file, true, true);
             repairOnly = true;
         }
         try (aswf8.AswfReader reader = snapshot) {
@@ -75,7 +75,7 @@ final class SpectrogramRecovery {
     }
 
     static String nativeIdentity(File file) throws IOException {
-        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+        try (aswf8.AswfReader reader = SpectrogramDirect.read(file, false, false)) {
             return reader.isComplete() ? nativeIdentity(reader) : null;
         }
     }
@@ -86,7 +86,7 @@ final class SpectrogramRecovery {
 
     /** A cumulative device snapshot reconstructed from the file's baseline and rows. */
     static boolean matches(File file, String device, Spectrum current) throws IOException {
-        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+        try (aswf8.AswfReader reader = SpectrogramDirect.read(file, false, false)) {
             return matches(reader, device, current);
         }
     }
@@ -145,12 +145,19 @@ final class SpectrogramRecovery {
         boolean success = false;
         try {
             // Same lock range as the SDK live writer. Copy through this descriptor.
-            if (!original.isFile()) throw new IOException("Missing recording");
-            try (RandomAccessFile source = new RandomAccessFile(original, "rw");
-                 FileLock lock = source.getChannel().tryLock(1L << 62, 1, false);
+            android.net.Uri uri = SpectrogramDirect.target(context, original);
+            if (uri == null && !original.isFile()) throw new IOException("Missing recording");
+            try (SpectrogramDirect direct = uri == null ? null : SpectrogramDirect.acquire(context, original, uri, false);
+                 RandomAccessFile source = uri == null ? new RandomAccessFile(original, "rw") : null;
+                 FileLock lock = source == null ? null : source.getChannel().tryLock(1L << 62, 1, false);
                  FileChannel output = new java.io.FileOutputStream(copy).getChannel()) {
-                if (lock == null) throw new IOException("Recording is in use");
-                FileChannel input = source.getChannel();
+                if (direct == null && lock == null) throw new IOException("Recording is in use");
+                FileChannel input = direct == null ? source.getChannel() : direct.input.getChannel();
+                if (direct != null) {
+                    try (aswf8.AswfReader snapshot = aswf8.AswfReader.openDocument(input, () -> {}, true, true)) {
+                        SpectrogramDirect.verifyIdentity(context, original, snapshot);
+                    }
+                }
                 long length = input.size(), position = 0;
                 android.os.StatFs space = new android.os.StatFs(copy.getParent());
                 if (space.getAvailableBytes() < length + 8L * 1024 * 1024)

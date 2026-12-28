@@ -112,6 +112,7 @@ final class SpectrogramReader implements Closeable {
     final long generation, confirmed;
 
     static int version(File file) throws IOException {
+        if (SpectrogramDirect.registered(file)) return 8;
         byte[] b = new byte[6];
         try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
             in.readFully(b);
@@ -131,7 +132,7 @@ final class SpectrogramReader implements Closeable {
         if (version != 7 && version != 8) throw new IOException("Expected ASWF v7/v8");
         String path = file.getAbsolutePath();
         seven = version == 7 ? openSeven(path) : null;
-        eight = version == 8 ? openEight(path) : null;
+        eight = version == 8 ? openEight(file) : null;
         try {
             rows = seven != null ? seven.rowCount() : eight.rowCount();
             metadata = seven != null ? seven.metadata() : eight.metadata();
@@ -160,12 +161,12 @@ final class SpectrogramReader implements Closeable {
         }
     }
 
-    private static aswf8.AswfReader openEight(String path) throws IOException {
+    private static aswf8.AswfReader openEight(File file) throws IOException {
         try {
-            return aswf8.AswfReader.open(path);
+            return SpectrogramDirect.read(file, false, false);
         } catch (IOException closedError) {
             try {
-                return aswf8.AswfReader.openLive(path);
+                return SpectrogramDirect.read(file, true, false);
             } catch (IOException liveError) {
                 closedError.addSuppressed(liveError);
                 throw closedError;

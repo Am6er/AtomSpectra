@@ -48,8 +48,35 @@ public class SpectrogramMetadataCacheTest {
 
     private void write(File file, String title) throws Exception {
         try (FileOutputStream stream = new FileOutputStream(file)) {
-            stream.write(("FORMAT: 3\ncomment\n1470000000000\n0\n0\n0\n" + title + "\nB3\n")
-                    .getBytes(StandardCharsets.UTF_8));
+            stream.write(SpectrogramTestDocuments.legacyRecording(title, 1470000000000L));
+        }
+    }
+
+    @Test public void cachePreservesWhetherTextContainsTimeRows() throws Exception {
+        File single = File.createTempFile("single", ".txt", app.getCacheDir());
+        File series = File.createTempFile("series", ".txt", app.getCacheDir());
+        List<Document> files = new ArrayList<>();
+        try {
+            byte[] recording = SpectrogramTestDocuments.legacyRecording("Lake", 1470000000000L);
+            try (FileOutputStream out = new FileOutputStream(single)) {
+                String text = new String(recording, StandardCharsets.UTF_8);
+                out.write(text.substring(0, text.indexOf("1470000001000\n")).getBytes(StandardCharsets.UTF_8));
+            }
+            try (FileOutputStream out = new FileOutputStream(series)) { out.write(recording); }
+            for (File file : new File[]{single, series}) {
+                Document doc = SpectrogramMetadataCache.stat(app, Uri.fromFile(file), null);
+                assertNotNull(doc);
+                files.add(doc);
+                Update update = SpectrogramMetadataCache.read(app, doc, null);
+                assertNotNull(update);
+                SpectrogramMetadataCache.store(app, Collections.singletonList(update), null);
+            }
+            assertFalse(cached(files.get(0)).timedRows);
+            assertTrue(cached(files.get(1)).timedRows);
+        } finally {
+            SpectrogramMetadataCache.lookup(app, files, true);
+            assertTrue(single.delete());
+            assertTrue(series.delete());
         }
     }
 
@@ -63,7 +90,7 @@ public class SpectrogramMetadataCacheTest {
         try {
             write(file, "Lake");
             Uri uri = Uri.fromFile(file);
-            for (int version : new int[]{1, 3}) {
+            for (int version : new int[]{1, 2, 4}) {
                 assertTrue(SpectrogramMetadataCache.clear(app));
                 try (android.database.sqlite.SQLiteDatabase old =
                              android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(cache, null)) {
@@ -517,14 +544,55 @@ public class SpectrogramMetadataCacheTest {
                         list.getAdapter().getItemId(which))));
     }
 
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void unreadableCheckedTextDoesNotBlockTheRemainingSelection() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        String prefix = "Run" + System.nanoTime();
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String old = prefs.getString(key, null);
+        ContentResolver resolver = app.getContentResolver();
+        List<Uri> owned = new ArrayList<>();
+        try {
+            owned.add(createSafSpectrumAt(parent, prefix + "NullHandle.txt", "Lake", 1470000002000L));
+            Uri other = DocumentsContract.createDocument(resolver, parent, "application/octet-stream", prefix + "Good.aswf");
+            owned.add(other);
+            try (OutputStream out = resolver.openOutputStream(other)) { copyDemoAswf(out); }
+            prefs.edit().putString(key, tree.toString()).commit();
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> a.findViewById(R.id.spgOpen).performClick());
+                awaitLoaded();
+                setQuery(prefix + "Good");
+                screen.onActivity(a -> {
+                    ListView list = picker().findViewById(R.id.pickerList);
+                    assertEquals(1, list.getCount());
+                    assertTrue(list.performItemClick(list.getChildAt(0), 0, list.getItemIdAtPosition(0)));
+                });
+                setQuery(prefix + "NullHandle");
+                awaitTitle("Lake", false);
+                clickFile("Lake");
+                awaitTitle("Lake", true);
+                owned.add(DocumentsContract.createDocument(resolver, parent, "text/plain", prefix + "Offline.txt"));
+                screen.onActivity(a -> picker().findViewById(R.id.pickerRefresh).performClick());
+                awaitRows();
+                assertOpen(true);
+                screen.onActivity(a -> assertEquals(a.getString(R.string.spg_picker_open, 1),
+                        ((TextView) picker().findViewById(R.id.pickerOpen)).getText().toString()));
+            }
+        } finally {
+            prefs.edit().putString(key, old).commit();
+            for (Uri uri : owned) if (uri != null) DocumentsContract.deleteDocument(resolver, uri);
+        }
+    }
+
     private Uri createSafSpectrumAt(Uri parent, String name, String title, long time) throws Exception {
         ContentResolver resolver = app.getContentResolver();
         Uri uri = DocumentsContract.createDocument(resolver, parent, "text/plain", name);
         assertNotNull(uri);
         try (OutputStream out = resolver.openOutputStream(uri)) {
             assertNotNull(out);
-            out.write(("FORMAT: 3\ncomment\n" + time + "\n0\n0\n0\n" + title + "\nB3\n")
-                    .getBytes(StandardCharsets.UTF_8));
+            out.write(SpectrogramTestDocuments.legacyRecording(title, time));
         }
         return uri;
     }
@@ -696,8 +764,7 @@ public class SpectrogramMetadataCacheTest {
         assertNotNull(uri);
         try (OutputStream out = resolver.openOutputStream(uri)) {
             assertNotNull(out);
-            out.write(("FORMAT: 3\ncomment\n1470000000000\n0\n0\n0\n" + title + "\nB3\n")
-                    .getBytes(StandardCharsets.UTF_8));
+            out.write(SpectrogramTestDocuments.legacyRecording(title, 1470000000000L));
         }
         return uri;
     }
@@ -1387,6 +1454,7 @@ public class SpectrogramMetadataCacheTest {
             while ((n = source.read(buffer)) != -1) out.write(buffer, 0, n);
         }
     }
+
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void pickerFallsBackWhenAswfSubfolderVanishesDuringLoading() throws Exception {

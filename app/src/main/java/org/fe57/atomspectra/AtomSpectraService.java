@@ -83,7 +83,10 @@ public class AtomSpectraService extends Service {
     private static int delta_time = Constants.DEFAULT_DELTA_TIME;
     private static boolean spectrumChangeEnabled = Constants.SPECTRUM_CHANGE_ENABLED_DEFAULT;
     private static int delta_back_time_ratio = 4;
-    public static boolean isStarted = false;
+    public static volatile boolean isStarted = false;
+    private final Object notificationLock = new Object();
+    // Shared with the launcher until Android has destroyed the outgoing service.
+    static volatile boolean stopping;
 
     // atom swift integration
     private static boolean sendDataToAtomSwiftAppEnabled = false;
@@ -390,10 +393,24 @@ public class AtomSpectraService extends Service {
         is_recording = false;
         sp.unregisterOnSharedPreferenceChangeListener(onSharedPreferenceChangeListener);
         isStarted = false;
+        stopping = false;
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        synchronized (notificationLock) {
+            if (stopping) return START_NOT_STICKY;
+            startServiceNotification(intent);
+            if (isStarted) return START_NOT_STICKY;
+            isStarted = true;
+        }
+        notifyDataAvailable();
+        updateMenu();
+        restoreDeviceChoice();
+        return START_NOT_STICKY;
+    }
+
+    private void startServiceNotification(Intent intent) {
         // service_context must be defined here, method is called after Start()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel serviceChannel = new NotificationChannel(
@@ -405,7 +422,6 @@ public class AtomSpectraService extends Service {
             if (manager != null)
                 manager.createNotificationChannel(serviceChannel);
         }
-        refreshServiceNotification();
         Notification notification = createNewServiceNotification();
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -425,14 +441,6 @@ public class AtomSpectraService extends Service {
             AtomSpectraLog.error(this, LogTag.SERVICE, "startForeground failed", e);
             ToastHelper.showToastOnly(this, getStringOrDefaultLocale(R.string.log_foreground_start_failed, String.valueOf(e.getMessage())));
         }
-        if (isStarted)
-            return START_NOT_STICKY;
-        notifyDataAvailable();
-
-        updateMenu();
-        isStarted = true;
-        restoreDeviceChoice();
-        return START_NOT_STICKY;
     }
 
     private String notificationDeviceName() {
@@ -1810,7 +1818,8 @@ public class AtomSpectraService extends Service {
                         lease.restore(app, new CancellationToken());
                         for (File part : parts) {
                             if (!SpectrogramRecovery.sameDevice(part, identity)) throw new IOException("Different device");
-                            try (aswf8.AswfReader reader = aswf8.AswfReader.open(part.getPath())) {
+                            try (aswf8.AswfReader reader = SpectrogramDirect.read(part, false, false)) {
+                                SpectrogramDirect.verifyIdentity(app, part, reader);
                                 reader.readAll(row -> {
                                     if (row.session != 1 || row.sequence != row.index)
                                         throw new IOException("Unexpected ASWF row sequence");
@@ -2083,17 +2092,16 @@ public class AtomSpectraService extends Service {
         notifyDataAvailable();
     }
 
-    public void notify_cancel_all() {
-        if (service_context != null) {
-            NotificationManager nm = (NotificationManager) service_context.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null)
-                nm.cancelAll();
-        }
-    }
-
     public void Stop() {
-        notify_cancel_all();
-        isStarted = false;
+        // Closing the recorder can enqueue a last notification refresh on the
+        // input thread. Wait for in-flight posts and bar new ones for this instance.
+        synchronized (notificationLock) {
+            // onDestroy also calls Stop. Do not broadcast a second close to
+            // an activity that reopened while the recorder was draining.
+            if (stopping) return;
+            stopping = true;
+            isStarted = false;
+        }
         try {
             unregisterReceiver(broadcastReceiver);
         } catch (IllegalArgumentException ignored) {
@@ -2132,6 +2140,7 @@ public class AtomSpectraService extends Service {
         } else {
             stopForeground(true);
         }
+        NotificationManagerCompat.from(this).cancel(FOREGROUND_PROCESS_ID);
         if (spectrogramRecorder == null) stopSelf();
         else spectrogramRecorder.shutdown(this::stopSelf);
 
@@ -2909,8 +2918,10 @@ public class AtomSpectraService extends Service {
     }
 
     private void refreshServiceNotification() {
-        if (service_context != null && AppPermissions.areNotificationsAllowed(service_context)) {
-            NotificationManagerCompat.from(service_context).notify(FOREGROUND_PROCESS_ID, createNewServiceNotification());
+        synchronized (notificationLock) {
+            if (!stopping && service_context != null && AppPermissions.areNotificationsAllowed(service_context)) {
+                NotificationManagerCompat.from(service_context).notify(FOREGROUND_PROCESS_ID, createNewServiceNotification());
+            }
         }
     }
 

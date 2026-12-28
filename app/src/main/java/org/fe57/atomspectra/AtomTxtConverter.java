@@ -40,6 +40,34 @@ final class AtomTxtConverter implements Closeable {
             TooLong(int limit) { super("FORMAT 3 line exceeds " + limit + " characters"); }
         }
 
+        String required() throws IOException {
+            String value = line(LINE_LIMIT);
+            if (value == null) throw new IllegalArgumentException("Unexpected EOF");
+            return value;
+        }
+
+        // Discovery skips thousands of baseline values. Consume complete lines
+        // in the buffer without allocating a String per channel. Leave split
+        // lines and CRLF across buffer boundaries to the bounded reader.
+        boolean skipBaseline(int channels) throws IOException {
+            for (int i = 0; i < channels; i++) {
+                if (skipLf && pos < len) {
+                    skipLf = false;
+                    if (chars[pos] == '\n') pos++;
+                }
+                int end = pos;
+                while (end < len && chars[end] != '\n' && chars[end] != '\r') end++;
+                if (end == len) {
+                    if (required().isEmpty()) return false;
+                } else {
+                    if (end == pos) return false;
+                    skipLf = chars[end] == '\r';
+                    pos = end + 1;
+                }
+            }
+            return true;
+        }
+
         String line(int limit) throws IOException {
             StringBuilder pending = null;
             while (true) {
@@ -81,7 +109,7 @@ final class AtomTxtConverter implements Closeable {
     AtomTxtConverter(InputStream stream) throws IOException {
         input = new Lines(stream, 32768);
         try {
-            for (int i = 0; i < header.length; i++) header[i] = required();
+            for (int i = 0; i < header.length; i++) header[i] = input.required();
             if (header[0].startsWith("\ufeff")) header[0] = header[0].substring(1);
             if (!header[0].equals("FORMAT: 3")) throw new IOException("Expected FORMAT: 3 / ASWF");
             baseUs = unsignedMicros(header[8]).toString();
@@ -91,9 +119,9 @@ final class AtomTxtConverter implements Closeable {
                 throw new IOException("Invalid channel count or degree");
             calibration = new double[degree + 1];
             baseline = new double[n];
-            for (int i = 0; i <= degree; i++) calibration[i] = decimal(required());
+            for (int i = 0; i <= degree; i++) calibration[i] = decimal(input.required());
             for (int i = 0; i < n; i++) {
-                BigDecimal value = new BigDecimal(required());
+                BigDecimal value = new BigDecimal(input.required());
                 if (value.signum() < 0) throw new IOException("Negative baseline");
                 baseline[i] = value.doubleValue();
                 if (Double.isInfinite(baseline[i])) throw new IOException("Baseline overflow");
@@ -103,12 +131,6 @@ final class AtomTxtConverter implements Closeable {
             input.close();
             throw new IOException("FORMAT 3 header: " + e.getMessage(), e);
         }
-    }
-
-    private String required() throws IOException {
-        String line = input.line(LINE_LIMIT);
-        if (line == null) throw new IOException("Unexpected EOF");
-        return line;
     }
 
     private static double decimal(String text) {
@@ -142,43 +164,68 @@ final class AtomTxtConverter implements Closeable {
         return value;
     }
 
-    private static Map<Integer, byte[]> location(String a, String b) throws IOException {
+    private static Map<Integer, byte[]> location(String a, String b) {
         if ((a.isEmpty() && b.isEmpty()) || ("NaN".equals(a) && "NaN".equals(b)))
             return Collections.emptyMap();
         if (a.isEmpty() || b.isEmpty() || "NaN".equals(a) || "NaN".equals(b))
-            throw new IOException("Incomplete GPS pair");
+            throw new IllegalArgumentException("Incomplete GPS pair");
         double lat = decimal(a), lon = decimal(b);
-        if (!MapHelper.isFiniteInRange(lat, lon)) throw new IOException("Invalid GPS");
+        if (!MapHelper.isFiniteInRange(lat, lon)) throw new IllegalArgumentException("Invalid GPS");
         // Spectrum.setLocation(null) in the legacy Android writer emits 0/0.
         if (lat == 0 && lon == 0) return Collections.emptyMap();
         return Collections.singletonMap(1, ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
                 .putDouble(lat).putDouble(lon).array());
     }
 
+    // The picker has already read lines 1..7. Skip the initial spectrum and
+    // validate just one measurement using the same grammar as the importer.
+    static boolean hasTimedRow(Lines input) throws IOException {
+        try {
+            input.required(); // device
+            unsignedMicros(input.required());
+            int channels = Integer.parseInt(input.required());
+            int degree = Integer.parseInt(input.required());
+            if (channels < 1 || channels > 65536 || degree < 0 || degree > 32) return false;
+            for (int i = 0; i <= degree; i++) decimal(input.required());
+            return input.skipBaseline(channels) && readRow(input, channels, 0) != null;
+        } catch (IllegalArgumentException | ArithmeticException | java.nio.charset.CharacterCodingException
+                 | Lines.TooLong invalid) {
+            // Provider I/O failures must propagate so a retry remains possible.
+            return false;
+        }
+    }
+
+    private static aswf8.Spectrum readRow(Lines input, int channels, long seq) throws IOException {
+        String date;
+        do date = input.line(LINE_LIMIT); while (date != null && date.isEmpty());
+        if (date == null) return null;
+        long ms = Long.parseLong(date);
+        if (ms > Long.MAX_VALUE / 10000 || ms < Long.MIN_VALUE / 10000)
+            throw new IllegalArgumentException("Timestamp overflow");
+        Map<Integer, byte[]> fields = location(input.required(), input.required());
+        long duration = unsignedMicros(input.required()).longValue();
+        String line = input.required();
+        long[] values = new long[channels];
+        int start = 0;
+        for (int i = 0; i < channels; i++) {
+            int end = line.indexOf('\t', start);
+            if (end < 0) end = line.length();
+            if (start >= end) throw new IllegalArgumentException("Missing channel " + i);
+            int digit = line.charAt(start) - '0';
+            values[i] = end == start + 1 && digit >= 0 && digit <= 9
+                    ? digit : count(line.substring(start, end));
+            start = end + 1;
+        }
+        if (start < line.length()) throw new IllegalArgumentException("Extra channels");
+        return aswf8.Spectrum.of(ms == 0 ? Long.MIN_VALUE : ms * 10000, duration,
+                1 + (seq >>> 32), seq & 0xffffffffL, 0, values, null, fields);
+    }
+
     aswf8.Spectrum next() throws IOException {
         try {
-            String date;
-            do date = input.line(LINE_LIMIT); while (date != null && date.isEmpty());
-            if (date == null) return null;
-            long ms = Long.parseLong(date);
-            if (ms > Long.MAX_VALUE / 10000 || ms < Long.MIN_VALUE / 10000)
-                throw new IOException("Timestamp overflow");
-            Map<Integer, byte[]> fields = location(required(), required());
-            long duration = unsignedMicros(required()).longValue();
-            String line = required();
-            long[] values = new long[baseline.length];
-            int start = 0;
-            for (int i = 0; i < values.length; i++) {
-                int end = line.indexOf('\t', start);
-                if (end < 0) end = line.length();
-                if (start >= end) throw new IOException("Missing channel " + i);
-                values[i] = count(line.substring(start, end));
-                start = end + 1;
-            }
-            if (start < line.length()) throw new IOException("Extra channels");
-            long seq = index++;
-            return aswf8.Spectrum.of(ms == 0 ? Long.MIN_VALUE : ms * 10000, duration,
-                    1 + (seq >>> 32), seq & 0xffffffffL, 0, values, null, fields);
+            aswf8.Spectrum row = readRow(input, baseline.length, index);
+            if (row != null) index++;
+            return row;
         } catch (IOException | RuntimeException e) {
             throw new IOException("FORMAT 3 #" + (index + 1) + ": " + e.getMessage(), e);
         }

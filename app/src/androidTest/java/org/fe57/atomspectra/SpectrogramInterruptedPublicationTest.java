@@ -241,6 +241,31 @@ public class SpectrogramInterruptedPublicationTest {
                 .put("original", new JSONObject().put("device_id", identity));
     }
 
+    // published() removes the queue marker before clearing the live binding.
+    // The main thread can receive the first callback between those two writes.
+    private static void awaitPublicationCleanup(Context context, File file, Runnable publish) throws Exception {
+        SharedPreferences pending = context.getSharedPreferences("pending-aswf", 0);
+        SharedPreferences destinations = context.getSharedPreferences("live-aswf-documents", 0);
+        CountDownLatch pendingCleared = new CountDownLatch(1);
+        CountDownLatch bindingCleared = new CountDownLatch(1);
+        SharedPreferences.OnSharedPreferenceChangeListener watchPending = (prefs, key) -> {
+            if (file.getName().equals(key) && !prefs.contains(key)) pendingCleared.countDown();
+        };
+        SharedPreferences.OnSharedPreferenceChangeListener watchBinding = (prefs, key) -> {
+            if (file.getName().equals(key) && !prefs.contains(key)) bindingCleared.countDown();
+        };
+        pending.registerOnSharedPreferenceChangeListener(watchPending);
+        destinations.registerOnSharedPreferenceChangeListener(watchBinding);
+        try {
+            publish.run();
+            assertTrue("Publication did not clear its pending marker", pendingCleared.await(20, TimeUnit.SECONDS));
+            assertTrue("Publication did not clear its live binding", bindingCleared.await(20, TimeUnit.SECONDS));
+        } finally {
+            pending.unregisterOnSharedPreferenceChangeListener(watchPending);
+            destinations.unregisterOnSharedPreferenceChangeListener(watchBinding);
+        }
+    }
+
     @Test public void interruptedVerificationPublishesCompletedRecordingAndRetryKeepsUnfinishedTail() throws Exception {
         String prefix = "aswf-retry-" + UUID.randomUUID() + "-";
         Set<String> accounts = Collections.synchronizedSet(new HashSet<>());
@@ -275,28 +300,7 @@ public class SpectrogramInterruptedPublicationTest {
             assertEquals(-2L, pending.getLong(interrupted.getName(), 0));
 
             // Publishing with the interrupted-row marker still verifies a closed native recording.
-            // SharedPreferences commits notify only after the in-memory state has changed.
-            SharedPreferences destinations = isolated.getSharedPreferences("live-aswf-documents", 0);
-            CountDownLatch pendingCleared = new CountDownLatch(1);
-            CountDownLatch bindingCleared = new CountDownLatch(1);
-            SharedPreferences.OnSharedPreferenceChangeListener watchPending = (prefs, key) -> {
-                if (complete.getName().equals(key) && !prefs.contains(key)) pendingCleared.countDown();
-            };
-            SharedPreferences.OnSharedPreferenceChangeListener watchBinding = (prefs, key) -> {
-                if (complete.getName().equals(key) && !prefs.contains(key)) bindingCleared.countDown();
-            };
-            pending.registerOnSharedPreferenceChangeListener(watchPending);
-            destinations.registerOnSharedPreferenceChangeListener(watchBinding);
-            try {
-                SpectrogramStorage.publishLater(isolated, complete, -2);
-                assertTrue("Publication did not clear its pending marker",
-                        pendingCleared.await(20, TimeUnit.SECONDS));
-                assertTrue("Publication did not clear its live binding",
-                        bindingCleared.await(20, TimeUnit.SECONDS));
-            } finally {
-                pending.unregisterOnSharedPreferenceChangeListener(watchPending);
-                destinations.unregisterOnSharedPreferenceChangeListener(watchBinding);
-            }
+            awaitPublicationCleanup(isolated, complete, () -> SpectrogramStorage.publishLater(isolated, complete, -2));
 
             // A closed native recording with a bound matching copy is verified and published.
             assertArrayEquals(completeBefore, bytes(complete));
@@ -1079,17 +1083,7 @@ public class SpectrogramInterruptedPublicationTest {
             assertNull(folder.findFile(source.getName()));
 
             // Re-enter verification/publication of the interrupted recording after its -2 marker.
-            CountDownLatch published = new CountDownLatch(1);
-            SharedPreferences.OnSharedPreferenceChangeListener watch = (prefs, key) -> {
-                if (source.getName().equals(key) && !prefs.contains(key)) published.countDown();
-            };
-            pending.registerOnSharedPreferenceChangeListener(watch);
-            try {
-                SpectrogramStorage.publishLater(isolated, source, -2);
-                assertTrue("Interrupted recording was not republished", published.await(20, TimeUnit.SECONDS));
-            } finally {
-                pending.unregisterOnSharedPreferenceChangeListener(watch);
-            }
+            awaitPublicationCleanup(isolated, source, () -> SpectrogramStorage.publishLater(isolated, source, -2));
 
             assertPublishedReceipt(isolated, source, identity, expected, tree.getAuthority());
             assertEquals(source.getName(), folder.findFile(source.getName()).getName());
@@ -1242,18 +1236,8 @@ public class SpectrogramInterruptedPublicationTest {
 
             // Register before recovery so the callback cannot be missed if publication is fast.
             SharedPreferences publishedPrefs = isolated.getSharedPreferences("published-aswf", 0);
-            CountDownLatch queuedCleared = new CountDownLatch(1);
-            String copyName = copy.getName();
-            SharedPreferences.OnSharedPreferenceChangeListener watch = (prefs, key) -> {
-                if (copyName.equals(key) && !prefs.contains(key)) queuedCleared.countDown();
-            };
-            pending.registerOnSharedPreferenceChangeListener(watch);
-            try {
-                SpectrogramStorage.recovered(isolated, original, copy);
-                assertTrue("Recovered copy was not published", queuedCleared.await(20, TimeUnit.SECONDS));
-            } finally {
-                pending.unregisterOnSharedPreferenceChangeListener(watch);
-            }
+            File recovered = copy;
+            awaitPublicationCleanup(isolated, recovered, () -> SpectrogramStorage.recovered(isolated, original, recovered));
 
             // -3 retires the interrupted original only; the recovered copy owns the provider receipt.
             assertEquals(-3L, pending.getLong(original.getName(), 0));

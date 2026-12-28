@@ -297,7 +297,7 @@ final class SpectrogramCompareDialog {
     private void period(TextView label, int title, int color, Interval range, boolean background) {
         setPeriod(label, title, times(range), color);
         if (state.hit == null) {
-            label.setBackgroundResource(android.R.drawable.list_selector_background);
+            label.setBackgroundResource(R.drawable.spectrogram_choice_background);
             label.setOnClickListener(v -> {
                 dialog.dismiss();
                 activity.editRegion(background);

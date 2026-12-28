@@ -32,6 +32,43 @@ public class LiveArchiveTest {
     @Rule public TemporaryFolder tmp = new TemporaryFolder();
     private static final String META = "{\"kind\":\"export\",\"source\":\"native\"}";
 
+    @Test public void documentReadersLeaveWriterPositionAndResumeInPlace() throws Exception {
+        File file = tmp.newFile();
+        try (FileChannel input = FileChannel.open(file.toPath(), StandardOpenOption.READ);
+             FileChannel output = FileChannel.open(file.toPath(), StandardOpenOption.WRITE);
+             FileLock lock = output.tryLock(1L << 62, 1, false)) {
+            assertNotNull(lock);
+            int[] releases = {0};
+            try (AswfWriter.WriterSession writer = AswfWriter.createDocument(input, output,
+                    new JSONObject(META), 2, new long[]{2, 1})) {
+                writer.write(new long[]{4, 8}, 100);
+                long end = output.position();
+                try (AswfReader snapshot = AswfReader.openDocument(input, () -> releases[0]++, true, false)) {
+                    assertArrayEquals(new long[]{4, 8}, snapshot.readRow(0).counts);
+                    assertEquals(end, output.position());
+                    for (int i = 1; i <= 256; i++) writer.write(new long[]{i, 1}, 100);
+                    assertEquals(1, snapshot.rowCount());
+                    assertArrayEquals(new long[]{4, 8}, snapshot.readRow(0).counts);
+                }
+                writer.complete();
+            }
+            assertEquals(1, releases[0]);
+            assertTrue(input.isOpen() && output.isOpen());
+            assertThrows(IOException.class, () -> AswfWriter.createDocument(input, output,
+                    new JSONObject(META), 2, null));
+            try (AswfWriter.WriterSession writer = AswfWriter.resumeDocument(input, output)) {
+                assertEquals(257, writer.rowCount());
+                writer.write(new long[]{7, 5}, 500);
+                writer.complete();
+            }
+        }
+        try (AswfReader reader = AswfReader.open(file.getPath())) {
+            assertEquals(258, reader.rowCount());
+            assertArrayEquals(new long[]{256, 1}, reader.readRow(256).counts);
+            assertArrayEquals(new long[]{7, 5}, reader.readRow(257).counts);
+        }
+    }
+
     @Test public void closedChannelNeverPublishesAnUncertainWriteOrMasksTheOriginalFailure() throws Exception {
         java.lang.reflect.Field channel = AswfWriter.WriterSession.class.getDeclaredField("out");
         channel.setAccessible(true);

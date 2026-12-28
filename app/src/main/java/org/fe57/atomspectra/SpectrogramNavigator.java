@@ -685,7 +685,7 @@ final class SpectrogramNavigator {
         SpectrogramRaster.Style style = plot.rasterStyle(SpectrogramUIViewState.instance.fitChannels);
         CancellationToken token = new CancellationToken();
         pending = token;
-        zoomBin = source.live ? 0 : fromPinch ? pinchBin : point != null ? scale : 0;
+        zoomBin = fromPinch ? pinchBin : point != null ? scale : 0;
         zoomCenter = target;
         zoomPoint = point;
         if (fitPage) {
@@ -788,7 +788,10 @@ final class SpectrogramNavigator {
                     if (fromPinch) {
                         if (!source.live && source.snapshot().size() == 1)
                             nextPinchBin = plot.predictedTimeBin();
-                        if (reuseLevel) {
+                        if (point != null && point.rawLines > 0 && scale == 1) {
+                            state.intervalBin = 1;
+                            state.intervalLines = point.rawLines;
+                        } else if (reuseLevel) {
                             state.pinchBin = pinchBin;
                             state.intervalBin = scale;
                         }

@@ -20,6 +20,32 @@ public class SpectrogramMetadataTest {
         return new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8));
     }
 
+    @Test public void standaloneBaselineIsNotARecordingAndOnlyFirstCompleteRowIsNeeded() throws Exception {
+        String baseline = "\ufeffFORMAT: 3\r\ncomment\r\n1700000000000\r\n0\r\n0\r\n0\r\nLake\r\n"
+                + "B3\r\n1.000123\r\n2\r\n1\r\n0\r\n3\r\n0.125\r\n10\r\n";
+        assertFalse(SpectrogramMetadata.read(text(baseline)).timedRows);
+        for (String partial : new String[]{"1700000001000\n", "1700000001000\n0\n0\n1\n2\n",
+                "not-a-time\n0\n0\n1\n2\t3\n"})
+            assertFalse(SpectrogramMetadata.read(text(baseline + partial)).timedRows);
+        String row = "1700000001000\n0\n0\n1\n2\t3.0\t\n";
+        StringBuilder tail = new StringBuilder();
+        for (int i = 0; i < 10000; i++) tail.append(row);
+        ByteArrayInputStream input = text(baseline + row + tail);
+        SpectrogramMetadata metadata = SpectrogramMetadata.read(input);
+        assertEquals(3, metadata.format);
+        assertEquals("Lake", metadata.title);
+        assertTrue(metadata.timedRows);
+        assertTrue("Discovery must not scan the whole series", input.available() > 100000);
+        for (int size = 1; size <= 24; size++) {
+            // Split CRLF and a channel value at different positions in the buffer.
+            try (AtomTxtConverter.Lines lines = new AtomTxtConverter.Lines(text(baseline + row), size)) {
+                for (int i = 0; i < 7; i++) lines.required();
+                assertTrue("buffer " + size, AtomTxtConverter.hasTimedRow(lines));
+            }
+        }
+        assertFalse(SpectrogramMetadata.read(text(baseline.replace("0.125", "") + row)).timedRows);
+    }
+
     @Test public void contentWinsForDisplayButNotConversionAndDateComesFromName() throws Exception {
         String txt = "\ufeffFORMAT: 3\r\ncomment\r\n1700000000000\r\n0\r\n0\r\n0\r\nРека\r\nB3\r\n";
         SpectrogramMetadata data = SpectrogramMetadata.read(text(txt));

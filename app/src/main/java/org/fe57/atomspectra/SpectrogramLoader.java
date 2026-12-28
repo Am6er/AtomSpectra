@@ -74,8 +74,10 @@ final class SpectrogramLoader {
                         SpectrogramStorage.displayName(activity, uri);
                 names.add(rawName);
                 token.check();
-                boolean direct = "file".equals(uri.getScheme());
-                File local = direct ? new File(uri.getPath()) : SpectrogramStorage.copy(activity, uri, token,
+                File recording = "file".equals(uri.getScheme()) ? new File(uri.getPath())
+                        : SpectrogramDirect.selected(activity, uri);
+                boolean direct = recording != null;
+                File local = direct ? recording : SpectrogramStorage.copy(activity, uri, token,
                         n -> progress(R.string.spg_copying, n / 1024));
                 if (!direct) staged.add(local);
                 int version = SpectrogramReader.version(local);
@@ -119,7 +121,7 @@ final class SpectrogramLoader {
                 if (before != null) {
                     SpectrogramMetadata h = part.header;
                     SpectrogramMetadataCache.opened(activity, before, legacy
-                            ? new SpectrogramMetadata(3, h.title, h.time) : h);
+                            ? new SpectrogramMetadata(3, h.title, h.time, part.count > 0) : h);
                 }
             }
             if (localSeries && !archive.parts.isEmpty()) {

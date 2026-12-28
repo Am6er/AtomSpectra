@@ -134,7 +134,7 @@ final class SpectrogramSheet extends Dialog {
     TextView option(int id, Runnable run) {
         TextView v = text(owner.getString(id),14);
         v.setMinimumHeight(dp(44));
-        v.setBackgroundResource(android.R.drawable.list_selector_background);
+        v.setBackgroundResource(R.drawable.spectrogram_choice_background);
         v.setPadding(dp(5),0,dp(5),0);
         v.setFocusable(true);
         v.setOnClickListener(b -> { dismiss(); run.run(); });

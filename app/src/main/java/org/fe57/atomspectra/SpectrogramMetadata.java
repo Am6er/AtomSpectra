@@ -12,9 +12,15 @@ final class SpectrogramMetadata {
     final int format; // 0 = unrelated text, 3 = legacy TXT, 7/8 = ASWF
     final String title;
     final long time;
+    final boolean timedRows;
 
     SpectrogramMetadata(int format, String title, long time) {
+        this(format, title, time, false);
+    }
+
+    SpectrogramMetadata(int format, String title, long time, boolean timedRows) {
         this.format = format;
+        this.timedRows = timedRows;
         // Bound picker labels and database rows even for multi-megabyte TXT lines.
         String label = title.replace('\r', ' ').replace('\n', ' ').trim();
         this.title = label.length() <= 512 || label.codePointCount(0, label.length()) <= 512
@@ -83,6 +89,10 @@ final class SpectrogramMetadata {
             if (line == 3) time = timestamp(value);
             if (line == 7) title = value;
         }
-        return new SpectrogramMetadata(3, forConversion ? SpectrogramName.title("", title, "") : title, time);
+        // Naming only needs the original header. Picker discovery also checks
+        // for a complete time row after the baseline, without scanning the series.
+        boolean timedRows = !forConversion && AtomTxtConverter.hasTimedRow(reader);
+        return new SpectrogramMetadata(3, forConversion ? SpectrogramName.title("", title, "") : title,
+                time, timedRows);
     }
 }

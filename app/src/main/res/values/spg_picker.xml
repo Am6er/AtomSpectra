@@ -21,6 +21,7 @@
     <string name="spg_picker_open">Open (%1$d)</string>
     <string name="spg_picker_folder">Choose folder…</string>
     <string name="spg_picker_unavailable">Cannot access the folder.</string>
+    <string name="spg_picker_unreadable_selection">Unreadable TXT files were removed from the selection. Refresh to retry.</string>
     <string name="spg_ui_sort_date">Recording date</string>
     <string name="spg_ui_sort_name">File name</string>
     <string name="spg_ui_untitled">Untitled</string>

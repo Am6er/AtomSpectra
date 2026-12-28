@@ -102,6 +102,25 @@ public final class AswfWriter {
     /** Creates a live file with metadata and an optional unsigned-u32 baseline. */
     public static WriterSession createLive(String path, JSONObject metadata, int channels, long[] baseline)
         throws IOException {
+        return createLive(path, null, null, metadata, channels, baseline);
+    }
+
+    /** Two views of the same locked, empty, seekable document. The caller owns both channels. */
+    public static WriterSession createDocument(FileChannel input, FileChannel output, JSONObject metadata,
+                                                int channels, long[] baseline) throws IOException {
+        if (input.size() != 0 || output.size() != 0 || output.position() != 0)
+            throw new IOException("expected a new, empty document");
+        return createLive(null, input, output, metadata, channels, baseline);
+    }
+
+    /** Continue a locked document. The caller owns both channels until the session closes. */
+    public static WriterSession resumeDocument(FileChannel input, FileChannel output) throws IOException {
+        input.position(0);
+        return new WriterSession(null, false, input, output);
+    }
+
+    private static WriterSession createLive(String path, FileChannel input, FileChannel output,
+                                             JSONObject metadata, int channels, long[] baseline) throws IOException {
         if (metadata == null) throw new NullPointerException("metadata");
         double[] values = null;
         if (baseline != null) {
@@ -112,13 +131,18 @@ public final class AswfWriter {
             }
         }
         return openRawHeader(path, metadata.toString(), channels, 4, 15,
-            values == null ? 0 : 1, values);
+            values == null ? 0 : 1, values, input, output);
     }
 
     /** Opens the destination file using the supplied ASWF 7 header. */
     public static WriterSession openRawHeader(String path, String metadata, int channels, int minor, int mask,
         int baseKind, double[] baseline) throws IOException {
-        if (path == null || metadata == null)
+        return openRawHeader(path, metadata, channels, minor, mask, baseKind, baseline, null, null);
+    }
+
+    private static WriterSession openRawHeader(String path, String metadata, int channels, int minor, int mask,
+        int baseKind, double[] baseline, FileChannel input, FileChannel output) throws IOException {
+        if ((path == null && output == null) || metadata == null)
             throw new NullPointerException();
         if (channels < 1 || channels > 65536 || mask != 0 && mask != 1
             && !(minor >= 2 && mask == 3) && !(minor >= 3 && (mask == 7 || minor >= 4 && (mask == 15 || mask == 31))))
@@ -159,11 +183,12 @@ public final class AswfWriter {
                     ByteBuffer.wrap(base).order(ByteOrder.LITTLE_ENDIAN).putDouble(i * 8, baseline[i]);
                 }
             }
+        if (output != null) return new WriterSession(null, json, base, header, input, output);
         File target = new File(path).getAbsoluteFile();
         File parent = target.getParentFile();
         if (parent == null || !parent.isDirectory())
             throw new IOException("parent directory does not exist");
-        return new WriterSession(target, json, base, header);
+        return new WriterSession(target, json, base, header, null, null);
     }
 
     /** A mask-15 prefix captured between writes. Only the two checkpoint slots
@@ -230,6 +255,9 @@ public final class AswfWriter {
     /** Incremental writer for one destination .aswf file. */
     public static final class WriterSession implements AutoCloseable {
         private final FileChannel out;
+        private final FileChannel documentInput;
+        private final boolean borrowed;
+        private FileChannel readable() { return borrowed ? documentInput : out; }
         private final LiveFiles liveFiles;
         private final Codec.Header header;
         private final long headerCrc;
@@ -254,12 +282,15 @@ public final class AswfWriter {
         private boolean previousClose;
         private final Codec.RowEncoder rowEncoder = new Codec.RowEncoder();
 
-        private WriterSession(File path, byte[] json, byte[] base, Codec.Header header) throws IOException {
+        private WriterSession(File path, byte[] json, byte[] base, Codec.Header header,
+                              FileChannel input, FileChannel output) throws IOException {
             this.header = header;
             this.live = header.minor >= 2 && (header.mask == 3 || header.mask == 7 || header.mask == 15 || header.mask == 31);
             this.appendOnly = header.mask == 31;
-            liveFiles = live ? LiveFiles.open(path, true) : null;
-            out = live ? liveFiles.channel : LiveFiles.createNew(path);
+            borrowed = output != null;
+            liveFiles = live && !borrowed ? LiveFiles.open(path, true) : null;
+            out = borrowed ? output : live ? liveFiles.channel : LiveFiles.createNew(path);
+            documentInput = input;
             byte[] prefix = new byte[32];
             System.arraycopy("ASW7".getBytes(StandardCharsets.US_ASCII), 0, prefix, 0, 4);
             put16(prefix, 4, Codec.MAJOR);
@@ -299,10 +330,16 @@ public final class AswfWriter {
         }
 
         private WriterSession(File path, boolean recovery) throws IOException {
-            liveFiles = LiveFiles.open(path, false);
-            FileChannel channel = liveFiles.channel;
+            this(path, recovery, null, null);
+        }
+
+        private WriterSession(File path, boolean recovery, FileChannel input, FileChannel output) throws IOException {
+            borrowed = output != null;
+            liveFiles = borrowed ? null : LiveFiles.open(path, false);
+            FileChannel channel = borrowed ? output : liveFiles.channel;
+            documentInput = input;
             try {
-                try (AswfReader reader = AswfReader.openLive(channel, recovery)) {
+                try (AswfReader reader = AswfReader.openLive(borrowed ? input : channel, recovery)) {
                     if (!recovery && !reader.isComplete()) throw new IOException("resume requires a closed live file");
                     if (recovery) reader.validateRecoveryTail();
                     Codec.Header h = reader.codecHeader();
@@ -362,7 +399,7 @@ public final class AswfWriter {
                 if (header.mask == 7 || header.mask == 15 || header.mask == 31) unitBytes = WriterState.unitBytes(units);
                 if (channel.position() != dataEnd) channel.position(dataEnd);
             } catch (IOException | RuntimeException | Error failure) {
-                try { liveFiles.close(); } catch (IOException close) { failure.addSuppressed(close); }
+                if (!borrowed) try { liveFiles.close(); } catch (IOException close) { failure.addSuppressed(close); }
                 throw failure;
             }
         }
@@ -455,7 +492,7 @@ public final class AswfWriter {
             put32(data, size - 4, crc(data, 0, size - 4));
             long blockStart = dataEnd + (appendOnly && needsCheckpoint ? 48 : 0);
             byte[] image = live && (header.mask == 15 || appendOnly) && liveRows != 0 && liveRows % 256 == 0
-                ? Codec.writerImage(out, header, liveRows/256, blockStart, lastBlock, state) : null;
+                ? Codec.writerImage(readable(), header, liveRows/256, blockStart, lastBlock, state) : null;
             if (live && (blockStart + size + (liveRows % 256 == 0 ? 32 : 0)
                     + (image == null ? 0 : image.length) >= (1L << 62)
                     || generation == Long.MAX_VALUE))
@@ -557,7 +594,7 @@ public final class AswfWriter {
             byte[] slots = new byte[96];
             ByteBuffer data = ByteBuffer.wrap(slots);
             while (data.hasRemaining())
-                if (out.read(data, slotsStart + data.position()) <= 0) throw new IOException("Short ASWF slots");
+                if (readable().read(data, slotsStart + data.position()) <= 0) throw new IOException("Short ASWF slots");
             long visibleGeneration = generation;
             if (resumeNoChange && !finished) {
                 // The old trailer will be replaced by the first appended row.
@@ -678,11 +715,11 @@ public final class AswfWriter {
             if (closed) return;
             closed = true;
             if (liveFiles != null) liveFiles.close();
-            else out.close();
+            else if (!borrowed) out.close();
         }
 
         private long findBlockAddress(long wanted) throws IOException {
-            return Codec.findWriterBlock(out, lastBlock, liveRows / 256 - 1, wanted,
+            return Codec.findWriterBlock(readable(), lastBlock, liveRows / 256 - 1, wanted,
                 slotsStart + 96, dataEnd);
         }
 

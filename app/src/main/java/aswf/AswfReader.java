@@ -13,6 +13,39 @@ public final class AswfReader implements AutoCloseable {
         void accept(Spectrum spectrum) throws IOException;
     }
     private final Codec.Reader reader;
+    private java.io.Closeable document;
+
+    /** Seekable source with no shared cursor. A platform can supply non-interruptible positional reads. */
+    public interface Document {
+        long size() throws IOException;
+        int read(long position, byte[] bytes, int offset, int count) throws IOException;
+    }
+
+    /** Takes ownership of a seekable document through its release callback, including on failure. */
+    public static AswfReader openDocument(java.nio.channels.FileChannel channel, java.io.Closeable release,
+                                          boolean live, boolean recovery) throws IOException {
+        return openDocument(new Document() {
+            public long size() throws IOException { return channel.size(); }
+            public int read(long position, byte[] bytes, int offset, int count) throws IOException {
+                return channel.read(java.nio.ByteBuffer.wrap(bytes, offset, count), position);
+            }
+        }, release, live, recovery);
+    }
+
+    public static AswfReader openDocument(Document channel, java.io.Closeable release,
+                                          boolean live, boolean recovery) throws IOException {
+        try {
+            AswfReader result;
+            try { result = new AswfReader(Codec.Reader.document(channel, live, recovery)); }
+            catch (JSONException e) { throw new IOException("invalid ASWF metadata", e); }
+            result.document = release;
+            return result;
+        } catch (IOException | RuntimeException | Error failure) {
+            try { release.close(); } catch (IOException close) { failure.addSuppressed(close); }
+            throw failure;
+        }
+    }
+
 
     /** Reads only the prefix and metadata. Does not close the stream or validate the spectra. */
     public static JSONObject readMetadata(java.io.InputStream input) throws IOException {
@@ -182,6 +215,11 @@ public final class AswfReader implements AutoCloseable {
     }
     @Override
     public void close() throws IOException {
-        reader.close();
+        try { reader.close(); }
+        finally {
+            java.io.Closeable release = document;
+            document = null;
+            if (release != null) release.close();
+        }
     }
 }

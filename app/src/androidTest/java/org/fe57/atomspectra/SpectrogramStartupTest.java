@@ -120,6 +120,182 @@ public class SpectrogramStartupTest {
         assertTrue("Could not restore preferences", committed.get());
     }
 
+    private void await(String description, java.util.function.BooleanSupplier ready) {
+        long deadline = SystemClock.uptimeMillis() + 15000;
+        do {
+            test.waitForIdleSync();
+            if (ready.getAsBoolean()) return;
+            SystemClock.sleep(40);
+        } while (SystemClock.uptimeMillis() < deadline);
+        fail("Timeout waiting for " + description);
+    }
+
+    private Button findButton(View view, String text) {
+        if (view instanceof Button && text.contentEquals(((Button) view).getText())) return (Button) view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                Button found = findButton(group.getChildAt(i), text);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    @Test public void exitCompletelyWhileRecordingRemovesTheServiceNotification() throws Exception {
+        exitRecording(false);
+    }
+
+    @Test public void immediateRelaunchWaitsForClosingRecorderAndBindsFreshService() throws Exception {
+        exitRecording(true);
+    }
+
+    private void exitRecording(boolean relaunch) throws Exception {
+        Context app = test.getTargetContext();
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        assertNull("Use a clean test emulator", PrefHelper.getWorkingDir(app, false));
+        Map<String, ?> old = prefs.getAll();
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !AppPermissions.areNotificationsAllowed(app))
+            test.getUiAutomation().grantRuntimePermission(app.getPackageName(), android.Manifest.permission.POST_NOTIFICATIONS);
+        android.app.NotificationManager manager = app.getSystemService(android.app.NotificationManager.class);
+        AtomSpectraService.DeviceSessionState previousSession = AtomSpectraService.sessionState;
+        java.io.File folder = java.nio.file.Files.createTempDirectory(app.getCacheDir().toPath(), "exit").toFile();
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Instrumentation.ActivityMonitor permissions = test.addMonitor(
+                new IntentFilter("android.content.pm.action.REQUEST_PERMISSIONS"),
+                new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, new Intent()), true);
+        prefs.edit().putBoolean(CONF_CHECK_POWER, false).putBoolean(CONF_PERMISSIONS_REQUESTED, true)
+                .putBoolean(CONF_ADD_GPS_TO_FILES, false).putBoolean(CONF_DEVICE_REMEMBER, true)
+                .putInt(CONF_DEVICE_MODE, DeviceChoice.MODE_OFFLINE).putInt(CONF_SPG_DELTA_DURATION, 1)
+                .putString(CONF_DIRECTORY_SELECTED, folder.getAbsolutePath()).apply();
+        try (ActivityScenario<AtomSpectra> screen = ActivityScenario.launch(AtomSpectra.class)) {
+            java.lang.reflect.Field bound = AtomSpectra.class.getDeclaredField("boundService");
+            bound.setAccessible(true);
+            AtomSpectraService[] service = new AtomSpectraService[1];
+            await("bound foreground service", () -> {
+                screen.onActivity(a -> {
+                    try { service[0] = (AtomSpectraService) bound.get(a); }
+                    catch (IllegalAccessException e) { throw new AssertionError(e); }
+                });
+                return service[0] != null && AtomSpectraService.isStarted;
+            });
+            // Supply cumulative frames without hardware. The service, recorder, menu and OS are real.
+            java.lang.reflect.Field input = AtomSpectraService.class.getDeclaredField("inputHandler");
+            input.setAccessible(true);
+            java.util.concurrent.FutureTask<Void> frames = new java.util.concurrent.FutureTask<>(() -> {
+                java.lang.reflect.Field ready = AtomSpectraService.class.getDeclaredField("deviceReady");
+                java.lang.reflect.Field status = AtomSpectraService.class.getDeclaredField("deviceStatus");
+                ready.setAccessible(true);
+                status.setAccessible(true);
+                AtomSpectraService.sessionState = AtomSpectraService.DeviceSessionState.LOCKED;
+                ready.setBoolean(null, true);
+                status.setInt(null, SpectrumSource.STATUS_CONNECTED_COLLECTING);
+                java.lang.reflect.Method record = AtomSpectraService.class.getDeclaredMethod("setRecordingState", boolean.class);
+                java.lang.reflect.Method frame = AtomSpectraService.class.getDeclaredMethod(
+                        "handleSpectrogramRecording", Spectrum.class, Integer.class);
+                record.setAccessible(true);
+                frame.setAccessible(true);
+                record.invoke(service[0], true);
+                long now = System.currentTimeMillis();
+                for (int i = 1; i <= 2; i++) {
+                    long[] counts = new long[1024];
+                    counts[0] = i;
+                    frame.invoke(service[0], new Spectrum(1024).setSpectrum(counts).setSpectrumTime(i)
+                            .setSpectrumDate(now + i * 1000).setDeviceInfo("exit"), null);
+                }
+                return null;
+            });
+            assertTrue(((android.os.Handler) input.get(service[0])).post(frames));
+            frames.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            java.util.concurrent.atomic.AtomicInteger notice = new java.util.concurrent.atomic.AtomicInteger(-1);
+            await("active recorder and visible foreground notification", () -> AtomSpectraService.isRecording()
+                    && AtomSpectraService.isSpectrogramRecordingActive()
+                    && java.util.Arrays.stream(manager.getActiveNotifications()).anyMatch(n -> {
+                        android.app.Notification value = n.getNotification();
+                        if ((value.flags & android.app.Notification.FLAG_FOREGROUND_SERVICE) == 0
+                                || !String.valueOf(value.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
+                                .contains(app.getString(R.string.app_bar_spectrum_update))) return false;
+                        notice.set(n.getId());
+                        return true;
+                    }));
+            if (relaunch) {
+                java.lang.reflect.Field recorder = AtomSpectraService.class.getDeclaredField("spectrogramRecorder");
+                java.lang.reflect.Field worker = SpectrogramRecorder.class.getDeclaredField("worker");
+                recorder.setAccessible(true);
+                worker.setAccessible(true);
+                ((java.util.concurrent.ExecutorService) worker.get(recorder.get(service[0]))).execute(() -> {
+                    try { release.await(20, java.util.concurrent.TimeUnit.SECONDS); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                });
+            }
+            screen.onActivity(a -> assertTrue(a.onOptionsItemSelected(
+                    new android.widget.PopupMenu(a, a.getWindow().getDecorView()).getMenu()
+                            .add(0, R.id.action_exit, 0, R.string.action_exit))));
+            AtomicBoolean confirmed = new AtomicBoolean();
+            await("recording exit confirmation", () -> {
+                screen.onActivity(a -> {
+                    for (View root : WindowInspector.getGlobalWindowViews()) {
+                        TextView message = root.findViewById(android.R.id.message);
+                        if (message == null || !a.getString(R.string.dialog_confirm_exit_while_recording_message)
+                                .contentEquals(message.getText())) continue;
+                        Button exit = findButton(root, a.getString(R.string.dialog_exit_anyway_button));
+                        assertNotNull(exit);
+                        confirmed.set(exit.performClick());
+                        break;
+                    }
+                });
+                return confirmed.get();
+            });
+            if (relaunch) {
+                // Android can defer destroying the outgoing activity until
+                // the next task has drawn. Relaunch as soon as it is paused.
+                await("closing service", () -> screen.getState() != androidx.lifecycle.Lifecycle.State.RESUMED
+                        && AtomSpectraService.stopping);
+                try (ActivityScenario<AtomSpectra> reopened = ActivityScenario.launch(AtomSpectra.class)) {
+                    reopened.onActivity(a -> {
+                        try { assertNull(bound.get(a)); }
+                        catch (IllegalAccessException e) { throw new AssertionError(e); }
+                    });
+                    release.countDown();
+                    await("new service with input queue", () -> {
+                        AtomicBoolean ready = new AtomicBoolean();
+                        reopened.onActivity(a -> {
+                            try {
+                                Object next = bound.get(a);
+                                ready.set(next != null && next != service[0] && input.get(next) != null
+                                        && AtomSpectraService.isStarted);
+                            } catch (IllegalAccessException e) { throw new AssertionError(e); }
+                        });
+                        return ready.get();
+                    });
+                }
+                return;
+            }
+            await("activity and recorder shutdown", () -> screen.getState() == androidx.lifecycle.Lifecycle.State.DESTROYED
+                    && !AtomSpectraService.isStarted && !AtomSpectraService.isRecording()
+                    && !AtomSpectraService.isSpectrogramRecordingActive());
+            java.util.function.BooleanSupplier removed = () -> java.util.Arrays.stream(manager.getActiveNotifications())
+                    .noneMatch(n -> n.getId() == notice.get());
+            await("notification removal", removed);
+            // A late recorder callback must not re-post the notification as a regular one.
+            SystemClock.sleep(500);
+            assertTrue("Service notification returned after shutdown", removed.getAsBoolean());
+        } finally {
+            release.countDown();
+            test.removeMonitor(permissions);
+            app.stopService(new Intent(app, AtomSpectraService.class));
+            Thread.setDefaultUncaughtExceptionHandler(previous);
+            await("service teardown", () -> !AtomSpectraService.isStarted && !AtomSpectraService.isRecording());
+            AtomSpectraService.sessionState = previousSession;
+            AtomSpectraSpectrogramData.instance.clear();
+            restorePreferences(prefs, old);
+            java.io.File[] files = folder.listFiles();
+            if (files != null) for (java.io.File file : files) assertTrue(file.delete());
+            assertTrue(folder.delete());
+        }
+    }
+
     @Test public void initialFolderDecisionPrecedesDeviceSelectionEvenAfterRecreation() {
         Context app = test.getTargetContext();
         SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);

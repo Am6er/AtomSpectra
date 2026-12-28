@@ -250,6 +250,58 @@ public class SpectrogramStorageTest {
         } finally { assertTrue(txt.delete()); }
     }
 
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void largeDocumentReservesSpaceAndChecksActualBytesBeforePublication() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        Uri uri = SpectrogramStorage.createTarget(app, tree.toString(), "Run" + System.nanoTime() + "Large.aswf");
+        try {
+            Context isolated = new android.content.ContextWrapper(app) {
+                @Override public File getFilesDir() { return sandbox.getRoot(); }
+            };
+            File imports = sandbox.newFolder("spectrogram-import");
+            byte[] content = new byte[2 * 1024 * 1024 + 17];
+            new java.util.Random(42).nextBytes(content);
+            try (OutputStream out = app.getContentResolver().openOutputStream(uri)) {
+                assertNotNull(out);
+                out.write(content);
+            }
+            boolean supportsAllocation;
+            try (FileOutputStream probe = new FileOutputStream(sandbox.newFile("probe"))) {
+                android.system.Os.posix_fallocate(probe.getFD(), 0, content.length);
+                supportsAllocation = true;
+            } catch (android.system.ErrnoException unsupported) { supportsAllocation = false; }
+            final boolean reserved = supportsAllocation;
+            CancellationToken stop = new CancellationToken();
+            assertThrows(java.io.InterruptedIOException.class, () ->
+                    SpectrogramStorage.copy(isolated, uri, stop, copied -> {
+                        assertTrue(copied > 0 && copied < content.length);
+                        if (reserved) assertEquals(content.length, imports.listFiles()[0].length());
+                        stop.cancel();
+                    }));
+            assertArrayEquals(new String[0], imports.list());
+            File copy = SpectrogramStorage.copy(isolated, uri, new CancellationToken(), n -> {});
+            try { assertArrayEquals(content, java.nio.file.Files.readAllBytes(copy.toPath())); }
+            finally { SpectrogramStorage.discard(copy); }
+            assertArrayEquals(new String[0], imports.list());
+            // A short source must not become a valid-looking copy with a zero-filled tail.
+            IOException error = assertThrows(IOException.class, () ->
+                    SpectrogramStorage.copy(isolated, uri, new CancellationToken(), copied -> {
+                        try (android.os.ParcelFileDescriptor fd = app.getContentResolver().openFileDescriptor(uri, "rw")) {
+                            assertNotNull(fd);
+                            android.system.Os.ftruncate(fd.getFileDescriptor(), copied);
+                        } catch (IOException | android.system.ErrnoException e) { throw new AssertionError(e); }
+                    }));
+            assertEquals("Incomplete document", error.getMessage());
+            assertArrayEquals(new String[0], imports.list());
+        } finally {
+            android.provider.DocumentsContract.deleteDocument(app.getContentResolver(), uri);
+            sandbox.delete();
+        }
+    }
+
     @Test public void shortenedInputCannotLeaveAPartialImport() throws Exception {
         SpectrogramStorage.interrupted(app);
         org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());

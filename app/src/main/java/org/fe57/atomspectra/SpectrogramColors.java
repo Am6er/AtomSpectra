@@ -272,7 +272,7 @@ final class SpectrogramColors {
             fitOnce.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             fitOnce.setMinHeight(dp(44));
             fitOnce.setFocusable(true);
-            fitOnce.setBackgroundResource(android.R.drawable.list_selector_background);
+            fitOnce.setBackgroundResource(R.drawable.spectrogram_choice_background);
             fitRow.addView(fitOnce, -2, -2);
             if (!available) {
                 row.setVisibility(View.GONE);
@@ -350,7 +350,7 @@ final class SpectrogramColors {
             button.setGravity(Gravity.CENTER_VERTICAL);
             button.setMinimumHeight(dp(48));
             button.setFocusable(true);
-            button.setBackgroundResource(android.R.drawable.list_selector_background);
+            button.setBackgroundResource(R.drawable.spectrogram_choice_background);
             button.setOnClickListener(v -> choose(title));
             TextView label = dialog.text(activity.getString(title), 12);
             label.setTextColor(0xffc1cacd);

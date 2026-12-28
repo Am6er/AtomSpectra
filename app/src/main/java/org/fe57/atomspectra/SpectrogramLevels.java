@@ -230,7 +230,7 @@ final class SpectrogramLevels {
         }
         SpectrogramBlockSums cached = part.blocks;
         SpectrogramBlockSums blocks = overview && (cached == null || !cached.current(part))
-                ? SpectrogramBlockSums.create(part, bin, SpectrogramMemory.cacheBytes() * part.count / total)
+                ? SpectrogramBlockSums.forFile(part, bin, SpectrogramMemory.cacheBytes() * part.count / total)
                 : null;
         try (SpectrogramReader reader = new SpectrogramReader(part.file, part.version)) {
             if (reader.rows < to) throw new IOException("ASWF history changed");

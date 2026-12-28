@@ -12,6 +12,7 @@
     <string name="spg_picker_open">Открыть (%1$d)</string>
     <string name="spg_picker_folder">Выбрать папку…</string>
     <string name="spg_picker_unavailable">Нет доступа к папке.</string>
+    <string name="spg_picker_unreadable_selection">С недоступных TXT снята отметка. Обновите список, чтобы повторить чтение.</string>
     <string name="spg_ui_sort_date">Дата записи</string>
     <string name="spg_ui_sort_name">Имя файла</string>
     <string name="spg_ui_untitled">Без названия</string>

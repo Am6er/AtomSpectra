@@ -441,7 +441,11 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
      * Starts and binds the foreground service, passing the computed FGS type. No-op if already started.
      */
     private void startInputService() {
-        if (serviceBound) {
+        if (serviceBound || isDestroyed() || isFinishing()) return;
+        // A second launch can overlap the recorder's final flush. Binding to
+        // that instance would keep it alive with an already stopped input queue.
+        if (AtomSpectraService.stopping) {
+            getWindow().getDecorView().postDelayed(this::startInputService, 100);
             return;
         }
         Intent intent = new Intent(this, AtomSpectraService.class);
@@ -1000,7 +1004,8 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
             try {
                 info = SpectrogramRecovery.inspect(file);
                 if (info.complete) {
-                    SpectrogramStorage.publishLater(getApplicationContext(), file, info.visibleRows);
+                    if (SpectrogramDirect.target(this, file) != null) SpectrogramDirect.finished(this, file);
+                    else SpectrogramStorage.publishLater(getApplicationContext(), file, info.visibleRows);
                     runOnUiThread(() -> {
                         recoveryPromptShown = false;
                         if (!isFinishing() && !isDestroyed()) checkSpectrogramRecovery();

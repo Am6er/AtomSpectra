@@ -33,4 +33,5 @@
         <color name="colorChain">#FFB9DDDD</color>
         <!--Isotope found-->
         <color name="colorFound">#FFFFA3C5</color>
+        <color name="spg_choice_pressed">#3368E0EA</color>
 </resources>

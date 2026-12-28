@@ -607,10 +607,6 @@ public class SpectrogramNavigationTest {
     }
 
     private static void pinchTime(AtomSpectraSpectrogramView plot, float focus) {
-        pinchTime(plot, focus, true);
-    }
-
-    private static void pinchTime(AtomSpectraSpectrogramView plot, float focus, boolean expectZoom) {
         AtomSpectraSpectrogramData.Snapshot original = plot.getSnapshot();
         Bitmap before = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
         Bitmap during = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
@@ -640,7 +636,7 @@ public class SpectrogramNavigationTest {
                 canvas.scale(256f / plot.getWidth(), 256f / plot.getHeight());
                 plot.draw(canvas);
                 assertSame(original, plot.getSnapshot());
-                if (i == 64) assertEquals("Pinch projection before UP", expectZoom, !before.sameAs(during));
+                if (i == 64) assertFalse("Pinch must change the projection before UP", before.sameAs(during));
             }
         }
     }
@@ -713,10 +709,23 @@ public class SpectrogramNavigationTest {
                     touch(plot, MotionEvent.ACTION_UP, x, y + 100);
                     assertTrue(plot.getSnapshot().globalRow(plot.getVisibleEndRow()) < count - 1);
                     // Finish three more gestures before publishing any page.
-                    // The last one must not overshoot the pending 1:1 scale.
+                    // The last spread enlarges the pending raw rows without subdividing counts.
                     pinchTime(plot, .5f);
                     pinchTime(plot, .5f);
-                    pinchTime(plot, .4f, false);
+                    pinchTime(plot, .4f);
+                });
+                until = SystemClock.elapsedRealtime() + 15000;
+                while (model.takeSnapshot().stride() != 1 && SystemClock.elapsedRealtime() < until)
+                    SystemClock.sleep(50);
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertEquals(1, state.sbin);
+                    assertEquals(1, plot.getSnapshot().stride());
+                    int height = plot.spectrogramPlotHeightPx(plot.getHeight());
+                    long row = plot.getSnapshot().globalRow(plot.rowAt(height * .4f));
+                    assertTrue("Raw rows must stay enlarged after publication",
+                            plot.probeY(row + 1) - plot.probeY(row) > (float) height / plot.linesPerScreen());
+                    assertEquals(ceiling, state.colorCeiling, 0);
                 });
             }
             if (SpectrogramMemory.profile() == 0) {
@@ -2150,7 +2159,6 @@ public class SpectrogramNavigationTest {
                                     8, 2400, null));
                     assertFalse(plot.continueTimeZoom(down, sideways, plot.pendingAxis(down, down, sideways), 8, 2400, null));
                     assertFalse(plot.continueTimeZoom(down, stationary, plot.pendingAxis(down, down, stationary), 8, 2400, null));
-                    assertFalse(plot.continueTimeZoom(down, spread, plot.pendingAxis(down, down, spread), 1, 2400, null));
                     assertEquals(0, changes.calls);
                     AtomSpectraSpectrogramView.TimeAnchor anchor =
                             new AtomSpectraSpectrogramView.TimeAnchor(2400, .25f, .5f);
@@ -2169,6 +2177,12 @@ public class SpectrogramNavigationTest {
                     assertEquals(2400, changes.focus);
                     assertTrue(changes.group > 1 && changes.group < 8);
                     assertTrue(plot.predictedTimeBin() > 0 && plot.predictedTimeBin() < changes.group);
+                    assertFalse(changes.fit);
+                    assertTrue(plot.continueTimeZoom(down, spread, plot.pendingAxis(down, down, spread), 1, 2400, null));
+                    assertEquals(3, changes.calls);
+                    assertEquals(1, changes.group);
+                    assertEquals(2400, changes.point.row);
+                    assertTrue(changes.point.rawLines > 0 && changes.point.rawLines < plot.linesPerScreen());
                     assertFalse(changes.fit);
                     assertSame(snapshot, plot.getSnapshot());
                     assertFalse(state.fgSelected || state.bgSelected);

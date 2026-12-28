@@ -64,7 +64,8 @@ final class SpectrogramStorage {
         if (file.getName().startsWith("view-") && file.getName().endsWith(".bin")
                 && new File(app.getFilesDir(), "spectrogram-import").equals(file.getParentFile())) {
             discard(file);
-        } else if (SpectrogramCatalog.retained(file) && receipt(app, file) != null && checking.add(file)) {
+        } else if (new File(app.getFilesDir(), "spectrograms").equals(file.getParentFile())
+                && SpectrogramCatalog.retained(file) && receipt(app, file) != null && checking.add(file)) {
             cleanup.execute(() -> reclaim(app, file));
         }
     }
@@ -140,6 +141,7 @@ final class SpectrogramStorage {
 
     // Only the private cache is reconstructed. Never open a working document for writing.
     static void materialize(Context c, File file, CancellationToken token) throws IOException {
+        if (SpectrogramDirect.target(c, file) != null) return;
         if (file.isFile()) return;
         String proof = receipt(c, file);
         if (proof == null || !SpectrogramCatalog.retained(file)) throw new IOException("Missing " + file.getName());
@@ -196,7 +198,7 @@ final class SpectrogramStorage {
             SharedPreferences.Editor stale = origins(c).edit();
             for (String name : origins(c).getAll().keySet()) {
                 File target = new File(dir, name);
-                if (!target.exists() && !SpectrogramCatalog.retained(target)
+                if (!target.exists() && !SpectrogramCatalog.retained(SpectrogramDirect.resolve(c, target))
                         && !pending(c).contains(name) && !saved(c).contains(name)
                         && !destinations(c).contains(name)) stale.remove(name);
             }
@@ -241,6 +243,23 @@ final class SpectrogramStorage {
         return reserve(context, SpectrogramName.recording(title, start), true, Collections.emptySet());
     }
 
+    static SpectrogramDirect directRecording(Context c, String dir, String title, long start,
+                                               boolean localProvider) throws IOException {
+        if (dir == null) return null;
+        File folder = localDirectory(dir);
+        if (folder == null && !localProvider) return null;
+        if (folder != null && (!folder.isDirectory() || !folder.canWrite()
+                || folder.getCanonicalFile().equals(directory(c, "spectrograms").getCanonicalFile()))) return null;
+        Set<String> names = workingNames(c, dir);
+        String name;
+        synchronized (SpectrogramStorage.class) {
+            names.addAll(privateNames(c));
+            name = SpectrogramName.available(SpectrogramName.recording(title, start), names);
+            if (!origins(c).edit().putBoolean(name, true).commit()) throw new IOException("Cannot reserve ASWF");
+        }
+        return SpectrogramDirect.create(c, dir, name);
+    }
+
     static synchronized File createRecoveryStage(Context c, File original) throws IOException {
         File target = reserve(c, SpectrogramName.recovery(original.getName(), original.lastModified()),
                 true, Collections.emptySet());
@@ -271,6 +290,7 @@ final class SpectrogramStorage {
         names.addAll(saved(c).getAll().keySet());
         names.addAll(pending(c).getAll().keySet());
         names.addAll(destinations(c).getAll().keySet());
+        names.addAll(c.getSharedPreferences("aswf-direct", Context.MODE_PRIVATE).getAll().keySet());
         SpectrogramCatalog.addNames(names);
         return names;
     }
@@ -420,10 +440,24 @@ final class SpectrogramStorage {
         android.os.StatFs space = new android.os.StatFs(dir.getPath());
         if (space.getAvailableBytes() - RESERVE < size) throw new IOException(context.getString(R.string.spg_disk));
         File file = File.createTempFile("view-", ".bin", dir);
-        try (InputStream in = context.getContentResolver().openInputStream(uri);
+        try (java.io.Closeable reservation = SpectrogramDirect.reserveRead(uri);
+             InputStream in = context.getContentResolver().openInputStream(uri);
              FileOutputStream out = new FileOutputStream(file)) {
             if (in == null) throw new IOException(uri.toString());
-            byte[] buffer = new byte[65536];
+            token.check();
+            // Growing a large temporary file incrementally can stall its final close.
+            // A provider's reported length alone is not proof of the size on disk.
+            boolean large = size >= 1024 * 1024;
+            if (large && in instanceof FileInputStream) {
+                try {
+                    StructStat source = Os.fstat(((FileInputStream) in).getFD());
+                    if (android.system.OsConstants.S_ISREG(source.st_mode) && source.st_size == size)
+                        Os.posix_fallocate(out.getFD(), 0, size);
+                } catch (ErrnoException unsupported) {
+                    // Allocation is optional. Writes and free-space checks remain authoritative.
+                }
+            }
+            byte[] buffer = new byte[large ? 256 * 1024 : 64 * 1024];
             long total = 0, update = 0;
             while (true) {
                 token.check();
@@ -439,6 +473,7 @@ final class SpectrogramStorage {
                     update = total + 1048576;
                 }
             }
+            // A reserved file already has its final length even if the source was truncated.
             if (size > 0 && total != size) throw new IOException("Incomplete document");
             return file;
         } catch (IOException | RuntimeException e) {
@@ -472,7 +507,13 @@ final class SpectrogramStorage {
         try {
             for (File file : parts) {
                 if (pending(c).getLong(file.getName(), 0) == INTERRUPTED) return false;
-                if (file.isFile()) {
+                if (SpectrogramDirect.interrupted(c, file)) return false;
+                if (SpectrogramDirect.target(c, file) != null) {
+                    try (aswf8.AswfReader reader = SpectrogramDirect.read(file, false, false)) {
+                        SpectrogramDirect.verifyIdentity(c, file, reader);
+                        if (!reader.isComplete() || !identity.equals(SpectrogramRecovery.nativeIdentity(reader))) return false;
+                    }
+                } else if (file.isFile()) {
                     if (!SpectrogramRecovery.sameDevice(file, identity)) return false;
                 } else {
                     String proof = receipt(c, file);
@@ -526,6 +567,7 @@ final class SpectrogramStorage {
     static synchronized java.util.List<File> interrupted(Context c) throws IOException {
         initialize(c);
         java.util.List<File> result = new ArrayList<>();
+        SpectrogramDirect.addInterrupted(c, result);
         File dir = directory(c, "spectrograms");
         for (java.util.Map.Entry<String, ?> entry : pending(c).getAll().entrySet()) {
             String name = entry.getKey();
@@ -550,7 +592,8 @@ final class SpectrogramStorage {
     }
 
     static void recovered(Context c, File original, File copy) {
-        pending(c).edit().putLong(original.getName(), -3).apply();
+        if (SpectrogramDirect.target(c, original) == null)
+            pending(c).edit().putLong(original.getName(), -3).apply();
         publishLater(c, copy, -1);
         // The interrupted original has no verified receipt and is preserved.
     }

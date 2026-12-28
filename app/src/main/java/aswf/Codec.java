@@ -66,6 +66,26 @@ final class Codec {
         public void close() { }
     }
 
+    // Each snapshot has a private cursor even when the descriptor belongs
+    // to a live writer. Never move the writer's channel position.
+    private static final class DocumentAccess implements Access {
+        final AswfReader.Document channel;
+        long cursor;
+        DocumentAccess(AswfReader.Document channel) { this.channel = channel; }
+        public long length() throws IOException { return channel.size(); }
+        public void seek(long offset) throws IOException {
+            if (offset < 0) throw new IOException("negative file position");
+            cursor = offset;
+        }
+        public long getFilePointer() { return cursor; }
+        public int read(byte[] bytes, int start, int length) throws IOException {
+            int count = channel.read(cursor, bytes, start, length);
+            if (count > 0) cursor += count;
+            return count;
+        }
+        public void close() { }
+    }
+
     public static final class Reader implements AutoCloseable {
         private final Access file;
         private final boolean ownsFile;
@@ -101,6 +121,10 @@ final class Codec {
         }
         Reader(java.nio.channels.FileChannel channel, boolean openLive, boolean recovery) throws IOException, JSONException {
             this(new ChannelAccess(channel), false, openLive, recovery);
+        }
+        static Reader document(AswfReader.Document channel, boolean live, boolean recovery)
+                throws IOException, JSONException {
+            return new Reader(new DocumentAccess(channel), false, live, recovery);
         }
         private Reader(Access source, boolean owns, boolean openLive, boolean recovery) throws IOException, JSONException {
             file = source; ownsFile = owns;

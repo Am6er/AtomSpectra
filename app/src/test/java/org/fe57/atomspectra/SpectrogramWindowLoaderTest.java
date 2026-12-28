@@ -40,7 +40,10 @@ public class SpectrogramWindowLoaderTest {
         FileTime timestamp = Files.getLastModifiedTime(file.toPath());
         long length = file.length();
         SpectrogramArchive.Part part = new SpectrogramArchive.Part(file, "A", 2, 65);
-        SpectrogramWindowLoader loader = new SpectrogramWindowLoader();
+        // Exercise identity and invalidation even when a preceding test filled the JVM heap.
+        // The trim/reset test below uses the real pressure-dependent budget.
+        SpectrogramWindowLoader.CacheBudget budget = () -> 12 * SpectrogramMemory.MIB;
+        SpectrogramWindowLoader loader = new SpectrogramWindowLoader(budget);
         try {
             // Reproduce a switch after the worker has decoded the first block but before
             // it publishes the block and fetches its neighbour. No timing assumptions.
@@ -55,7 +58,7 @@ public class SpectrogramWindowLoaderTest {
             try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
                 assertEquals(15, reader.mask);
                 assertTrue("Test requires a cacheable block",
-                        SpectrogramMemory.cacheBytes() >= 64 * (512L + 8L * reader.channels));
+                        budget.bytes() >= 64 * (512L + 8L * reader.channels));
                 generation = reader.generation;
                 loader.read(part, reader, 0, 65, old, new CancellationToken());
             }
@@ -75,8 +78,16 @@ public class SpectrogramWindowLoaderTest {
             try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
                 assertEquals(15, reader.mask);
                 assertTrue("Test requires a cacheable block",
-                        SpectrogramMemory.cacheBytes() >= 64 * (512L + 8L * reader.channels));
+                        budget.bytes() >= 64 * (512L + 8L * reader.channels));
                 assertEquals(generation, reader.generation);
+                if (!clearDuringRead) {
+                    // Same key must still hit the cached old rows despite the new bytes on disk.
+                    AtomSpectraSpectrogramData hit = window(63, 2, part.detector);
+                    loader.read(part, reader, 63, 65, hit, new CancellationToken());
+                    assertEquals(2, hit.rowCount());
+                    for (float[] row : hit.takeSnapshot().getSegments().get(0).getSpectrogram())
+                        assertEquals("Expected a real cache hit", 17, row[0], 0);
+                }
                 loader.read(next, reader, 63, 65, current, new CancellationToken());
             }
             assertEquals(2, current.rowCount());

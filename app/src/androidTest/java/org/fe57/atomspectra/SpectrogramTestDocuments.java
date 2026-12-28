@@ -21,6 +21,13 @@ import static android.provider.DocumentsContract.Document.*;
 public class SpectrogramTestDocuments extends DocumentsProvider {
     static final String AUTHORITY = "org.fe57.atomspectra.test.documents";
     static final Uri TREE = DocumentsContract.buildTreeDocumentUri(AUTHORITY, "fixtures");
+
+    /** A complete FORMAT 3 baseline and one timed row, suitable for picker tests. */
+    static byte[] legacyRecording(String title, long start) {
+        return ("FORMAT: 3\ncomment\n" + start + "\n0\n0\n0\n" + title + "\nB3\n1\n5\n1\n0\n3\n"
+                + "0\n0\n0\n0\n0\n" + (start + 1000) + "\n0\n0\n1\n1\t2\t0\t0\t5\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
     private static final String[] COLUMNS = {COLUMN_DOCUMENT_ID, COLUMN_DISPLAY_NAME,
             COLUMN_MIME_TYPE, COLUMN_FLAGS, COLUMN_LAST_MODIFIED, COLUMN_SIZE};
 
@@ -57,7 +64,8 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
     }
 
     private static boolean validId(String id) {
-        return id.matches("Run[0-9]+Folder|(?:Run[0-9]+Folder/)?[a-zA-Z0-9_ ()-]+[.](aswf|aswf[.]damaged|txt)");
+        return id.matches("Run[0-9]+Folder|(?:Run[0-9]+Folder/)?[a-zA-Z0-9_ ()-]+[.](aswf|aswf[.]damaged|txt)"
+                + "|Run[0-9]+Direct-[0-9_-]+[.]aswf[.]probe");
     }
 
     @Override public boolean isChildDocument(String parent, String id) {
@@ -121,6 +129,8 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
         MatrixCursor cursor = new MatrixCursor(projection == null ? COLUMNS : projection);
         File[] children = file(parent).listFiles();
         if (children == null) throw new FileNotFoundException(parent);
+        // The slow TXT fixture must be read after the first complete recording.
+        if (parent.endsWith("Folder")) java.util.Arrays.sort(children);
         for (File child : children) add(cursor, child);
         return cursor;
     }
@@ -199,6 +209,15 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
 
     @Override public ParcelFileDescriptor openDocument(String id, String mode, CancellationSignal cancellation)
             throws FileNotFoundException {
+        if (id.matches("Run[0-9]+Direct-[0-9_-]+[.]aswf[.]probe")) {
+            File original = file(id.substring(0, id.length() - 6));
+            if (!original.isFile()) throw new FileNotFoundException(id);
+            try (java.io.RandomAccessFile source = new java.io.RandomAccessFile(original, "rw");
+                 java.nio.channels.FileLock lock = source.getChannel().tryLock(1L << 62, 1, false)) {
+                if (lock != null) throw new FileNotFoundException("Writer lock missing");
+                return ParcelFileDescriptor.open(new File("/dev/null"), ParcelFileDescriptor.MODE_READ_ONLY);
+            } catch (IOException e) { throw new FileNotFoundException(e.toString()); }
+        }
         // A provider can return no descriptor even though the directory entry
         // is still present. A separate marker allows a retry on the same URI.
         if (id.matches("Run[0-9]+(NullHandle|NoWriter|BlindStream|NoReadback)(-[0-9_-]+)?[.](aswf|txt)")
@@ -214,9 +233,9 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
             if (!document.setLastModified(time)) throw new FileNotFoundException(id);
         }
         // A per-fixture document lets the test release a slow read across process boundaries.
-        // Metadata is read before this gate is created. Only the subsequent copy should wait.
-        if ("r".equals(mode) && id.matches("Run[0-9]+Delayed[.]aswf")) {
-            File hold = file(id.replace("Delayed.aswf", "Hold.txt"));
+        // Block either the ASWF copy after enumeration, or a second TXT header.
+        if ("r".equals(mode) && id.matches("Run[0-9]+(Delayed[.]aswf|Folder/Delayed[.]txt)")) {
+            File hold = file(id.replace("Delayed.aswf", "Hold.txt").replace("Folder/Delayed.txt", "Hold.txt"));
             long deadline = android.os.SystemClock.elapsedRealtime() + 25000;
             if (hold.exists()) {
                 // Acknowledge entry to the blocked read across the test APK's process boundary.

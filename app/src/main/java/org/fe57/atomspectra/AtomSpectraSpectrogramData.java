@@ -218,12 +218,12 @@ public class AtomSpectraSpectrogramData {
         }
         File file = staged == null ? parts.get(parts.size() - 1) : SpectrogramCatalog.recoveryTarget(context, staged);
         long lastTicks;
-        try (aswf8.AswfReader reader = aswf8.AswfReader.open((staged == null ? file : staged).getPath())) {
+        try (aswf8.AswfReader reader = SpectrogramDirect.read(staged == null ? file : staged, false, false)) {
             if (!detector.equals(SpectrogramRecovery.nativeIdentity(reader)))
                 throw new IOException(context.getString(R.string.spg_resume_unavailable));
             // Once the catalog changes the original path no longer owns this series.
             long count = reader.rowCount();
-            lastTicks = staged != null && count > 0 ? reader.readRow(count - 1).endTicks : 0;
+            lastTicks = count > 0 ? reader.readRow(count - 1).endTicks : 0;
             history.append(new SpectrogramArchive.Part(file, detector, reader.channels(), count));
         }
         int rows = Math.max(1, windowLimit());

@@ -27,6 +27,22 @@ adb devices -l
 
 | Приоритет | Маршрут и результат | Тест |
 | --- | --- | --- |
+| P0 | Полный выход из меню во время записи после подтверждения закрывает экран, завершает запись и снимает уведомление службы без повторного появления | SpectrogramStartupTest.exitCompletelyWhileRecordingRemovesTheServiceNotification |
+| P0 | Повторный запуск во время закрытия записи дожидается новой службы с работающей очередью ввода | SpectrogramStartupTest.immediateRelaunchWaitsForClosingRecorderAndBindsFreshService |
+| P1 | При обновлении недоступный TXT снимается с выбора, оставшийся ASWF можно открыть | SpectrogramMetadataCacheTest.unreadableCheckedTextDoesNotBlockTheRemainingSelection |
+| P1 | В одной папке два TXT с одинаковым началом FORMAT 3. Список скрывает одиночный спектр и открывает спектрограмму с одной временной строкой | SpectrogramEndToEndTest.pickerHidesNativeSpectrumButKeepsLegacyRecordingWithSameHeader |
+| P1 | Пока чтение очередного TXT задержано, видна первая подтверждённая спектрограмма и работает поиск по остальным проверенным TXT | SpectrogramEndToEndTest.pickerShowsFirstVerifiedTextBeforeSlowNextDocument |
+| P1 | На коротком файле разведение пальцев при ×1 увеличивает высоту исходных строк и сохраняет строку под пальцами | SpectrogramEndToEndTest.shortFileStretchesWithoutRegroupingRawRows |
+| P1 | На длинном файле при ×1 строки увеличиваются во время жеста и после него. Экспорт выделения сохраняет каналы, время и калибровку | SpectrogramEndToEndTest.longFileStretchesBeyondDetailAndExportsOriginalRows |
+| P1 | После выбора узкого интервала и сжатия до обычной высоты на длинной записи можно снова растянуть исходные строки | SpectrogramEndToEndTest.longFileCanStretchAgainAfterIntervalReturnsToNativePitch |
+| P1 | Повторный щипок на пустом месте над записью сохраняет положение первой строки в предпросмотре и после загрузки страницы | SpectrogramEndToEndTest.pinchAboveRecordingKeepsNearestEdgeThroughPreviewAndRelease |
+| P1 | Когда все 1200 строк видны, щипок меняет группировку с ×4 на ×8, сохраняя оба конца записи | SpectrogramEndToEndTest.fullOverviewCanBeCompressedBeyondFitByPinch |
+| P1 | После выбора ×16 в меню можно развести пальцы до ×8 и свести обратно до ×16 | SpectrogramEndToEndTest.manualCoarseGroupingIsReachableAgainWithFingers |
+| P1 | При сжатии от ×750 000 группировка ограничивается миллионом строк, в меню показан тот же предел | SpectrogramEndToEndTest.pinchAndMenuShareTheMillionRowLimit |
+| P1 | При увеличении длинной живой записи остаётся одна исходная строка в группе, её высота растёт с сохранением фокуса | SpectrogramZoomTest.longLivePinchStretchesRawRowsAtTheTail |
+| P1 | На короткой живой записи первый обратный жест восстанавливает обычную высоту строк, следующий увеличивает группировку | SpectrogramZoomTest.shortLivePinchGroupsOnlyAfterReturningToNativePitch |
+| P1 | После растяжения до загрузки ×1 и обратного жеста на готовой странице видны все 300 строк и часть следующей. Дальнейшее сжатие группирует строки попарно | SpectrogramEndToEndTest.reverseAfterPendingSpreadRestoresEvenAPartialBottomLine |
+| P2 | При нажатии на палитру, шкалу, значения ячеек и разовую подгонку нет сплошной жёлтой заливки. Выбранная палитра применяется | SpectrogramEndToEndTest.pressedDisplayChoicesDoNotFlashYellowBehindText |
 | P0 | Отложенная проверка обнаруживает замену файла при открытых настройках. Повтор доступен сразу, обе записи сохраняются и новый спектр открывается | SpectrogramEndToEndTest.delayedCleanupFailureOffersRetryInAlreadyOpenSettingsAndKeepsBothRecordings |
 | P0 | Если SAF не вернул дескриптор для открытия, прежний срез доступен для экспорта. После возврата доступа тот же файл открывается без потери данных | SpectrogramEndToEndTest.missingSafDescriptorKeepsOpenSliceUntilTheSameDocumentCanBeRead |
 | P0 | Провайдер не выдал дескриптор записи. Повтор из настроек сохраняет все байты под новым именем, пустой документ остаётся нетронутым | SpectrogramEndToEndTest.retryAfterProviderReturnsNoWriterLeavesPlaceholderUntouched |
@@ -43,6 +59,7 @@ adb devices -l
 | P0 | Отмена чтения SAF после поворота сохраняет исходный срез и удаляет незавершённую копию. Повторное открытие успешно | SpectrogramEndToEndTest.cancellingDelayedSafCopyAfterRotationPreservesTheSliceAndAllowsRetry |
 | P0 | Закрытие экрана во время чтения SAF удаляет только временную копию. После открытия доступны предыдущий срез и повторная загрузка | SpectrogramEndToEndTest.closingActivityDuringSafCopyDiscardsOnlyThePendingFileAndAllowsReopening |
 | P0 | Абсолютный путь из прежних настроек отображается в настройках. Повторная публикация в занятую папку сохраняет обе записи и открывает новую | SpectrogramEndToEndTest.absoluteWorkingDirectorySurvivesUpgradeAndRetriesPublicationFromSettings |
+| P0 | Прямая запись в документ, чтение через две папки SAF с проверкой блокировки из другого процесса, отмена чтения, продолжение и открытие той же записи из списка | SpectrogramEndToEndTest.directDocumentSurvivesLiveReadersResumeAndPickerReopen |
 | P0 | Повторная публикация по локальному URI сохраняет байты занятого файла, открывается именно новая копия | SpectrogramEndToEndTest.fileUriWorkingDirectoryKeepsTheOccupiedRecordingAndReopensTheRetriedCopy |
 | P0 | Прежний профиль без сохранённого интервала остаётся с выключенной записью при повторном открытии настроек | SpectrogramStartupTest.existingProfileMigrationPersistsExplicitOffAcrossSettingsRestart |
 | P0 | На новом профиле выбор выключенной записи заменяет исходный интервал и сохраняется при повторном открытии настроек | SpectrogramStartupTest.settingsChooserPersistsExplicitOffFromFreshDefaultAfterRestart |
@@ -70,6 +87,7 @@ adb devices -l
 | P0 | Отказ при сохранении фона сохраняет сигнал и позволяет повторить экспорт пары | SpectrogramEndToEndTest.failedSecondExportKeepsSignalAndAllowsRetryOfBothFiles |
 | P0 | Повторная публикация из настроек пропускает некорректную запись очереди и отделяет повреждённую копию от проверенной записи | SpectrogramEndToEndTest.retryFromSettingsSeparatesDamagedBackupFromVerifiedRecording |
 | P0 | Смена калибровки внутри среза и фона, отказ от вычитания и восстановление после выбора совместимого фона | SpectrogramEndToEndTest.mixedCalibrationRejectsDifferenceAndRecoversAfterReselection |
+| P0 | Повторное открытие тех же сигнала и фона не ждёт занятую очередь чтения, смена границ блокирует экспорт до готовности | SpectrogramEndToEndTest.reopenedExactSliceDoesNotQueueBehindAnotherRead |
 | P0 | При задержке чтения видны прежние кривые, экспорт заблокирован до пересчёта и сохраняет последний выбранный интервал | SpectrogramEndToEndTest.delayedPreviewKeepsLastCurvesAndExportsOnlyLatestInterval |
 | P0 | При повторной публикации занятый документ сохраняется побайтно, незаписанный оригинал остаётся в очереди до успешной попытки с новым именем | SpectrogramEndToEndTest.retryRefusesOccupiedDestinationAndSavesToANewFile |
 | P0 | Команда из старого меню сохраняет три части. Повторное закрытие переносит фон в новую часть, убирает пересекающий границу срез и позволяет продолжать запись | SpectrogramEndToEndTest.staleCloseCannotRemoveANewerPartAndFreshCloseRebasesItsBackground |
@@ -195,7 +213,9 @@ adb devices -l
 | P1 | Переключение проекции, поворот и переход к исходному пику | SpectrogramEventsTest.openPeakAfterModeSwitchAndRotation |
 | P1 | Сравнение доступно после выбора диапазона и сохраняет масштаб | SpectrogramEventsTest.comparisonFillsScreenAndRetainsZoom |
 | P1 | Автоподбор контраста ждёт окончания касания после прокрутки, после отмены учитывает неполную последнюю группу и пересчитывает шкалу при возврате | SpectrogramEndToEndTest.delayedAutoRangeWaitsForReleaseAndRefitsOnlyTheCurrentPage |
-| P1 | Масштабирование до неполной последней группы | SpectrogramNavigationTest.openFittedZoomAndReachPartialLastGroup |
+| P1 | Переход к неполной последней группе и три быстрых жеста до загрузки страницы. При ×1 высота строк увеличивается, цветовая шкала сохраняется | SpectrogramNavigationTest.openFittedZoomAndReachPartialLastGroup |
+| P1 | Точная страница ×1 приходит во время растяжения. Под пальцами остаётся та же строка, после отпускания сохраняется её удвоенная высота | SpectrogramEndToEndTest.rawPageArrivingDuringSpreadKeepsThePivotAndRowHeight |
+| P1 | Два разведения пальцев во второй части записи сохраняют строку под пальцами и полосу паузы после загрузки ×1 | SpectrogramEndToEndTest.pendingRawSpreadInSecondPartSkipsPauseBand |
 | P1 | Первый жест во время автоматической подгонки | SpectrogramNavigationTest.initialOverviewUsesTheLaidOutPlotAndHonorsEarlyTouch |
 | P1 | Инерционная прокрутка через границу страницы и возврат к началу | SpectrogramNavigationTest.flickCoastsAcrossRawPageAndReverseStopsAtFirstRow |
 | P1 | Слежение за растущей записью только в конце | SpectrogramNavigationTest.liveScrollFollowsOnlyWhileLastRowIsVisible |

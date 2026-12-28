@@ -61,6 +61,44 @@ public class SpectrogramDeviceTest {
         }
     }
 
+    @Test public void replacedRecordingCannotMixCachedBlocksAndNewEdges() throws Exception {
+        File original = File.createTempFile("block-old", ".aswf", app.getCacheDir());
+        File next = File.createTempFile("block-new", ".aswf", app.getCacheDir());
+        try {
+            for (File file : new File[]{original, next}) {
+                assertTrue(file.delete()); // WriterSession requires a new path.
+                try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), 2)) {
+                    for (int i = 0; i < 512; i++) writer.write(new long[]{file == original ? 10 : 20, 1}, 1000000);
+                    writer.complete();
+                }
+                assertTrue(file.setLastModified(1700000000000L));
+            }
+            assertEquals(original.length(), next.length());
+            assertEquals(original.lastModified(), next.lastModified());
+            CancellationToken token = new CancellationToken();
+            SpectrogramArchive archive = new SpectrogramArchive();
+            SpectrogramArchive.Part part = new SpectrogramArchive.Part(original, 8, token);
+            archive.append(part);
+            part.blocks = SpectrogramBlockSums.forFile(part, 256, 1 << 20);
+            assertNotNull(part.blocks);
+            try (SpectrogramReader reader = new SpectrogramReader(original, 8)) {
+                SpectrogramBins.Sink sink = (a,b,c,d,e,f,g,h,i,j,k,l,m,n) -> {};
+                SpectrogramBins.scanLevels(reader, 0, reader.rows, new int[]{256}, token,
+                        new SpectrogramBins.Sink[]{sink}, true, part.blocks);
+            }
+            assertTrue(part.blocks.current(part));
+            SpectrogramArchive.Range range = new SpectrogramArchive.Range(archive.id, 11, 511, Collections.emptyList());
+            assertEquals(5010, SpectrogramSelectionSums.readBlocks(archive, range, token, () -> {}).counts[0]);
+            android.system.Os.rename(next.getPath(), original.getPath());
+            assertFalse(part.blocks.current(part));
+            assertArrayEquals(new long[]{10020, 501},
+                    SpectrogramSelectionSums.readBlocks(archive, range, token, () -> {}).counts);
+        } finally {
+            original.delete();
+            next.delete();
+        }
+    }
+
     @Test public void recorderCommitsRemainderOnceAndRotatesAtMidnight() throws Exception {
         data.clear();
         List<String> files = new ArrayList<>();

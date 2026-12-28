@@ -25,7 +25,7 @@ import static android.provider.DocumentsContract.Document.*;
 /** Disposable UI metadata only. Never used for import, publication receipts or measurement data. */
 final class SpectrogramMetadataCache extends SQLiteOpenHelper {
     // Bump when the interpretation of a header changes. Old rows are cheap to rebuild.
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     private static final int BATCH = 400;
     private static final ExecutorService updates = Executors.newSingleThreadExecutor();
     private static final ExecutorService closer = Executors.newSingleThreadExecutor();
@@ -53,7 +53,7 @@ final class SpectrogramMetadataCache extends SQLiteOpenHelper {
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE headers (id TEXT PRIMARY KEY, bytes INTEGER, modified INTEGER," +
-                " format INTEGER, title TEXT, stamp INTEGER, stored INTEGER)");
+                " format INTEGER, title TEXT, stamp INTEGER, timed_rows INTEGER, stored INTEGER)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
@@ -148,11 +148,12 @@ final class SpectrogramMetadataCache extends SQLiteOpenHelper {
                     db.delete("headers", where, ids);
                     continue;
                 }
-                try (Cursor rows = db.rawQuery("SELECT id,bytes,modified,format,title,stamp FROM headers WHERE " + where, ids)) {
+                try (Cursor rows = db.rawQuery("SELECT id,bytes,modified,format,title,stamp,timed_rows FROM headers WHERE " + where, ids)) {
                     while (rows.moveToNext()) {
                         Document file = group.get(rows.getString(0));
                         if (file != null && file.matches(rows.getLong(1), rows.getLong(2)))
-                            found.put(file.key, new SpectrogramMetadata(rows.getInt(3), rows.getString(4), rows.getLong(5)));
+                            found.put(file.key, new SpectrogramMetadata(rows.getInt(3), rows.getString(4),
+                                    rows.getLong(5), rows.getInt(6) != 0));
                     }
                 }
             }
@@ -191,6 +192,7 @@ final class SpectrogramMetadataCache extends SQLiteOpenHelper {
                     values.put("format", update.header.format);
                     values.put("title", update.header.title);
                     values.put("stamp", update.header.time);
+                    values.put("timed_rows", update.header.timedRows ? 1 : 0);
                     values.put("stored", System.currentTimeMillis());
                     db.replaceOrThrow("headers", null, values);
                 }
@@ -227,8 +229,14 @@ final class SpectrogramMetadataCache extends SQLiteOpenHelper {
 
     private static Update read(Context c, Document before, CancellationSignal signal, boolean retry) {
         try {
+            SpectrogramDirect writer = SpectrogramDirect.active(before.uri);
+            if (writer != null) {
+                SpectrogramMetadata current = writer.header;
+                return current == null ? null : new Update(new Document(before.uri, -1, 0), current);
+            }
             SpectrogramMetadata header;
-            try (android.content.res.AssetFileDescriptor fd =
+            try (java.io.Closeable reservation = SpectrogramDirect.reserveRead(before.uri);
+                 android.content.res.AssetFileDescriptor fd =
                          c.getContentResolver().openAssetFileDescriptor(before.uri, "r", signal)) {
                 if (fd == null) return null;
                 try (InputStream input = fd.createInputStream()) {

@@ -97,6 +97,32 @@ public class SpectrogramBlockSumsTest {
         assertFalse(part.blocks.current(part));
     }
 
+    @Test public void mostlySelectedEdgesUseExactComplementsWithoutChangingCachedBlocks() throws Exception {
+        int bin = 256;
+        File file = new File(folder.getRoot(), "edges.aswf");
+        long[][] values = new long[3 * bin + 100][];
+        long[] durations = new long[values.length];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = sparseCounts(i, 64);
+            durations[i] = i % 23 == 0 ? 0 : 1000000L + i;
+        }
+        durations[5] = Long.MIN_VALUE;
+        writeRows(file, 64, values, durations);
+        SpectrogramBlockSums blocks = build(file, 8, bin, 32 * 1024);
+        try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
+            // Both cuts retain most of a valid block. Include an unsigned duration
+            // in the first omitted prefix and exercise the partial last block.
+            assertEquals(0, compare(blocks, reader, 11, 750).raw);
+            assertEquals(0, compare(blocks, reader, 3, 861).raw);
+            assertEquals(0, compare(blocks, reader, 0, values.length).raw);
+            // A zero-time boundary needs the next contributing timestamp.
+            assertTrue(compare(blocks, reader, 23, 512).raw > 0);
+            assertTrue(compare(blocks, reader, 0, 484).raw > 0);
+            assertEquals(6, compare(blocks, reader, 9, 15).raw);
+            compare(blocks, reader, 11, 750);
+        }
+    }
+
     @Test public void largeControlFileMatchesEveryOriginalChannel() throws Exception {
         String path = System.getenv("ATOM_ASWF_CONTROL");
         org.junit.Assume.assumeNotNull(path);

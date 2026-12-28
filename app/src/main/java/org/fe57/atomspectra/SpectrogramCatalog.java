@@ -90,6 +90,7 @@ final class SpectrogramCatalog {
         List<File> parts = files(c, id);
         for (int i = 0; i < parts.size(); i++) {
             File target = parts.get(i);
+            if (!folder(c).equals(target.getParentFile())) continue;
             File staged = new File(target.getPath() + STAGING);
             String key = PENDING + target.getName();
             String detached = catalog.getString(key, null);
@@ -170,7 +171,7 @@ final class SpectrogramCatalog {
         List<File> result = new ArrayList<>();
         for (String name : prefs(c).getString(id, "").split("\n")) {
             if (!name.endsWith(".aswf") || !new File(name).getName().equals(name)) continue;
-            File file = new File(folder(c), name);
+            File file = SpectrogramDirect.resolve(c, new File(folder(c), name));
             if (retained.contains(new File(file.getPath() + STAGING)) && file.isFile())
                 return Collections.emptyList();
             result.add(file);
@@ -187,7 +188,8 @@ final class SpectrogramCatalog {
     private static String names(Context c, List<File> parts) throws IOException {
         StringBuilder text = new StringBuilder();
         for (File file : parts) {
-            if (!folder(c).equals(file.getParentFile()) || !file.getName().endsWith(".aswf")
+            if (!file.equals(SpectrogramDirect.resolve(c, new File(folder(c), file.getName())))
+                    || !file.getName().endsWith(".aswf")
                     || file.getName().contains("\n")) throw new IOException("Invalid archive path");
             if (text.length() > 0) text.append('\n');
             text.append(file.getName());
@@ -306,7 +308,8 @@ final class SpectrogramCatalog {
         List<File> result = new ArrayList<>();
         for (String id : prefs(c).getAll().keySet()) {
             for (File file : files(c, id)) {
-                if (file.isFile() && !recoveryConflict(c, file) && !SpectrogramStorage.hasReceipt(c, file))
+                if (folder(c).equals(file.getParentFile()) && file.isFile()
+                        && !recoveryConflict(c, file) && !SpectrogramStorage.hasReceipt(c, file))
                     result.add(file);
             }
         }

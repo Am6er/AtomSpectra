@@ -1432,6 +1432,49 @@ public class SpectrogramEndToEndTest {
         style("reopened", smooth, bars);
     }
 
+    @Test public void pressedDisplayChoicesDoNotFlashYellowBehindText() throws Exception {
+        open("First");
+        button(R.id.spgScaleInfo);
+        List<String> flashes = new ArrayList<>();
+        for (int id : new int[]{R.string.spectrogram_palette, R.string.smenu_scale,
+                R.string.display_values, R.string.water_once}) {
+            String title = activity.getString(id);
+            use(title, v -> v instanceof TextView && title.contentEquals(((TextView) v).getText()), label -> {
+                View button = label;
+                while (!button.isClickable() && button.getParent() instanceof View)
+                    button = (View) button.getParent();
+                assertTrue(title, button.isClickable());
+                Bitmap bitmap = Bitmap.createBitmap(button.getWidth(), button.getHeight(), Bitmap.Config.ARGB_8888);
+                try {
+                    button.setPressed(true);
+                    button.jumpDrawablesToCurrentState();
+                    button.draw(new Canvas(bitmap));
+                    // Ignore the text, icons and thin borders. The defect fills the control.
+                    int yellow = 0, samples = 0;
+                    for (int y = 2; y < bitmap.getHeight(); y += 4) {
+                        for (int x = 2; x < bitmap.getWidth(); x += 4) {
+                            int color = bitmap.getPixel(x, y);
+                            if (android.graphics.Color.alpha(color) > 160 && android.graphics.Color.red(color) > 210
+                                    && android.graphics.Color.green(color) > 150 && android.graphics.Color.blue(color) < 100)
+                                yellow++;
+                            samples++;
+                        }
+                    }
+                    assertTrue(title, samples > 0);
+                    if (yellow * 2 >= samples) flashes.add(title + " " + yellow + "/" + samples);
+                } finally {
+                    button.setPressed(false);
+                    bitmap.recycle();
+                }
+            });
+        }
+        label(R.string.spectrogram_palette);
+        label(R.string.smenu_lime);
+        label(R.string.water_done);
+        waitFor("palette applied", () -> activity.hasWindowFocus() && "lime".equals(state.palette));
+        assertTrue("Yellow background when pressed: " + flashes, flashes.isEmpty());
+    }
+
     @Test public void paletteAndScaleCommandsCheckAndPersistExactlyOneChoice() throws Exception {
         open("First");
         screen.onActivity(a -> {
@@ -3708,6 +3751,218 @@ public class SpectrogramEndToEndTest {
                 && plot().regionEdge(true, true) == 0 && plot().regionEdge(true, false) == ROWS - 1);
     }
 
+    private void openTimeGrid(int bin) throws Exception {
+        writeRecording("TimeGrid", 0, 1200);
+        open("TimeGrid", 1200);
+        waitFor("initial overview", () -> state.fitTime && plot().getSnapshot().rowCount() == 1200);
+        resizeToNativeLines(300);
+        rowsCommand(R.string.spg_custom);
+        replaceSingleNumber(Integer.toString(bin));
+        label(android.R.string.ok);
+        waitFor("manual time grouping " + bin, () -> activity.hasWindowFocus() && !state.fitTime
+                && state.sbin == bin && plot().getSnapshot().stride() == bin && plot().rowAt(1) != null);
+    }
+
+    // Half-spans are fractions of the view. Include the same touch padding in both
+    // directions so the reverse gesture requests the original integer grouping.
+    private Runnable timePinch(boolean spread, float from, float to, float narrow, float ratio) {
+        float pad = 14 * activity.getResources().getDisplayMetrics().density / plot().getHeight();
+        return SpectrogramZoomTest.startPinch(plot(), false, spread, narrow, (narrow + pad) * ratio - pad,
+                from, to, () -> {});
+    }
+
+    private void assertRawRowsStretch() {
+        screen.onActivity(a -> {
+            AtomSpectraSpectrogramView view = plot();
+            assertEquals(1, state.sbin);
+            assertEquals(1, view.getSnapshot().stride());
+            float y = .4f * view.getHeight();
+            long pivot = view.getSnapshot().globalRow(view.rowAt(y));
+            float before = view.probeY(pivot + 10) - view.probeY(pivot);
+            assertTrue(before > 0);
+            Runnable release = timePinch(true, .4f, .4f, .09f, 2);
+            float preview = SpectrogramZoomTest.projectedY(view, pivot + 10)
+                    - SpectrogramZoomTest.projectedY(view, pivot);
+            release.run();
+            float after = view.probeY(pivot + 10) - view.probeY(pivot);
+            assertTrue("Ten rows in pixels, before=" + before + ", preview=" + preview + ", after=" + after,
+                    preview > before * 1.5f && after > before * 1.5f);
+            assertEquals(1, state.sbin);
+            assertEquals(1, view.getSnapshot().stride());
+            assertEquals(pivot, view.getSnapshot().globalRow(view.rowAt(y)));
+        });
+    }
+
+    @Test public void shortFileStretchesWithoutRegroupingRawRows() throws Exception {
+        open("First");
+        resizeToNativeLines(180);
+        rowsCommand(R.string.spg_detail);
+        waitFor("native short file", () -> !state.fitTime && plot().getSnapshot().stride() == 1);
+        assertRawRowsStretch();
+        assertEquals(ROWS, data.archive().total);
+    }
+
+    @Test public void longFileStretchesBeyondDetailAndExportsOriginalRows() throws Exception {
+        openTimeGrid(1);
+        select(false, "10:00:20", "10:00:40", 20, 39);
+        assertRawRowsStretch();
+        button(R.id.buttonExportSpectrum);
+        fields(1, edits -> edits.get(0).setText(prefix + "RawZoom"));
+        label(R.string.spg_save);
+        waitFor("export from enlarged rows", () -> activity.hasWindowFocus()
+                && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        assertFile(prefix + "RawZoom", 20, 40);
+    }
+
+    @Test public void longFileCanStretchAgainAfterIntervalReturnsToNativePitch() throws Exception {
+        openTimeGrid(1);
+        button(R.id.spgLocation);
+        input("10:07:00", "10:11:10");
+        label(android.R.string.ok);
+        waitFor("250 rows in the interval", () -> activity.hasWindowFocus() && state.intervalLines == 250
+                && plot().getSnapshot().globalRow(plot().getVisibleStartRow()) == 420
+                && plot().getSnapshot().globalRow(plot().getVisibleEndRow()) == 669);
+        screen.onActivity(a -> timePinch(false, .4f, .4f, .17f, 1.3f).run());
+        waitFor("native pitch again", () -> state.intervalLines == 0 && state.sbin == 1
+                && plot().getSnapshot().stride() == 1);
+        assertRawRowsStretch();
+    }
+
+    @Test public void pendingRawSpreadInSecondPartSkipsPauseBand() throws Exception {
+        withPausedArchive(() -> {
+            screen.onActivity(a -> a.applySpectrumBin(2));
+            waitFor("pairs in both parts", () -> plot().getSnapshot().stride() == 2);
+            float[] y = new float[1];
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView view = plot();
+                view.centerOn(view.getSnapshot().atRow(216));
+                assertTrue(view.probeY(199) > 0);
+                y[0] = view.probeY(216) - .25f * view.linePixels();
+                float focus = y[0] / view.getHeight();
+                timePinch(true, focus, focus, .09f, 2).run();
+                timePinch(true, focus, focus, .09f, 2).run();
+                assertEquals(2, view.getSnapshot().stride());
+            });
+            waitFor("enlarged second part", () -> state.intervalLines == 50 && plot().getSnapshot().stride() == 1);
+            screen.onActivity(a -> {
+                assertEquals(216, plot().getSnapshot().globalRow(plot().rowAt(y[0])));
+                assertEquals(2 * plot().linePixels(), plot().probeY(200) - plot().probeY(199), 1);
+            });
+        });
+    }
+
+    @Test public void rawPageArrivingDuringSpreadKeepsThePivotAndRowHeight() throws Exception {
+        openTimeGrid(2);
+        Runnable[] release = new Runnable[1];
+        long[] row = new long[1];
+        float[] y = new float[1];
+        screen.onActivity(a -> {
+            AtomSpectraSpectrogramView view = plot();
+            int height = view.spectrogramPlotHeightPx(view.getHeight());
+            int pitch = view.linePixels();
+            y[0] = 120.25f * pitch;
+            assertEquals(300 * pitch, height);
+            row[0] = view.getSnapshot().globalRow(view.rowAt(y[0]));
+            float focus = y[0] / view.getHeight();
+            timePinch(true, focus, focus, .09f, 2).run();
+            release[0] = timePinch(true, focus, focus, .09f, 2);
+            assertEquals(2, view.getSnapshot().stride());
+            float gap = SpectrogramZoomTest.projectedY(view, row[0] + 10)
+                    - SpectrogramZoomTest.projectedY(view, row[0]);
+            assertEquals(20 * pitch, gap, 2);
+        });
+        waitFor("raw page under two fingers", () -> plot().getSnapshot().stride() == 1);
+        screen.onActivity(a -> {
+            AtomSpectraSpectrogramView view = plot();
+            assertEquals(y[0], SpectrogramZoomTest.projectedY(view, row[0]), 2);
+            assertEquals(20 * view.linePixels(), SpectrogramZoomTest.projectedY(view, row[0] + 10)
+                    - SpectrogramZoomTest.projectedY(view, row[0]), 2);
+            release[0].run();
+        });
+        waitFor("enlarged raw pitch after release", () -> state.intervalLines == 150 && state.sbin == 1);
+        screen.onActivity(a -> {
+            assertEquals(row[0], plot().getSnapshot().globalRow(plot().rowAt(y[0])));
+            assertEquals(y[0], plot().probeY(row[0]), 2);
+        });
+    }
+
+    @Test public void reverseAfterPendingSpreadRestoresEvenAPartialBottomLine() throws Exception {
+        openTimeGrid(2);
+        screen.onActivity(a -> {
+            ViewGroup.LayoutParams params = plot().getLayoutParams();
+            params.height += plot().linePixels() - 1;
+            plot().setLayoutParams(params);
+        });
+        waitFor("fractional bottom line", () -> plot().linesPerScreen() == 300 && plot().partialLastLine());
+        // 300 / 2.49 rounds down to 120. The raw page arrives between gestures.
+        float[] spans = new float[2];
+        screen.onActivity(a -> {
+            float pad = (int) (28 * a.getResources().getDisplayMetrics().density) * .5f / plot().getHeight();
+            spans[0] = .07f;
+            spans[1] = (spans[0] + pad) * 2.49f - pad;
+            timePinch(true, .4f, .4f, .09f, 2).run();
+            SpectrogramZoomTest.startPinch(plot(), false, true, spans[0], spans[1], .4f, .4f, () -> {}).run();
+            assertEquals(2, plot().getSnapshot().stride());
+        });
+        waitFor("rounded stretch on raw page", () -> state.intervalLines == 120 && plot().getSnapshot().stride() == 1);
+        screen.onActivity(a -> {
+            SpectrogramZoomTest.startPinch(plot(), false, false, spans[0], spans[1], .4f, .4f, () -> {}).run();
+            assertEquals(0, state.intervalLines);
+            timePinch(false, .4f, .4f, .09f, 2).run();
+        });
+        waitFor("next contraction groups pairs", () -> state.sbin == 2 && plot().getSnapshot().stride() == 2);
+    }
+
+    @Test public void fullOverviewCanBeCompressedBeyondFitByPinch() throws Exception {
+        openTimeGrid(4);
+        rowsCommand(R.string.spg_view_all);
+        waitFor("all 1200 rows in 300 groups", () -> state.fitTime && state.sbin == 4
+                && plot().probeY(0) > 0 && plot().probeY(1199) > 0);
+        screen.onActivity(a -> timePinch(false, .4f, .4f, .09f, 2).run());
+        waitFor("pinch beyond fit to eight rows per group", () -> state.sbin == 8
+                && plot().getSnapshot().stride() == 8 && plot().probeY(0) > 0 && plot().probeY(1199) > 0);
+    }
+
+    @Test public void manualCoarseGroupingIsReachableAgainWithFingers() throws Exception {
+        openTimeGrid(16);
+        screen.onActivity(a -> timePinch(true, .4f, .4f, .09f, 2).run());
+        waitFor("spread to eight rows per group", () -> state.sbin == 8 && plot().getSnapshot().stride() == 8);
+        screen.onActivity(a -> timePinch(false, .4f, .4f, .09f, 2).run());
+        waitFor("return to manual grouping of sixteen", () -> state.sbin == 16 && plot().getSnapshot().stride() == 16);
+        assertEquals(1200, data.archive().total);
+    }
+
+    @Test public void pinchAndMenuShareTheMillionRowLimit() throws Exception {
+        openTimeGrid(750000);
+        screen.onActivity(a -> timePinch(false, .4f, .4f, .09f, 2).run());
+        waitFor("pinch capped at the menu maximum", () -> state.sbin == 1000000
+                && plot().getSnapshot().stride() == 1000000);
+        rowsCommand(R.string.spg_custom);
+        fields(1, edits -> assertEquals("1000000", edits.get(0).getText().toString()));
+        label(android.R.string.ok);
+        assertEquals(1200, data.archive().total);
+    }
+
+    @Test public void pinchAboveRecordingKeepsNearestEdgeThroughPreviewAndRelease() throws Exception {
+        openTimeGrid(2);
+        // Move the pivot down while shrinking, leaving empty space above the first row.
+        screen.onActivity(a -> timePinch(false, .40f, .68f, .09f, 2).run());
+        waitFor("first group below the empty margin", () -> plot().getSnapshot().stride() == 4
+                && plot().probeY(0) > .3f * plot().getHeight());
+        float[] edge = new float[1];
+        screen.onActivity(a -> {
+            AtomSpectraSpectrogramView view = plot();
+            assertNull(view.rowAt(.15f * view.getHeight()));
+            float top = edge[0] = view.probeY(0);
+            Runnable release = timePinch(false, .15f, .15f, .035f, 2);
+            float moving = SpectrogramZoomTest.projectedY(view, 0);
+            release.run();
+            assertEquals("first row jumped during pinch in the empty margin", top, moving, view.linePixels() + 1);
+        });
+        waitFor("coarser page still anchored below the margin", () -> plot().getSnapshot().stride() == 8
+                && Math.abs(plot().probeY(0) - edge[0]) <= plot().linePixels() + 1);
+    }
+
     @Test public void timeMenuZoomDetailAndResetPreserveExactExportAcrossRotation() throws Exception {
         open("First");
         select(false, "10:00:20", "10:00:40", 20, 39);
@@ -4142,6 +4397,74 @@ public class SpectrogramEndToEndTest {
         assertEquals(1, data.archive().snapshot().size());
         try (aswf8.AswfReader reader = aswf8.AswfReader.open(data.archive().tail().file.getPath())) {
             assertEquals(777, reader.readRow(0).counts[1023]);
+        }
+    }
+
+    @Test public void pickerShowsFirstVerifiedTextBeforeSlowNextDocument() throws Exception {
+        DocumentFile child = folder.createDirectory(prefix + "Folder");
+        assertNotNull(child);
+        DocumentFile gate = folder.createFile("text/plain", prefix + "Hold.txt");
+        assertNotNull(gate);
+        try {
+            for (String name : new String[]{"Available", "AvailableB", "Delayed"}) {
+                DocumentFile file = child.createFile("text/plain", name + ".txt");
+                assertNotNull(file);
+                try (OutputStream out = app.getContentResolver().openOutputStream(file.getUri(), "w")) {
+                    out.write(SpectrogramTestDocuments.legacyRecording(prefix + name, start));
+                }
+            }
+            button(R.id.spgOpen);
+            chooseFile("Folder");
+            waitOnWorker("delayed TXT read", () -> gate.length() == 1);
+            use("first verified TXT while another is pending", v -> v.getId() == R.id.pickerTitle
+                    && ((TextView) v).getText().toString().equals(prefix + "Available"),
+                    v -> assertTrue(v.getRootView().findViewById(R.id.pickerLoading).isShown()));
+            use("filter while reading", v -> v.getId() == R.id.pickerSearch,
+                    v -> ((EditText) v).setText(prefix + "AvailableB"));
+            use("matching TXT from incomplete batch", v -> v.getId() == R.id.pickerTitle
+                    && ((TextView) v).getText().toString().equals(prefix + "AvailableB"),
+                    v -> assertTrue(v.getRootView().findViewById(R.id.pickerLoading).isShown()));
+            use("clear filter", v -> v.getId() == R.id.pickerSearch, v -> ((EditText) v).setText(""));
+            assertTrue(gate.delete());
+            use("all TXT rows and parent", v -> v.getId() == R.id.pickerList && ((ListView) v).getCount() == 4,
+                    v -> {});
+            button(R.id.pickerCancel);
+        } finally {
+            if (gate.exists()) gate.delete();
+            for (DocumentFile item : child.listFiles()) assertTrue(item.delete());
+            assertTrue(child.delete());
+        }
+    }
+
+    @Test public void pickerHidesNativeSpectrumButKeepsLegacyRecordingWithSameHeader() throws Exception {
+        String stem = prefix + "Mixed";
+        Spectrum signal = new Spectrum(1024).setSpectrum(recordingCounts(0, 0)).setSpectrumTime(1)
+                .setSpectrumDate(start).setDeviceInfo("meter").updateComments().setSuffix(stem);
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        new SpectrumFileAS().addSpectrum(signal).saveSpectrumAndCloseStream(
+                new java.io.OutputStreamWriter(bytes, java.nio.charset.StandardCharsets.UTF_8), app);
+        // Both are FORMAT: 3. Only the time series continues after the baseline.
+        for (String suffix : new String[]{"Single", "Series"}) {
+            DocumentFile file = folder.createFile("text/plain", stem + suffix + ".txt");
+            assertNotNull(file);
+            try (OutputStream out = app.getContentResolver().openOutputStream(file.getUri(), "w")) {
+                bytes.writeTo(out);
+                if (suffix.equals("Series")) {
+                    String row = (start + 1000) + "\n0\n0\n1\n" + android.text.TextUtils.join("", java.util.Collections.nCopies(1023, "0\t")) + "7\n";
+                    out.write(row.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+        }
+        button(R.id.spgOpen);
+        use("mixed folder", v -> v.getId() == R.id.pickerSearch, v -> ((EditText) v).setText(stem));
+        use("finished listing the time series", v -> v.getId() == R.id.pickerList
+                && ((ListView) v).getCount() > 0 && !v.getRootView().findViewById(R.id.pickerLoading).isShown(),
+                v -> assertEquals("Standalone spectrum listed alongside the time series", 1, ((ListView) v).getCount()));
+        use("only the legacy recording", v -> v.getId() == R.id.pickerTitle, this::click);
+        button(R.id.pickerOpen);
+        waitFor("legacy row", () -> data.archive() != null && plot().getSnapshot().totalRows() == 1);
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(data.archive().tail().file.getPath())) {
+            assertEquals(7, reader.readRow(0).counts[1023]);
         }
     }
 
@@ -4635,6 +4958,47 @@ public class SpectrogramEndToEndTest {
             @Override public void drawText(String value, float x, float y, Paint paint) { labels.add(value); }
         });
         return labels;
+    }
+
+    private void checkOverlay(double signal, double reference) {
+        chooseCurve(SpectrogramComparison.Mode.OVERLAY);
+        curves(view -> assertTrue(view.performClick()));
+        String wanted = activity.getString(R.string.water_values, AtomSpectraSpectrogramPreviewView.formatTick(signal),
+                AtomSpectraSpectrogramPreviewView.formatTick(reference));
+        waitFor("exact overlay " + wanted, () -> previewLabels().stream().anyMatch(text -> text.contains(wanted)));
+    }
+
+    @Test public void reopenedExactSliceDoesNotQueueBehindAnotherRead() throws Exception {
+        open("First");
+        option(R.id.action_spectrogram_spectrum_bin);
+        fields(1, edits -> edits.get(0).setText("3"));
+        label(android.R.string.ok);
+        waitFor("grouped page", () -> plot().getSnapshot().stride() == 3 && activity.hasWindowFocus());
+        select(true, "10:00:02", "10:00:07", 2, 6);
+        select(false, "10:00:20", "10:00:40", 20, 39);
+        checkOverlay(30.5, 5);
+        java.lang.reflect.Field field = AtomSpectraSpectrogram.class.getDeclaredField("rangePreview");
+        field.setAccessible(true);
+        SpectrogramSelectionPreview preview = (SpectrogramSelectionPreview) field.get(activity);
+        button(R.id.buttonPreviewToggle);
+        waitFor("preview hidden", () -> !state.previewVisible);
+        CountDownLatch release = new CountDownLatch(1);
+        java.util.concurrent.Future<?> gate = preview.worker.submit(() -> release.await(30, TimeUnit.SECONDS));
+        try {
+            button(R.id.buttonPreviewToggle);
+            screen.onActivity(a -> {
+                assertTrue(state.previewVisible);
+                assertFalse("identical slice waited for the worker", preview.loading());
+                assertTrue(a.findViewById(R.id.buttonExportSpectrum).isEnabled());
+            });
+            checkOverlay(30.5, 5);
+            submitInterval(false, "10:00:40", "10:00:50");
+            waitFor("changed bounds require fresh data", () -> preview.loading()
+                    && !activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        } finally { release.countDown(); }
+        gate.get(5, TimeUnit.SECONDS);
+        waitFor("new slice", () -> !preview.loading() && plot().sliceFirst() == 40);
+        checkOverlay(45.5, 5);
     }
 
     @Test public void delayedPreviewKeepsLastCurvesAndExportsOnlyLatestInterval() throws Exception {
@@ -5230,6 +5594,119 @@ public class SpectrogramEndToEndTest {
 
     @Test public void absoluteWorkingDirectorySurvivesUpgradeAndRetriesPublicationFromSettings() throws Exception {
         retryInLocalFolder(false);
+    }
+
+    @Test public void directDocumentSurvivesLiveReadersResumeAndPickerReopen() throws Exception {
+        String title = prefix + "Direct";
+        assertTrue(prefs.edit().putString(SpectrogramName.PREFERENCE, title).commit());
+        java.util.concurrent.BlockingQueue<String> events = new java.util.concurrent.LinkedBlockingQueue<>();
+        AtomicReference<Exception> failure = new AtomicReference<>();
+        SpectrogramRecorder recorder = new SpectrogramRecorder(app, new SpectrogramRecorder.Listener() {
+            public void opened() { events.add("opened"); }
+            public void updated() { events.add("updated"); }
+            public void closed() { events.add("closed"); }
+            public void failed(Exception error) { failure.set(error); events.add("failed"); }
+        }, f -> Long.MAX_VALUE, aswf8.AswfWriter.WriterSession::write, SpectrogramTestDocuments.TREE::equals);
+        File key = null;
+        try {
+            for (int i = 0; i <= 257; i++) {
+                Spectrum sample = directSample(i);
+                recorder.frame(sample, "direct", 1, false, null, 0, null, SensitivityProfile.NANO8);
+                String event = events.poll(10, TimeUnit.SECONDS);
+                if (failure.get() != null) throw failure.get();
+                assertEquals(i == 0 ? "opened" : "updated", event);
+                if (i == 0) key = data.archive().tail().file;
+            }
+            assertTrue(SpectrogramDirect.document(key));
+            Uri target = SpectrogramDirect.target(app, key);
+            assertNotNull(target);
+            assertFalse(key.exists());
+            assertFalse(new File(new File(app.getFilesDir(), "spectrograms"), key.getName()).exists());
+            assertFalse(SpectrogramCatalog.localFiles(app).contains(key));
+            Uri probe = android.provider.DocumentsContract.buildDocumentUriUsingTree(target, key.getName() + ".probe");
+            try (android.os.ParcelFileDescriptor locked = app.getContentResolver().openFileDescriptor(probe, "r")) {
+                assertNotNull(locked);
+            }
+            try (SpectrogramReader reader = new SpectrogramReader(key, SpectrogramReader.version(key))) {
+                assertEquals(257, reader.rows);
+                assertFalse(reader.complete);
+                reader.scanRange(256, 257, row -> assertEquals(3, row.counts[5]));
+            }
+            SpectrogramMetadataCache.Document doc = SpectrogramMetadataCache.stat(app, target, null);
+            assertEquals(title, SpectrogramMetadataCache.read(app, doc, null).header.title);
+            Uri parent = android.provider.DocumentsContract.buildTreeDocumentUri(target.getAuthority(), "parent");
+            Uri alias = android.provider.DocumentsContract.buildDocumentUriUsingTree(parent,
+                    android.provider.DocumentsContract.getDocumentId(target));
+            assertNotEquals(target, alias);
+            assertEquals(key, SpectrogramDirect.selected(app, alias));
+            assertSame(SpectrogramDirect.active(target), SpectrogramDirect.active(alias));
+            assertThrows(java.io.IOException.class, () -> SpectrogramDirect.reserveRead(alias));
+            SpectrogramMetadataCache.Document other = new SpectrogramMetadataCache.Document(alias, doc.size, doc.modified);
+            assertEquals(title, SpectrogramMetadataCache.read(app, other, null).header.title);
+            File active = key;
+            java.util.concurrent.FutureTask<Long> cancelled = new java.util.concurrent.FutureTask<>(() -> {
+                Thread.currentThread().interrupt();
+                try (aswf8.AswfReader snapshot = SpectrogramDirect.read(active, true, false)) {
+                    return snapshot.readRow(255).counts[5];
+                }
+            });
+            new Thread(cancelled).start();
+            assertEquals(3L, (long) cancelled.get(10, TimeUnit.SECONDS));
+            // The provider runs in a different process, so this checks the actual kernel lock.
+            try (android.os.ParcelFileDescriptor locked = app.getContentResolver().openFileDescriptor(probe, "r")) {
+                assertNotNull(locked);
+            }
+            recorder.boundary(false, true);
+            assertEquals("closed", events.poll(10, TimeUnit.SECONDS));
+            assertTrue(SpectrogramCatalog.resumable(app, "direct").contains(key));
+            try (aswf8.AswfReader previous = SpectrogramDirect.read(key, false, false)) {
+                assertEquals(257, previous.rowCount());
+                assertThrows(java.io.IOException.class,
+                        () -> SpectrogramDirect.acquire(app, active, target, false));
+            }
+            recorder.requestResume(key);
+            for (int i = 257; i <= 258; i++) {
+                recorder.frame(directSample(i), "direct", 1, false, null, 0, null, SensitivityProfile.NANO8);
+                String event = events.poll(10, TimeUnit.SECONDS);
+                if (failure.get() != null) throw failure.get();
+                assertEquals(i == 257 ? "opened" : "updated", event);
+            }
+            recorder.boundary(false, true);
+            assertEquals("closed", events.poll(10, TimeUnit.SECONDS));
+            assertNull(failure.get());
+            assertEquals(target, SpectrogramDirect.target(app, data.archive().tail().file));
+            assertFalse(SpectrogramDirect.interrupted(app, key));
+            data.clear();
+            button(R.id.spgOpen);
+            chooseFile("Direct");
+            button(R.id.pickerOpen);
+            waitFor("reopened same direct recording", () -> data.archive() != null
+                    && plot().getSnapshot().totalRows() == 258);
+            assertEquals(key, data.archive().tail().file);
+            assertFalse(data.archive().tail().owned);
+            try (aswf8.AswfReader reader = SpectrogramDirect.read(key, false, false)) {
+                assertTrue(reader.isComplete());
+                assertEquals(3, reader.readRow(257).counts[5]);
+            }
+        } finally {
+            CountDownLatch stopped = new CountDownLatch(1);
+            recorder.shutdown(stopped::countDown);
+            assertTrue(stopped.await(10, TimeUnit.SECONDS));
+            if (key != null && key.getName().startsWith(title)) {
+                String name = key.getName(), series = SpectrogramCatalog.id(app, key);
+                if (series != null) app.getSharedPreferences("aswf-series", 0).edit().remove(series).commit();
+                app.getSharedPreferences("aswf-direct", 0).edit().remove(name).remove("id/" + name)
+                        .remove("writing/" + name).commit();
+                app.getSharedPreferences("aswf-native", 0).edit().remove(name).commit();
+            }
+        }
+    }
+
+    private Spectrum directSample(int i) {
+        long[] counts = new long[1024];
+        counts[5] = 100 + 3L * i;
+        return new Spectrum(1024).setSpectrum(counts).setSpectrumTime(i)
+                .setSpectrumDate(start + 1000L * i).setDeviceInfo("Direct");
     }
 
     @Test public void fileUriWorkingDirectoryKeepsTheOccupiedRecordingAndReopensTheRetriedCopy() throws Exception {
@@ -6421,6 +6898,9 @@ public class SpectrogramEndToEndTest {
         String stem = prefix + "City-2026-11-28_17-48-04";
         DocumentFile text = folder.createFile("text/plain", stem + ".txt");
         assertNotNull(text);
+        try (OutputStream out = app.getContentResolver().openOutputStream(text.getUri(), "w")) {
+            out.write(SpectrogramTestDocuments.legacyRecording(prefix + "City", start));
+        }
         button(R.id.spgOpen);
         use("filter to TXT", v -> v.getId() == R.id.pickerSearch, v -> ((EditText) v).setText(stem));
         chooseFile("City");

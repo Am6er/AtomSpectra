@@ -1,10 +1,11 @@
 # Регрессионные сценарии спектрограмм
 
-Проверяемая версия истории — `aswfv8` до `344c157` включительно. У ветки 25 коммитов
-после `e2b29c7`, всего в её истории 470 коммитов. Указаны коммиты, в которых
+Проверяемая версия истории — `aswfv8` до `195a6be` включительно. У ветки 26 коммитов
+после `e2b29c7`, всего в её истории 471 коммит. Указаны коммиты, в которых
 появился или менялся проверяемый контракт. Включены исправления предшествующего
 просмотрщика, если функция осталась в новой версии. Тесты SRS относятся к
 экспорту основного спектра, их результаты учитываются в общем прогоне JVM.
+Для замечаний от 28.12.2026 указан `195a6be`, на котором проверяли поведение до исправлений.
 Коммитам с документацией отдельный тест не требуется.
 
 ## Запуск
@@ -144,6 +145,13 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | 6713cab | Задержка внешнего хранилища и объединение снимков не подменяют контрольные точки | AswfLiveImageTest.delayedAndCoalescedCopiesUseCapturedSlots |
 | 6713cab | Подмена опубликованного документа сохраняет локальную копию для повтора | SpectrogramStorageTest.replacedDocumentBeforeReleaseMakesLocalFileVisibleAndRetryable |
 | 6713cab | Сбой проверки или старый флаг не дают права на удаление | SpectrogramStorageTest.failedVerificationAndLegacyFlagNeverAuthorizeDeletion |
+| 195a6be | Прямая запись по абсолютному пути и file URI, коллизия имени, продолжение того же файла без внутреннего дубля | SpectrogramDirectTest.absolutePathRecordsDirectlyAndResumesSameFile, SpectrogramDirectTest.fileUriRecordsDirectlyAndResumesSameFile |
+| 195a6be | Только основное локальное хранилище системного провайдера подходит для прямой записи через SAF | SpectrogramDirectTest.onlyPrimarySystemTreeIsEligibleForDirectDocuments |
+| 195a6be | Продолжение после подмены не меняет чужую запись или повреждённый файл | SpectrogramDirectTest.resumeRejectsReplacedInvalidFileWithoutChangingEitherVersion, SpectrogramDirectTest.resumeRejectsReplacedForeignRecordingWithoutChangingEitherVersion |
+| 195a6be | Переименование с подменой и усечение останавливают запись без дописывания в подменённый или обрезанный файл | SpectrogramDirectTest.renamedActiveFileStopsWithoutWritingIntoReplacement, SpectrogramDirectTest.truncatedFileCannotBeExtendedWithAnUnverifiedGap |
+| 195a6be | После неопределённой записи в рабочую папку восстановление на копии сохраняет все байты оригинала | SpectrogramDirectTest.interruptedDirectRecordingRecoversOnCopyAndPreservesSource |
+| 195a6be | Прямая запись в документ, чтение через две папки SAF с проверкой блокировки из другого процесса, отмена чтения, продолжение и открытие той же записи из списка | SpectrogramEndToEndTest.directDocumentSurvivesLiveReadersResumeAndPickerReopen |
+| 195a6be | Независимые позиции при чтении и записи через каналы, граница блока из 256 строк, защита занятого назначения и продолжение | aswf.LiveArchiveTest.documentReadersLeaveWriterPositionAndResumeInPlace, aswf8.LiveArchiveTest.documentReadersLeaveWriterPositionAndResumeInPlace |
 | 3917048, 7adefe6 | Закрытие остатка и разделение в полночь без повтора импульсов | SpectrogramDeviceTest.recorderCommitsRemainderOnceAndRotatesAtMidnight |
 | 99c890e, 124311a | Отказ записи последней строки оставляет проверенный префикс и одну ошибку | SpectrogramRecordingRegressionTest.fullDiskOnFinalFlushCompletesPreviouslyWrittenPrefixOnce |
 | 124311a | Откат системного времени сохраняет дельту и отмечает разрыв | SpectrogramRecordingRegressionTest.clockRollbackPreservesDeltaAndMarksGap |
@@ -276,12 +284,42 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | d317e8a | Нулевое время целого блока и устаревшие атрибуты файла требуют точного чтения исходных строк | SpectrogramBlockSumsTest.emptyExposureBlockAndStaleIndexFallBackToOriginalRows |
 | 7adefe6 | Проценты экспорта заданного интервала, отмена, нулевая экспозиция и смена калибровки | SpectrogramDeviceTest.exportProgressAndErrorsUseTheExactRequestedRows |
 | d317e8a | Отмена, частичный хвост и нулевая длительность на границах блока | SpectrogramBlockSumsTest.exactEdgesPartialTailZeroTimeAndCancellation |
+| 195a6be | Для длинных краёв среза вычитание короткого остатка сохраняет исходные каналы, беззнаковое время, калибровку и границы. При нулевой длительности на срезе используется прямое чтение | SpectrogramBlockSumsTest.mostlySelectedEdgesUseExactComplementsWithoutChangingCachedBlocks |
+| 195a6be | Замена ASWF с теми же размером и датой исключает сочетание старой суммы блока и нового края | SpectrogramDeviceTest.replacedRecordingCannotMixCachedBlocksAndNewEdges |
 | d317e8a | Смена мест среза и фона, повторное чтение и независимость диапазона графика | SpectrogramSelectionSumsTest.previewAndBandShareExactIntervalsIndependently, SpectrogramSelectionSumsTest.matchingOrExchangedIntervalsNeedNoDuplicateReads |
 | d317e8a | Запрет устаревших результатов после ошибки, отмены и повторного открытия | SpectrogramScanTest.stalePrefixAfterFailedCacheExtensionIsRejectedBeforeDelivery, SpectrogramSelectionSumsTest.reopenedRecordingDoesNotReuseCatalogId, SpectrogramSelectionSumsTest.cancelledAndFailedReadsNeverReplaceCompletedSums |
 | 54053b8 | Одинаковые границы групп, обратный срез и неподвижная противоположная ручка | SpectrogramOverviewTest.peakHitAndHandleDragKeepExactOppositeEndpoint, SpectrogramRangeTest.allBinsUseSameBoundaries, SpectrogramSliceTest.reverseAndCrossAnchorIncludesBothBins |
 | 0590900 | Два независимых спектра и многострочное имя прибора при повторном чтении | SpectrogramDeviceTest.multilineDeviceInSelectionRoundTripsThroughNativeSpectrum, SpectrogramScreenTest.sliceAndBackgroundRoundTripAsIndependentNativeSpectra |
 | a9bcba6, 364d3c5, 1ec33cf | После вытеснения обеих границ видимый снимок сохраняет прежние суммы, калибровку и номера строк файла | SpectrogramArchiveRegressionTest.visibleSnapshotKeepsItsGridCountsAndFileOffsetsAfterLiveEviction |
 | 54053b8 | Отмена меню фона и очистка фона сохраняют выбранный срез | SpectrogramEventsTest.backgroundMenuKeepsSliceOnCancelAndClear |
+
+## Замечания от 28.12.2026
+
+| История | Сценарий | Тесты |
+| --- | --- | --- |
+| 195a6be | После базового спектра пустые строки не образуют временной ряд. Первая полная строка возвращает исходные счётчики | AtomTxtConverterTest.onlyTimedRowsAfterTheBaselineIdentifyALegacyRecording |
+| 195a6be | Список подтверждает первую полную временную строку TXT без чтения всей серии и сохраняет результат в кэше | SpectrogramMetadataTest.standaloneBaselineIsNotARecordingAndOnlyFirstCompleteRowIsNeeded, SpectrogramMetadataCacheTest.cachePreservesWhetherTextContainsTimeRows |
+| 195a6be | Жест на пустом месте ниже записи удерживает её нижний край. Новая строка получает ту же высоту, что и предыдущая | SpectrogramZoomTest.manualGroupingLeavesRoomForIncomingRowsAtNativePitch |
+| 195a6be | Полный выход из меню во время записи после подтверждения закрывает экран, завершает запись и снимает уведомление службы без повторного появления | SpectrogramStartupTest.exitCompletelyWhileRecordingRemovesTheServiceNotification |
+| 195a6be | При немедленном запуске до завершения записи экран дожидается новой службы с работающей очередью ввода | SpectrogramStartupTest.immediateRelaunchWaitsForClosingRecorderAndBindsFreshService |
+| 195a6be | При отказе SAF во время обновления недоступный TXT снимается с выбора, оставшийся ASWF можно открыть | SpectrogramMetadataCacheTest.unreadableCheckedTextDoesNotBlockTheRemainingSelection |
+| 195a6be | В одной папке два TXT с одинаковым началом FORMAT 3. Список скрывает одиночный спектр и открывает спектрограмму с одной временной строкой | SpectrogramEndToEndTest.pickerHidesNativeSpectrumButKeepsLegacyRecordingWithSameHeader |
+| 195a6be | Первый проверенный TXT, подходящий под запрос по имени или заголовку, выдаётся без ожидания пакета | SpectrogramPickerTest.firstMatchingVerifiedTextBypassesBatchDelay |
+| 195a6be | Пока чтение очередного TXT задержано, видна первая подтверждённая спектрограмма и работает поиск по остальным проверенным TXT | SpectrogramEndToEndTest.pickerShowsFirstVerifiedTextBeforeSlowNextDocument |
+| 195a6be | На коротком файле разведение пальцев при ×1 увеличивает высоту исходных строк и сохраняет строку под пальцами | SpectrogramEndToEndTest.shortFileStretchesWithoutRegroupingRawRows |
+| 195a6be | На длинном файле при ×1 строки увеличиваются во время жеста и после него. Экспорт выделения сохраняет каналы, время и калибровку | SpectrogramEndToEndTest.longFileStretchesBeyondDetailAndExportsOriginalRows |
+| 195a6be | После выбора узкого интервала и сжатия до обычной высоты на длинной записи можно снова растянуть исходные строки | SpectrogramEndToEndTest.longFileCanStretchAgainAfterIntervalReturnsToNativePitch |
+| 195a6be | Повторный щипок на пустом месте над записью сохраняет положение первой строки в предпросмотре и после загрузки страницы | SpectrogramEndToEndTest.pinchAboveRecordingKeepsNearestEdgeThroughPreviewAndRelease |
+| 195a6be | Когда все 1200 строк видны, щипок меняет группировку с ×4 на ×8, сохраняя оба конца записи | SpectrogramEndToEndTest.fullOverviewCanBeCompressedBeyondFitByPinch |
+| 195a6be | После выбора ×16 в меню можно развести пальцы до ×8 и свести обратно до ×16 | SpectrogramEndToEndTest.manualCoarseGroupingIsReachableAgainWithFingers |
+| 195a6be | При сжатии от ×750 000 группировка ограничивается миллионом строк, в меню показан тот же предел | SpectrogramEndToEndTest.pinchAndMenuShareTheMillionRowLimit |
+| 195a6be | При увеличении длинной живой записи остаётся одна исходная строка в группе, её высота растёт с сохранением фокуса | SpectrogramZoomTest.longLivePinchStretchesRawRowsAtTheTail |
+| 195a6be | На короткой живой записи первый обратный жест восстанавливает обычную высоту строк, следующий увеличивает группировку | SpectrogramZoomTest.shortLivePinchGroupsOnlyAfterReturningToNativePitch |
+| 195a6be | После растяжения до загрузки ×1 и обратного жеста на готовой странице видны все 300 строк и часть следующей. Дальнейшее сжатие группирует строки попарно | SpectrogramEndToEndTest.reverseAfterPendingSpreadRestoresEvenAPartialBottomLine |
+| 195a6be | При нажатии на палитру, шкалу, значения ячеек и разовую подгонку нет сплошной жёлтой заливки. Выбранная палитра применяется | SpectrogramEndToEndTest.pressedDisplayChoicesDoNotFlashYellowBehindText |
+| 195a6be | Третий щипок до загрузки страницы ×1 увеличивает высоту строк уже в предпросмотре. После загрузки сохраняются ×1 и цветовая шкала | SpectrogramNavigationTest.openFittedZoomAndReachPartialLastGroup |
+| 195a6be | Точная страница ×1 приходит между движением и отпусканием пальцев. Строка под пальцами и высота сохраняются | SpectrogramEndToEndTest.rawPageArrivingDuringSpreadKeepsThePivotAndRowHeight |
+| 195a6be | Растяжение до готовности ×1 во второй части записи учитывает полосу паузы | SpectrogramEndToEndTest.pendingRawSpreadInSecondPartSkipsPauseBand |
 
 ## P0. Запись, продолжение и восстановление
 
@@ -359,6 +397,7 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | 60bd9a0 | При обрыве G64 проверяется возможность упаковки двух каналов без длины полей, с её младшим байтом и с обоими байтами, включая границу 65535 байт | aswf.CodecRecoveryBoundaryTest.tornGroupChecksBothBytesOfLargeFieldLengthAgainstPossibleTwoChannelEncodings, aswf8.CodecRecoveryBoundaryTest.tornGroupChecksBothBytesOfLargeFieldLengthAgainstPossibleTwoChannelEncodings |
 | 6713cab | Абсолютный путь из прежних настроек отображается в настройках. Повторная публикация в занятую папку сохраняет обе записи и открывает новую | SpectrogramEndToEndTest.absoluteWorkingDirectorySurvivesUpgradeAndRetriesPublicationFromSettings |
 | 6713cab | Повторная публикация по локальному URI сохраняет байты занятого файла, открывается именно новая копия | SpectrogramEndToEndTest.fileUriWorkingDirectoryKeepsTheOccupiedRecordingAndReopensTheRetriedCopy |
+| 195a6be | Большой документ с известной длиной резервирует место при поддержке файловой системой. Проверены отмена, точная копия и усечение источника после резервирования | SpectrogramStorageTest.largeDocumentReservesSpaceAndChecksActualBytesBeforePublication |
 | 6713cab | Укороченный во время копирования документ не оставляет частичный файл импорта | SpectrogramStorageTest.shortenedInputCannotLeaveAPartialImport |
 | 6713cab | Локальный URI декодируется однократно, буквальный путь сохраняется. Резервирование учитывает регистр при коллизиях и отклоняет недопустимые пути | SpectrogramStorageTest.localTargetsDecodeOnlyUrisReserveNamesAndRejectInvalidLocations |
 | 6713cab | Изменение размера или содержимого частной записи и ссылка на неё саму в подтверждении сохраняют обе копии и требуют повторной публикации | SpectrogramStorageTest.changedPrivateRecordingOrSelfReferencingReceiptCannotAuthorizeCleanup |
@@ -402,7 +441,7 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | 7adefe6 | Ошибка второго файла и отмена импорта TXT оставляют источник и каталог без изменений, завершение приходит один раз | SpectrogramDeviceTest.failedLegacyConversionLeavesArchiveAndStagingUntouched, SpectrogramDeviceTest.cancelledLegacyImportNeverPublishesItsStagedConversion |
 | 60bd9a0 | Занятый путь исправленной копии не позволяет заменить запись или изменить серию и временный файл | SpectrogramPublicationRetryTest.existingRecoveredTargetRefusesReplacementAndPreservesDiskFiles |
 | d317e8a | Отмена чтения и повреждение части не оставляют ложных данных при повторном запросе. Суммы по блокам и прямое чтение отвергают неверные границы до изменения результата | SpectrogramArchiveRegressionTest.cancelledWindowReadLeavesOutputEmptyAndDoesNotPoisonTheLoader, SpectrogramArchiveRegressionTest.invalidAggregationBoundsFailBeforeChangingTheAccumulator, SpectrogramArchiveRegressionTest.damagedArchivePartIsNotPublishedAndCannotSeedAPartialWindow |
-| d317e8a, 60bd9a0 | Очистка кэша во время чтения блоков и повторное открытие по тому же пути не возвращают старые счётчики при совпадении размера, даты и поколения файла | SpectrogramWindowLoaderTest.inFlightReadCannotRepopulateClearedCacheAfterArchiveSwitch, SpectrogramWindowLoaderTest.reopenedPartDoesNotReuseBlocksWithIdenticalFileAttributes |
+| d317e8a, 60bd9a0 | При совпадении размера, даты и поколения файла старый ключ по-прежнему находит оба блока в кэше. Повторное открытие по тому же пути и очистка во время чтения исключают возврат старых счётчиков | SpectrogramWindowLoaderTest.inFlightReadCannotRepopulateClearedCacheAfterArchiveSwitch, SpectrogramWindowLoaderTest.reopenedPartDoesNotReuseBlocksWithIdenticalFileAttributes |
 | 60bd9a0, 6713cab | Повторная публикация пропускает незавершённую часть. После перезапуска сохраняются исходник и нужные записи каталога, замена последней части требует единственного владельца | SpectrogramInterruptedPublicationTest.interruptedVerificationPublishesCompletedRecordingAndRetryKeepsUnfinishedTail, SpectrogramInterruptedPublicationTest.coldStartCompletesPendingRenameKeepsDetachedOriginalAndPrunesOnlyStaleKeys, SpectrogramInterruptedPublicationTest.replaceTailRefusesForeignOrAmbiguousSeriesAndCommitsOnlyUnchangedHistory |
 | 124311a | Закрытие файла через меню очищает выбор. Подтверждение устаревшей команды из открытого меню сохраняет подменившую запись | SpectrogramSessionTest.offlineArchiveOptionsMenuClosesViewAndClearsState, SpectrogramSessionTest.staleCloseConfirmationDoesNotClearArchiveReplacedWhileSheetWasOpen |
 | 124311a, f43bafe | Полная очередь однократно сообщает об отказе и сохраняет непрерывную часть при смене интервала, откате часов, сбросе счётчиков или новой калибровке | SpectrogramQueueRegressionTest.fullQueueRejectsIntervalChange, SpectrogramQueueRegressionTest.fullQueueRejectsClockRollback, SpectrogramQueueRegressionTest.fullQueueRejectsCounterReset, SpectrogramQueueRegressionTest.fullQueueRejectsRecalibration |
@@ -445,6 +484,7 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | 124311a | Переход к последней строке, сокращение буфера при нехватке памяти, возврат к началу, поступление новой строки и экспорт среза через границу вытеснения | SpectrogramEndToEndTest.memoryPressureTrimsTheLiveTailButKeepsEarlierRowsSelectableAndExportable |
 | 124311a | Команда из старого меню сохраняет три части. Повторное закрытие переносит фон в новую часть, убирает пересекающий границу срез и позволяет продолжать запись | SpectrogramEndToEndTest.staleCloseCannotRemoveANewerPartAndFreshCloseRebasesItsBackground |
 | 6713cab | При повторной публикации занятый документ сохраняется побайтно, незаписанный оригинал остаётся в очереди до успешной попытки с новым именем | SpectrogramEndToEndTest.retryRefusesOccupiedDestinationAndSavesToANewFile |
+| 195a6be | Повторное открытие тех же сигнала и фона не ждёт занятую очередь чтения, смена границ блокирует экспорт до готовности | SpectrogramEndToEndTest.reopenedExactSliceDoesNotQueueBehindAnotherRead |
 | d317e8a | При задержке чтения видны прежние кривые, экспорт заблокирован до пересчёта и сохраняет последний выбранный интервал | SpectrogramEndToEndTest.delayedPreviewKeepsLastCurvesAndExportsOnlyLatestInterval |
 | 54053b8 | Смена калибровки внутри среза и фона, отказ от вычитания и восстановление после выбора совместимого фона | SpectrogramEndToEndTest.mixedCalibrationRejectsDifferenceAndRecoversAfterReselection |
 | 6713cab | Повторная публикация из настроек пропускает некорректную запись очереди и отделяет повреждённую копию от проверенной записи | SpectrogramEndToEndTest.retryFromSettingsSeparatesDamagedBackupFromVerifiedRecording |

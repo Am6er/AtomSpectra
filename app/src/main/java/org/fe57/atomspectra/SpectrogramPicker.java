@@ -75,7 +75,7 @@ final class SpectrogramPicker {
         final Uri uri, key;
         final Document document;
         SpectrogramName parsed;
-        boolean resolved;
+        boolean resolved, timedRows;
         Entry(Uri tree, String id, String name, boolean directory, boolean device, long modified, long size) {
             this.id = id;
             this.name = name;
@@ -91,12 +91,19 @@ final class SpectrogramPicker {
 
         boolean resolve(SpectrogramMetadata header, long modified) {
             SpectrogramName previous = parsed;
+            boolean wasListed = listed();
             // A retry can observe a newer provider timestamp than the directory listing.
             SpectrogramName base = modified > 0 && modified != document.modified
                     ? SpectrogramName.parse(name, modified) : parsed;
             parsed = base.forList(header);
             resolved = true;
-            return previous.time != parsed.time || !previous.title.equals(parsed.title);
+            timedRows = header.format == 3 && header.timedRows;
+            return wasListed != listed() || listed() &&
+                    (previous.time != parsed.time || !previous.title.equals(parsed.title));
+        }
+
+        boolean listed() {
+            return directory || !name.toLowerCase(Locale.ROOT).endsWith(".txt") || resolved && timedRows;
         }
     }
 
@@ -109,13 +116,13 @@ final class SpectrogramPicker {
     private final ExecutorService headers = Executors.newFixedThreadPool(2);
     private final ExecutorService previews = Executors.newSingleThreadExecutor();
     private final ArrayList<Entry> entries = new ArrayList<>(), visible = new ArrayList<>();
-    private String query = "";
+    private volatile String query = "";
     private Uri tree;
     private Dialog dialog;
     private Future<?> task, previewTask;
     private CancellationSignal signal;
     private int generation, previewGeneration, sort;
-    private boolean destroyed, choosing, active = true;
+    private boolean destroyed, choosing, enumerating, active = true;
     private EditText search;
     private AlertDialog details, sortDialog;
     private boolean compact;
@@ -127,6 +134,9 @@ final class SpectrogramPicker {
     private List<String> previewNames;
     private View loading;
     private boolean touching, scrolling, pendingFilter, finishedReading;
+    // Directory and header results can join the next frame even when Android
+    // has already scheduled a traversal for the dialog or the loading spinner.
+    private final Handler results = androidx.core.os.HandlerCompat.createAsync(Looper.getMainLooper());
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable reload = () -> display(false, true);
     private ContentObserver observer;
@@ -312,21 +322,6 @@ final class SpectrogramPicker {
 
     private void display(boolean force, boolean keepPosition) {
         if (destroyed || tree == null || path.isEmpty()) return;
-        ensureDialog();
-        // show() also makes a previously hidden window visible after returning from SAF.
-        dialog.show();
-        if (!query.contentEquals(search.getText())) search.setText(query);
-        updateHeader();
-        if (!keepPosition) {
-            entries.clear();
-            filter();
-            empty.setText(R.string.spg_ui_reading_folder);
-        }
-        finishedReading = false;
-        loading.setVisibility(View.VISIBLE);
-        // A provider notification can occupy a proposed TXT destination without
-        // changing the checked documents. Native selections have no derived names.
-        if (!keepPosition || force || hasTextSelection()) updateSelection();
         cancelQuery(keepPosition);
         final int request = generation;
         final Uri currentTree = tree;
@@ -389,7 +384,7 @@ final class SpectrogramPicker {
             }
             final Uri watch = notifications;
             final boolean error = failed;
-            activity.runOnUiThread(() -> {
+            results.post(() -> {
                 if (destroyed || !active || choosing || request != generation) return;
                 if (error && !Uri.EMPTY.equals(currentTree)) {
                     Toast.makeText(activity, R.string.spg_picker_unavailable, Toast.LENGTH_LONG).show();
@@ -400,10 +395,17 @@ final class SpectrogramPicker {
                     dialog.dismiss();
                     chooseTree();
                 } else {
+                    enumerating = false;
                     entries.clear();
                     entries.addAll(result);
-                    if (refreshSelectedNames()) updateSelection();
-                    if (keepPosition) refreshRows(); else filter();
+                    refreshSelectedNames();
+                    updateSelection();
+                    // display() already cleared the list when navigating. If all
+                    // entries still need TXT confirmation, there is nothing new
+                    // to publish until the first header arrives.
+                    boolean hasListed = false;
+                    for (Entry entry : entries) if (entry.listed()) { hasListed = true; break; }
+                    if (keepPosition) refreshRows(); else if (hasListed) filter();
                     if (watch != null) observe(watch);
                     // The visible rows may still belong to an earlier snapshot during a gesture.
                     Map<Uri, Entry> missing = new LinkedHashMap<>();
@@ -412,21 +414,49 @@ final class SpectrogramPicker {
                         finishReading();
                         return;
                     }
-                    list.post(() -> {
-                        if (cancellation.isCanceled()) return;
-                        List<Entry> work = new ArrayList<>();
-                        int first = Math.max(0, list.getFirstVisiblePosition());
-                        for (int i = first; i < visible.size(); i++) {
-                            Entry item = visible.get(i);
-                            Entry current = item == null ? null : missing.remove(item.key);
-                            if (current != null) work.add(current);
+                    List<Entry> work = new ArrayList<>();
+                    int first = Math.max(0, list.getFirstVisiblePosition());
+                    for (int i = first; i < visible.size(); i++) {
+                        Entry item = visible.get(i);
+                        Entry current = item == null ? null : missing.remove(item.key);
+                        if (current != null) work.add(current);
+                    }
+                    // Prioritize names matching the current search. Titles are
+                    // unknown until read, so retain every other candidate too.
+                    String needle = query.trim().toLowerCase(Locale.ROOT);
+                    if (!needle.isEmpty()) {
+                        java.util.Iterator<Entry> it = missing.values().iterator();
+                        while (it.hasNext()) {
+                            Entry entry = it.next();
+                            if (entry.name.toLowerCase(Locale.ROOT).contains(needle)) {
+                                work.add(entry);
+                                it.remove();
+                            }
                         }
-                        work.addAll(missing.values());
-                        task = headers.submit(() -> fill(work, cancellation));
-                    });
+                    }
+                    work.addAll(missing.values());
+                    task = headers.submit(() -> fill(work, cancellation));
                 }
             });
         });
+        // Enumerate in parallel with dialog inflation. The posted results run
+        // on this same UI thread, after all controls have been initialized.
+        ensureDialog();
+        // show() also makes a previously hidden window visible after returning from SAF.
+        dialog.show();
+        if (!query.contentEquals(search.getText())) search.setText(query);
+        updateHeader();
+        if (!keepPosition) {
+            entries.clear();
+            filter();
+            empty.setText(R.string.spg_ui_reading_folder);
+        }
+        finishedReading = false;
+        enumerating = true;
+        loading.setVisibility(View.VISIBLE);
+        // A provider notification can occupy a proposed TXT destination without
+        // changing the checked documents. Native selections have no derived names.
+        if (!keepPosition || force || hasTextSelection()) updateSelection();
     }
 
     private void observe(Uri uri) {
@@ -444,36 +474,99 @@ final class SpectrogramPicker {
         } catch (RuntimeException ignored) { /* Optional, always enumerate again on open. */ }
     }
 
-    private void fill(List<Entry> work, CancellationSignal cancellation) {
-        Map<Entry, Update> batch = new LinkedHashMap<>();
-        long last = SystemClock.uptimeMillis();
-        for (int i = 0; i < work.size(); i++) {
+    // Worker-owned, scoped to a single directory. A nonmatching header
+    // must not use up the immediate delivery for the current search.
+    static final class FirstText {
+        private String deliveredQuery;
+
+        boolean deliverNow(String search, String name, SpectrogramMetadata header) {
+            if (!header.timedRows || search.equals(deliveredQuery)
+                    || !matchesQuery(name, header.title, search.trim().toLowerCase(Locale.ROOT))) return false;
+            deliveredQuery = search;
+            return true;
+        }
+    }
+
+    // One queue per directory request. A timer delivers even an incomplete
+    // batch if the provider blocks on the next document.
+    private final class Headers implements Runnable {
+        final CancellationSignal cancellation;
+        private Map<Entry, Update> pending = new LinkedHashMap<>();
+        private final FirstText first = new FirstText();
+
+        Headers(CancellationSignal cancellation) { this.cancellation = cancellation; }
+
+        synchronized void add(Entry entry, Update update) {
+            pending.put(entry, update);
+            if (first.deliverNow(query, entry.name, update.header)) {
+                results.removeCallbacks(this);
+                results.post(this);
+            } else if (pending.size() == 1) results.postDelayed(this, 120);
+        }
+
+        @Override public void run() {
             if (cancellation.isCanceled()) return;
-            Entry entry = work.get(i);
+            Map<Entry, Update> changes;
+            synchronized (this) {
+                if (pending.isEmpty()) return;
+                changes = pending;
+                pending = new LinkedHashMap<>();
+            }
+            boolean changed = false;
+            boolean wasReady = selectionReady();
+            String needle = query.trim().toLowerCase(Locale.ROOT);
+            for (Map.Entry<Entry, Update> change : changes.entrySet()) {
+                Update result = change.getValue();
+                Entry item = change.getKey();
+                boolean matched = item.listed() && matchesQuery(item, needle);
+                boolean updated = item.resolve(result.header, result.file.modified);
+                changed |= updated && (matched || item.listed() && matchesQuery(item, needle));
+            }
+            if (refreshSelectedNames() || wasReady != selectionReady()) updateSelection();
+            if (changed) refreshRows();
+        }
+    }
+
+    private void fill(List<Entry> work, CancellationSignal cancellation) {
+        Headers updates = new Headers(cancellation);
+        List<Update> cacheBatch = new ArrayList<>();
+        long last = SystemClock.uptimeMillis();
+        for (Entry entry : work) {
+            if (cancellation.isCanceled()) return;
             Update update = SpectrogramMetadataCache.read(activity, entry.document, cancellation);
             if (cancellation.isCanceled()) return;
-            if (update != null) batch.put(entry, update);
-            boolean finished = i == work.size() - 1;
-            if (!finished && batch.size() < 64 && SystemClock.uptimeMillis() - last < 120) continue;
-            Map<Entry, Update> changes = batch;
-            batch = new LinkedHashMap<>();
-            SpectrogramMetadataCache.store(activity, new ArrayList<>(changes.values()), cancellation);
-            main.post(() -> {
-                if (cancellation.isCanceled()) return;
-                boolean changed = false;
-                for (Map.Entry<Entry, Update> change : changes.entrySet()) {
-                    Update result = change.getValue();
-                    changed |= change.getKey().resolve(result.header, result.file.modified);
-                }
-                if (changed) refreshRows();
-                if (finished) finishReading();
-            });
-            last = SystemClock.uptimeMillis();
+            if (update != null) {
+                updates.add(entry, update);
+                cacheBatch.add(update);
+            }
+            if (cacheBatch.size() >= 64 || SystemClock.uptimeMillis() - last >= 120) {
+                SpectrogramMetadataCache.store(activity, cacheBatch, cancellation);
+                cacheBatch.clear();
+                last = SystemClock.uptimeMillis();
+            }
         }
+        // Keep the first visible result independent of SQLite latency, but
+        // signal completion only once the final cache transaction is finished.
+        results.removeCallbacks(updates);
+        results.post(updates);
+        SpectrogramMetadataCache.store(activity, cacheBatch, cancellation);
+        results.post(() -> {
+            if (!cancellation.isCanceled()) finishReading();
+        });
     }
 
     private void finishReading() {
         finishedReading = true;
+        // A provider may list a selected TXT but fail to open it. Do not leave
+        // an invisible check mark blocking the other files after a refresh.
+        boolean removed = false;
+        for (Entry entry : entries) {
+            if (!entry.resolved && !entry.listed() && selected.remove(entry.key) != null) removed = true;
+        }
+        if (removed) {
+            updateSelection();
+            Toast.makeText(activity, R.string.spg_picker_unreadable_selection, Toast.LENGTH_LONG).show();
+        }
         if (!pendingFilter) {
             loading.setVisibility(View.GONE);
             if (visible.isEmpty()) showEmpty();
@@ -609,6 +702,15 @@ final class SpectrogramPicker {
         filter(false);
     }
 
+    private boolean matchesQuery(Entry entry, String needle) {
+        return matchesQuery(entry.name, entry.directory ? "" : entry.parsed.title, needle);
+    }
+
+    private static boolean matchesQuery(String name, String title, String needle) {
+        return needle.isEmpty() || name.toLowerCase(Locale.ROOT).contains(needle)
+                || title.toLowerCase(Locale.ROOT).contains(needle);
+    }
+
     private void filter(boolean preserve) {
         if (rows == null) return;
         View top = preserve ? list.getChildAt(0) : null;
@@ -618,8 +720,8 @@ final class SpectrogramPicker {
         String needle = query.trim().toLowerCase(Locale.ROOT);
         visible.clear();
         for (Entry e : entries) {
-            if (e.name.toLowerCase(Locale.ROOT).contains(needle)
-                    || (!e.directory && e.parsed.title.toLowerCase(Locale.ROOT).contains(needle))) visible.add(e);
+            if (!e.listed()) continue;
+            if (matchesQuery(e, needle)) visible.add(e);
         }
         Collections.sort(visible, (a, b) -> {
             if (a.directory != b.directory) return a.directory ? -1 : 1;
@@ -654,6 +756,15 @@ final class SpectrogramPicker {
     }
 
     private void choose(Entry e) {
+        // A row may remain on screen until a gesture ends after a refresh.
+        if (e != null && !e.directory) {
+            for (Entry current : entries) if (current.key.equals(e.key)) {
+                if (!current.listed()) return;
+                e = current;
+                break;
+            }
+            if (!entries.contains(e)) return;
+        }
         if (e == null || e.directory) {
             query = "";
             if (e == null) path.remove(path.size() - 1); else path.add(e.id);
@@ -707,7 +818,10 @@ final class SpectrogramPicker {
         boolean renamed = false;
         for (Entry entry : entries) {
             Selection item = selected.get(entry.key);
-            if (item != null && !entry.directory && !entry.name.equals(item.name)) {
+            if (item != null && entry.resolved && !entry.listed()) {
+                selected.remove(entry.key);
+                renamed = true;
+            } else if (item != null && !entry.directory && !entry.name.equals(item.name)) {
                 // Keep the original tree grant and insertion order across provider renames.
                 selected.put(entry.key, new Selection(item.uri, entry.name));
                 renamed = true;
@@ -726,8 +840,9 @@ final class SpectrogramPicker {
         if (open == null) return;
         int n = selected.size();
         open.setText(activity.getString(R.string.spg_picker_open, n));
-        open.setEnabled(n > 0);
-        open.setTextColor(n > 0 ? 0xfff2f2f2 : 0xff737373);
+        boolean ready = n > 0 && selectionReady();
+        open.setEnabled(ready);
+        open.setTextColor(ready ? 0xfff2f2f2 : 0xff737373);
         preview.setVisibility(n == 0 || compact ? View.GONE : View.VISIBLE);
         previewNames = null;
         preview.setEnabled(false);
@@ -737,6 +852,7 @@ final class SpectrogramPicker {
         previewCaption.setText(n == 1 ? activity.getString(R.string.spg_ui_filename)
                 : activity.getString(R.string.spg_ui_selected, n));
         previewName.setText(R.string.spg_ui_preview_loading);
+        if (!ready) return;
         ArrayList<Uri> uris = selectedUris();
         ArrayList<String> names = new ArrayList<>();
         for (Selection item : selected.values()) names.add(item.name);
@@ -802,8 +918,16 @@ final class SpectrogramPicker {
     }
 
     private void open() {
-        if (selected.isEmpty()) return;
+        if (selected.isEmpty() || !selectionReady()) return;
         cancel();
         callback.open(selectedUris());
+    }
+
+    private boolean selectionReady() {
+        if (selected.isEmpty()) return true;
+        if (enumerating && hasTextSelection()) return false;
+        for (Entry entry : entries)
+            if (selected.containsKey(entry.key) && !entry.listed()) return false;
+        return true;
     }
 }

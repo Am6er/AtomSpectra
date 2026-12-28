@@ -175,7 +175,8 @@ final class SpectrogramOverview {
 
     private static String key(SpectrogramArchive.Part p, SpectrogramReader r) {
         return "6/" + p.file.getAbsolutePath() + "/" + p.file.lastModified() + "/" + p.file.length()
-                + "/" + r.generation + "/" + r.rows + (r.complete ? "" : "/" + p.snapshotKey);
+                + "/" + r.generation + "/" + r.rows
+                + (r.complete && !SpectrogramDirect.document(p.file) ? "" : "/" + p.snapshotKey);
     }
 
     private static File path(Context c, String key) {

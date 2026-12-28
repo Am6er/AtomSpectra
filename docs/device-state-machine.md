@@ -582,7 +582,21 @@ is closed and a linked part starts with a new baseline. No delta spans the
 unverified interval. A failed local write stops the file recorder independently
 of device acquisition.
 
-The private ASWF is the recovery source. Starting or resuming a part also
+The recorder snapshots the working directory for each new part. A writable
+local path, local file URI or the primary volume of the system external
+storage provider can hold the only ASWF. The recorder requires a new empty,
+seekable, lockable regular file. It stores the document URI, recording ID
+and interrupted-write marker in private preferences. Readers of an active
+document use positional reads on the existing descriptor. Opening and
+closing an independent descriptor could release the process's POSIX lock.
+The length and file identity are checked before appending and finalizing.
+An uncertain write stops the file recorder and leaves the marker for recovery.
+On a verified continuous return, the recorder checks identity and cumulative
+state again under lock and resumes the same file. Explicit recovery of a
+damaged or interrupted original still uses a separate copy.
+
+Other providers and unavailable direct destinations use the private ASWF
+as the recovery source. In this mode starting or resuming a part also
 starts a background copy to a new document in the selected working folder.
 The recorder provides the immutable prefix length and both checkpoint slots
 after the baseline, each row and completion. The copy worker keeps the latest
@@ -602,7 +616,7 @@ to a new file. Recovery takes the SDK's exclusive lock range, copies the
 source, validates the visible prefix and uses the SDK recovery operation on
 the copy. It compares the final row identity before completing the copy.
 Ambiguous tails or invalid rows prevent automatic repair. The original is
-preserved. A closed native part can be resumed on a copy after the device,
+preserved. A closed private part can be resumed on a copy after the device,
 calibration, cumulative counters and acquisition time match. A mismatch starts
 a linked part. The series index keeps the part order and each verified
 document URI, size, SHA-256 and device identity. Once no reader or writer

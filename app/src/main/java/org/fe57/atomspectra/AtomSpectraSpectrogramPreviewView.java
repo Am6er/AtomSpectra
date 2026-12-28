@@ -323,6 +323,20 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         paintText.setTextSize(dpToPx(TEXT_FONT_SIZE_DP));
     }
 
+    // The archive result owns a unique immutable grid and rates. Keep the view's
+    // buffers separate. A replay can retain the display list unless the status
+    // changed or the smoothing window needs to be applied again.
+    void setArchiveSpectra(double[] back, double[] front, double[] energies, int[] channels) {
+        double[] baseline = back == null ? null : back.clone();
+        double[] signal = front == null ? null : front.clone();
+        if (status == null && updating == null && !missingReference && !smooth
+                && (energies != null || channels != null) && this.energies == energies && this.channels == channels
+                && java.util.Arrays.equals(foreground, signal) && java.util.Arrays.equals(background, baseline)) {
+            foreground = signal;
+            background = baseline;
+        } else setSpectra(baseline, signal, energies, channels);
+    }
+
     public void setSpectra(double[] background, double[] foreground, double[] energies, int[] channels) {
         // Live updates can rebuild the very same selection in fresh arrays.
         if (probeChannel >= 0 && (!java.util.Arrays.equals(this.background, background)

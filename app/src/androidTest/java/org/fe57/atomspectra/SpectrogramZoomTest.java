@@ -176,11 +176,13 @@ public class SpectrogramZoomTest {
                         plot.draw(before);
                         assertEquals(80 * plot.linePixels(), before.bottom);
                         assertTrue(before.bottom < plot.getHeight());
-                        pinch(plot, false, () -> {
-                            Draws during = new Draws();
-                            plot.draw(during);
-                            assertEquals(before.bottom, during.bottom);
-                        }, () -> assertEquals(1, state.sbin));
+                        // A committed contraction now groups even a short recording. Return
+                        // from an enlarged pitch first, so the probe still tests raw rows.
+                        float focus = .5f * before.bottom / plot.getHeight();
+                        pinch(plot, false, true, .015f, .06f, focus, () -> {}, () -> {});
+                        assertTrue(drawnBottom(plot) > before.bottom);
+                        pinch(plot, false, false, .015f, .06f, focus, () -> {}, () -> assertEquals(1, state.sbin));
+                        assertEquals(before.bottom, drawnBottom(plot), 1);
                         float y = 10.1f * plot.linePixels();
                         MotionEvent tap = MotionEvent.obtain(0, 10, MotionEvent.ACTION_DOWN, plot.getWidth()*.4f, y, 0);
                         try { assertTrue(activity.onSingleTapConfirmed(tap)); }
@@ -513,6 +515,64 @@ public class SpectrogramZoomTest {
         }
     }
 
+    @Test public void shortLivePinchGroupsOnlyAfterReturningToNativePitch() throws Exception {
+        liveTimePinch(120);
+    }
+
+    @Test public void longLivePinchStretchesRawRowsAtTheTail() throws Exception {
+        liveTimePinch(360);
+    }
+
+    private void liveTimePinch(int rows) throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        int previous = state.sbin;
+        File file = SpectrogramStorage.newRecording(app);
+        model.clear();
+        try {
+            model.startPart(app, new Spectrum(128), Uri.fromFile(file), "short", null);
+            long[] row = new long[128];
+            row[0] = 5;
+            for (int i = 1; i <= rows; i++)
+                model.addDelta(row, 1, i * 1000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+            state.onNewRecording(model.getRecordingId(), model.archive());
+            state.setSbin(1, prefs);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    int pitch = plot.linePixels();
+                    int chrome = plot.getHeight() - plot.spectrogramPlotHeightPx(plot.getHeight());
+                    plot.layout(0, 0, plot.getWidth(), chrome + 180 * pitch);
+                    int pivot = rows - 60;
+                    if (rows > 180) plot.centerOn(plot.getSnapshot().atRow(rows - 1));
+                    float focus = plot.probeY(pivot) / plot.getHeight();
+                    assertTrue(focus > .18f && focus < .82f);
+                    pinch(plot, false, true, .06f, .18f, focus, () -> {}, () -> {});
+                    assertTrue("Ten raw rows must grow beyond their native pitch",
+                            plot.probeY(pivot + 10) - plot.probeY(pivot) > 10 * pitch);
+                    assertEquals(1, state.sbin);
+                    assertEquals(pivot, plot.getSnapshot().globalRow(plot.rowAt(focus * plot.getHeight())));
+                    if (rows > 180) return;
+                    pinch(plot, false, false, .06f, .18f, focus, () -> {}, () -> {});
+                    assertEquals(1, state.sbin);
+                    assertEquals(10 * pitch, plot.probeY(pivot + 10) - plot.probeY(pivot), 1);
+                    assertEquals("Reverse pinch must leave no residual row stretch", 0, state.intervalLines);
+                    pinch(plot, false, false, .06f, .18f, focus, () -> {}, () -> {});
+                    assertTrue("Second contraction must group live rows", state.sbin > 1);
+                    assertEquals(plot.probeY(0), plot.probeY(1), 0);
+                    assertEquals(120, plot.getSnapshot().totalRows());
+                    assertEquals(119, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                });
+            }
+        } finally {
+            model.clear();
+            file.delete();
+            state.onNewRecording("");
+            state.setSbin(previous, prefs);
+        }
+    }
+
     @Test public void manualGroupingLeavesRoomForIncomingRowsAtNativePitch() throws Exception {
         AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
@@ -571,13 +631,17 @@ public class SpectrogramZoomTest {
                     for (int i = 305; i <= 600; i++)
                         model.addDelta(row, 5, i * 5000L, new double[]{0, 1}, RowTelemetry.EMPTY);
                     a.publishPage(0, 0);
-                    // This gesture starts on the empty area below the data.
-                    pinch(plot, false, true, () -> {}, () -> {});
-                    int zoomed = drawnBottom(plot);
-                    assertTrue(zoomed > 200 * pitch && zoomed < 600 * pitch);
+                    // Below the data, the last edge stays put while the rows grow upwards.
+                    int bottom = drawnBottom(plot);
+                    assertNull(plot.rowAt(.35f * plot.getHeight()));
+                    pinch(plot, false, true, () -> assertEquals(bottom, drawnBottom(plot), 1), () -> {});
+                    assertEquals(bottom, drawnBottom(plot), 1);
+                    float zoomed = (plot.probeY(597) - plot.probeY(450)) / 49;
+                    assertTrue(zoomed > pitch && zoomed < 3 * pitch);
                     model.addDelta(row, 5, 601 * 5000L, new double[]{0, 1}, RowTelemetry.EMPTY);
-                    a.publishPage(0, 0);
-                    assertEquals(zoomed * 201.0 / 200, drawnBottom(plot), 1);
+                    a.publishPage(-1, 0); // Live append, without an explicit seek to row zero.
+                    assertEquals(zoomed, plot.probeY(600) - plot.probeY(597), 1);
+                    assertEquals(bottom + zoomed, drawnBottom(plot), 1);
                     pinch(plot, false, () -> {}, () -> {});
                     assertEquals(201 * pitch, plot.probeY(600) - plot.probeY(0) + pitch, 1);
                     assertEquals(3, state.sbin);
