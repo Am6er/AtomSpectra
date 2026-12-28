@@ -1,6 +1,11 @@
 package org.fe57.atomspectra;
 
+import android.app.Activity;
+import android.app.Instrumentation;
 import android.content.Context;
+import android.content.Intent;
+import android.view.View;
+import android.view.ViewGroup;
 import android.net.Uri;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.json.JSONObject;
@@ -308,6 +313,279 @@ public class SpectrogramHistoryTest {
         } finally { model.clear(); SpectrogramMemory.reset(); }
     }
 
+    @Test public void excessiveMapGapsFailExplicitlyAndShorterRangeRemainsReadable() throws Exception {
+        File file = new File(app.getCacheDir(), "map-limit-" + System.nanoTime() + ".aswf");
+        byte[] gps = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putDouble(0).putDouble(31).array();
+        try {
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+                for (int i = 0; i <= 16384; i++)
+                    writer.write(aswf8.Spectrum.of(10000000L * (1 + 3L * i), 1000000, 1, i, 0,
+                            new long[]{i, 2, 0}, null, Collections.singletonMap(1, gps)));
+                writer.complete();
+            }
+            SpectrogramArchive source = new SpectrogramArchive();
+            source.append(new SpectrogramArchive.Part(file, 8, new CancellationToken()));
+            MapArchivePayload overflow = new MapArchivePayload(source.range(0, 16384));
+            assertThrows(MapArchivePayload.TooManyGaps.class, () -> overflow.page(0));
+            MapArchivePayload slice = new MapArchivePayload(source.range(1, 16384));
+            org.json.JSONObject start = new org.json.JSONObject(new String(slice.page(0), "UTF-8"));
+            assertEquals(16384, start.getInt("rowCount"));
+            assertEquals(256, start.getJSONArray("tracks").length());
+            assertEquals(-1, new org.json.JSONObject(new String(slice.page(63), "UTF-8")).getInt("next"));
+            assertThrows(java.io.IOException.class, () -> slice.page(-1));
+            assertThrows(java.io.IOException.class, () -> slice.detail(0));
+            assertEquals(16386, new org.json.JSONObject(new String(slice.detail(16384), "UTF-8")).getInt("counts"));
+        } finally { assertTrue(file.delete()); }
+    }
+
+    @Test public void unavailableAndInvalidatedOverviewCacheNeverDropsOrRepeatsARecord() throws Exception {
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        try {
+            Context local = new android.content.ContextWrapper(app) {
+                @Override public File getCacheDir() { return sandbox.getRoot(); }
+            };
+            File file = new File(sandbox.getRoot(), "original.aswf");
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+                for (int i = 0; i < 10; i++) writer.write(new long[]{i, 1, 0}, 1000000);
+                writer.complete();
+            }
+            byte[] original = java.nio.file.Files.readAllBytes(file.toPath());
+            CancellationToken token = new CancellationToken();
+            SpectrogramArchive.Part part = new SpectrogramArchive.Part(file, 8, token);
+            File dir = new File(sandbox.getRoot(), "aswf-overview");
+            assertTrue(dir.createNewFile());
+            assertEquals("Recording changed", assertThrows(java.io.IOException.class,
+                    () -> SpectrogramOverview.read(local, part, 11, token, b -> fail())).getMessage());
+            File target = null;
+            for (String phase : new String[]{"blocked", "build", "occupied", "early", "last", "rebuild", "hit"}) {
+                int[] next = {0};
+                SpectrogramOverview.read(local, part, 10, token, block -> {
+                    int i = next[0]++;
+                    assertEquals(phase, i, block.first);
+                    assertEquals(phase, i + 1, block.stop);
+                    assertEquals(phase, i + 1, block.total);
+                    assertEquals(phase, 1, block.duration, 0);
+                    if (("early".equals(phase) && i == 0) || ("last".equals(phase) && i == 9))
+                        SpectrogramOverview.clear(local);
+                });
+                assertEquals(phase, 10, next[0]);
+                if ("blocked".equals(phase)) {
+                    assertTrue(dir.isFile());
+                    assertTrue(dir.delete());
+                } else if ("build".equals(phase)) {
+                    File[] files = dir.listFiles();
+                    assertNotNull(files);
+                    assertEquals(1, files.length);
+                    target = files[0];
+                    assertTrue(target.getName().endsWith(".summary"));
+                    assertTrue(target.delete());
+                    assertTrue(target.mkdir());
+                } else if ("occupied".equals(phase)) {
+                    assertTrue(target.isDirectory());
+                    assertTrue(target.delete());
+                    assertEquals(0, dir.listFiles().length);
+                } else if ("early".equals(phase) || "last".equals(phase)) {
+                    assertEquals(0, dir.listFiles().length);
+                } else {
+                    assertTrue(target.isFile());
+                    assertEquals(1, dir.listFiles().length);
+                }
+            }
+            assertArrayEquals(original, java.nio.file.Files.readAllBytes(file.toPath()));
+        } finally { sandbox.delete(); }
+    }
+
+    private SpectrogramArchive.Part timedPart(File folder, String name, int... endSeconds) throws Exception {
+        File file = new File(folder, name + ".aswf");
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+            for (int i = 0; i < endSeconds.length; i++) {
+                writer.write(aswf8.Spectrum.of(10000000L * endSeconds[i], 1000000, 1, i, 0,
+                        new long[]{i + 1, 0, 0}, null, null));
+            }
+            writer.complete();
+        }
+        SpectrogramArchive.Part part = new SpectrogramArchive.Part(
+                file, 8, new CancellationToken(), ignored -> {}, null, true);
+        assertTrue(part.deferred);
+        return part;
+    }
+
+    @Test public void deferredValidationDetectsOverlapHiddenByOrderedBoundaryRows() throws Exception {
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        SpectrogramArchive archive = new SpectrogramArchive();
+        try {
+            Context local = new android.content.ContextWrapper(app) {
+                @Override public File getCacheDir() { return sandbox.getRoot(); }
+            };
+            SpectrogramArchive.Part first = timedPart(sandbox.getRoot(), "first", 1, 2, 3);
+            SpectrogramArchive.Part second = timedPart(sandbox.getRoot(), "second", 5, 3, 6);
+            archive.append(second);
+            archive.append(first);
+            archive.sortAndCheck();
+            assertSame(second, archive.tail());
+            assertEquals(40000000L, second.bounds.start);
+            SpectrogramOverview.prepare(local, archive);
+            java.io.IOException failure = assertThrows(java.io.IOException.class,
+                    () -> archive.awaitVerified(new CancellationToken()));
+            assertSame(archive.failure, failure);
+            assertEquals("Overlapping spectrograms", failure.getMessage());
+            assertEquals(20000000L, second.verified.start);
+            assertFalse(second.verified.orderedTimes);
+            assertEquals(-1, archive.progress);
+            assertEquals(6, archive.total);
+            assertTrue(first.file.isFile() && second.file.isFile());
+        } finally {
+            archive.releaseImports();
+            sandbox.delete();
+        }
+    }
+
+    @Test public void closingBeforeVerificationStartsLeavesNoErrorOrPublishedSummary() throws Exception {
+        SpectrogramArchive archive = new SpectrogramArchive();
+        SpectrogramOverview.prepare(app, archive);
+        assertEquals(-1, archive.progress);
+        archive.awaitVerified(new CancellationToken());
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        try {
+            Context local = new android.content.ContextWrapper(app) {
+                @Override public File getCacheDir() { return sandbox.getRoot(); }
+            };
+            SpectrogramArchive.Part part = timedPart(sandbox.getRoot(), "closing", 1, 2, 3);
+            archive.append(part);
+            synchronized (archive) {
+                // Hold the snapshot lock until the view has released the recording.
+                SpectrogramOverview.prepare(local, archive);
+                assertEquals(0, archive.progress);
+                archive.releaseImports();
+                long deadline = android.os.SystemClock.elapsedRealtime() + 10000;
+                while (archive.progress >= 0 && android.os.SystemClock.elapsedRealtime() < deadline)
+                    archive.wait(100);
+            }
+            assertEquals(-1, archive.progress);
+            assertNull(archive.failure);
+            assertNull(part.verified);
+            assertEquals("Verification incomplete", assertThrows(java.io.IOException.class,
+                    () -> archive.awaitVerified(new CancellationToken())).getMessage());
+            assertFalse(new File(sandbox.getRoot(), "aswf-overview").exists());
+            assertTrue(part.file.isFile());
+        } finally { sandbox.delete(); }
+    }
+
+    @Test public void liveOverviewReplaysOnlyTheRequestedPrefixAcrossCheckpointChanges() throws Exception {
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        Context local = new android.content.ContextWrapper(app) {
+            @Override public File getCacheDir() { return sandbox.getRoot(); }
+        };
+        File file = new File(sandbox.getRoot(), "active.aswf");
+        CancellationToken token = new CancellationToken();
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+            SpectrogramArchive.Part part = new SpectrogramArchive.Part(file, "live", 3, 0);
+            for (int i = 0; i < 517; i++) {
+                long millis = 1700000000000L + (i + 1) * 1000L + (i >= 256 ? 12000 : 0);
+                writer.write(aswf8.Spectrum.of(millis * 10000L, 1000000, 1, i, 0,
+                        new long[]{i, 1, 0}, null, null));
+                if (i != 270 && i != 516) continue;
+                writer.syncCheckpoint();
+                part.count = i + 1;
+                checkLiveOverview(local, part, part.count, token);
+                assertEquals(i == 270 ? 256 : 512, part.cachePrefix);
+            }
+            // A held view can request fewer rows than the current checkpoint.
+            checkLiveOverview(local, part, 273, token);
+            assertEquals(256, part.cachePrefix);
+            checkLiveOverview(local, part, 517, token);
+            assertEquals(512, part.cachePrefix);
+            SpectrogramOverview.clear(local);
+            checkLiveOverview(local, part, 517, token);
+            checkLiveOverview(local, part, 517, token);
+            assertEquals(512, part.cachePrefix);
+            // A shorter, non-cacheable range must not publish the writer's unconfirmed tail.
+            checkLiveOverview(local, part, 17, token);
+            assertEquals(0, part.cachePrefix);
+            checkLiveOverview(local, part, 517, token);
+            writer.complete();
+        } finally { sandbox.delete(); }
+    }
+
+    private static void checkLiveOverview(Context context, SpectrogramArchive.Part part, long rows,
+                                          CancellationToken token) throws Exception {
+        long[] next = {0};
+        SpectrogramOverview.read(context, part, rows, token, block -> {
+            long i = next[0]++;
+            assertEquals(i, block.first);
+            assertEquals(i + 1, block.stop);
+            assertEquals(i + 1, block.total);
+            assertEquals(1, block.duration, 0);
+            assertEquals(i == 256, block.gap);
+        });
+        assertEquals(rows, next[0]);
+    }
+
+    @Test public void cutWindowKeepsPeaksAndGapsThroughCacheMissCorruptionAndLiveReads() throws Exception {
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        Context local = new android.content.ContextWrapper(app) {
+            @Override public File getCacheDir() { return sandbox.getRoot(); }
+        };
+        File file = new File(sandbox.getRoot(), "window.aswf");
+        CancellationToken token = new CancellationToken();
+        try {
+            SpectrogramOverview.clear(local);
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+                for (int i = 0; i < 8200; ++i) {
+                    int pulse = i == 16 || i == 25 ? 10000 : i == 21 ? 250 : 0;
+                    long millis = 1700000000000L + (i + 1) * 1000L + (i >= 20 ? 12000 : 0);
+                    writer.write(aswf8.Spectrum.of(millis * 10000L, 1000000, 1, i, 0,
+                            new long[]{1, pulse, 0}, null, null));
+                }
+                writer.syncCheckpoint();
+                checkClippedWindow(local, new SpectrogramArchive.Part(file, "live", 3, 8200), token);
+                writer.complete();
+            }
+            SpectrogramArchive.Part part = new SpectrogramArchive.Part(file, 8, token);
+            checkClippedWindow(local, part, token);
+            SpectrogramOverview.read(local, part, part.count, token, block -> {});
+            checkClippedWindow(local, part, token);
+            File[] summaries = new File(sandbox.getRoot(), "aswf-overview").listFiles();
+            assertNotNull(summaries);
+            assertEquals(1, summaries.length);
+            try (RandomAccessFile broken = new RandomAccessFile(summaries[0], "rw")) {
+                broken.setLength(broken.length() - 3);
+            }
+            checkClippedWindow(local, part, token);
+        } finally { sandbox.delete(); }
+    }
+
+    private static void checkClippedWindow(Context context, SpectrogramArchive.Part part,
+                                           CancellationToken token) throws Exception {
+        List<SpectrogramOverview.Block> result = new java.util.ArrayList<>();
+        SpectrogramOverview.readWindow(context, part, 17, 25, 2, token, result::add);
+        long next = 17, total = 0, gaps = 0, peaks = 0;
+        for (SpectrogramOverview.Block b : result) {
+            assertEquals(next, b.first);
+            assertEquals(b.stop - b.first, b.duration, 0);
+            next = b.stop;
+            total += b.total;
+            if (b.gap) {
+                assertEquals(20, b.first);
+                gaps++;
+            }
+            if (b.max > 1) {
+                assertEquals(21, b.peakRow);
+                assertEquals(251, b.max, 0);
+                peaks++;
+            }
+        }
+        assertEquals(25, next);
+        assertEquals(258, total);
+        assertEquals(1, gaps);
+        assertEquals(1, peaks);
+    }
+
     @Test public void overviewCanBeRebuiltAndMapPreservesShortRuns() throws Exception {
         File file = File.createTempFile("overview-", ".aswf", app.getCacheDir());
         assertTrue(file.delete());
@@ -353,6 +631,70 @@ public class SpectrogramHistoryTest {
         file.delete();
     }
 
+    @Test public void liveMapRebinsAcrossPartsOnlyWhenTheFirstPageRefreshes() throws Exception {
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        SpectrogramMemory.trim();
+        try {
+            SpectrogramArchive source = new SpectrogramArchive();
+            CancellationToken token = new CancellationToken();
+            byte[] gps = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putDouble(50).putDouble(-20).array();
+            File first = new File(sandbox.getRoot(), "head.aswf"), tail = new File(sandbox.getRoot(), "tail.aswf");
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(first.getPath(), 2)) {
+                for (int i = 0; i < 2048; i++) {
+                    int value = i == 3 ? 1 : i == 4 ? 100 : 10;
+                    writer.write(aswf8.Spectrum.of(10000000L * (i + 2), 1000000, 1, i, 0,
+                            new long[]{value, 0}, null, Collections.singletonMap(1, gps)));
+                }
+                writer.complete();
+            }
+            source.append(new SpectrogramArchive.Part(first, 8, token));
+            MapArchivePayload map = new MapArchivePayload(source.range(0, 2047), source);
+            JSONObject before = new JSONObject(new String(map.page(0), "UTF-8"));
+            // Groups of four keep their two endpoints. In [4,7] the maximum is
+            // the first point and the first minimum is row 5, distinct from row 7.
+            assertEquals(1025, before.getInt("rowCount"));
+            org.json.JSONArray initial = before.getJSONArray("tracks").getJSONArray(0);
+            int[] originalRows = {0, 3, 4, 5, 7};
+            for (int i = 0; i < originalRows.length; i++)
+                assertEquals(Integer.toString(originalRows[i]), initial.getJSONArray(i).getString(5));
+            assertEquals(1, before.getInt("next"));
+            byte[] frozen = map.page(1);
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(tail.getPath(), 2)) {
+                writer.write(aswf8.Spectrum.of(20500000000L, 1000000, 2, 0, 0,
+                        new long[]{88, 0}, null, Collections.singletonMap(1, gps)));
+                writer.complete();
+            }
+            source.append(new SpectrogramArchive.Part(tail, 8, token));
+            assertArrayEquals(frozen, map.page(1));
+            assertThrows(java.io.IOException.class, () -> map.detail(2048));
+            JSONObject after = new JSONObject(new String(map.page(0), "UTF-8"));
+            // Under pressure, 2049 rows need groups of eight. Flat groups keep just
+            // the endpoints, the first also keeps two extrema, and the last is a singleton.
+            assertEquals(515, after.getInt("rowCount"));
+            org.json.JSONArray points = after.getJSONArray("tracks").getJSONArray(0);
+            int[] indices = {0, 3, 4, 7};
+            int[] counts = {10, 1, 100, 10};
+            for (int i = 0; i < indices.length; i++) {
+                org.json.JSONArray point = points.getJSONArray(i);
+                assertEquals(-20, point.getDouble(0), 0);
+                assertEquals(50, point.getDouble(1), 0);
+                assertEquals(counts[i], point.getLong(2));
+                assertEquals(Integer.toString(indices[i]), point.getString(5));
+            }
+            assertEquals(-1, new JSONObject(new String(map.page(2), "UTF-8")).getInt("next"));
+            assertThrows(java.io.IOException.class, () -> map.page(3));
+            assertEquals(88, new JSONObject(new String(map.detail(2048), "UTF-8")).getLong("counts"));
+            assertFalse(map.isEmpty());
+            java.io.IOException failure = new java.io.IOException("bad tail");
+            source.failure = failure;
+            assertSame(failure, assertThrows(java.io.IOException.class, () -> map.page(0)));
+        } finally {
+            SpectrogramMemory.reset();
+            sandbox.delete();
+        }
+    }
+
     @Test public void liveMapGrowsAndShortOverviewRetainsIndividualRows() throws Exception {
         File file = File.createTempFile("live-", ".aswf", app.getCacheDir());
         assertTrue(file.delete());
@@ -381,6 +723,120 @@ public class SpectrogramHistoryTest {
         } finally { file.delete(); }
     }
 
+    @Test public void shortenedValidHistoryIsRejectedAndOldDetailIndexIsNotReread() throws Exception {
+        File file = File.createTempFile("map-history-", ".aswf", app.getCacheDir());
+        assertTrue(file.delete());
+        try {
+            byte[] gps = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                    .putDouble(50).putDouble(-20).array();
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+                for (int i = 0; i < 6; i++) {
+                    writer.write(aswf8.Spectrum.of(10000000L * (i + 1), 1000000, 1, i, 0,
+                            new long[]{100 + i, 10, 0}, null, Collections.singletonMap(1, gps)));
+                }
+                writer.complete();
+            }
+            byte[] original = java.nio.file.Files.readAllBytes(file.toPath());
+            SpectrogramArchive source = new SpectrogramArchive();
+            source.id = "map-history";
+            source.append(new SpectrogramArchive.Part(file, 8, new CancellationToken()));
+            long oldLastIndex = source.total - 1;
+            MapArchivePayload map = new MapArchivePayload(source.range(0, oldLastIndex));
+            // The replacement still contains every selected index, but is a shorter recording.
+            MapArchivePayload slice = new MapArchivePayload(source.range(1, 2));
+            MapArchivePayload warm = new MapArchivePayload(source.range(1, 2));
+            byte[] snapshot = warm.page(0);
+            assertEquals(111, new JSONObject(new String(warm.detail(1),
+                    java.nio.charset.StandardCharsets.UTF_8)).getLong("counts"));
+
+            assertTrue(file.delete());
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+                for (int i = 0; i < 3; i++) {
+                    writer.write(aswf8.Spectrum.of(10000000L * (i + 1), 1000000, 1, i, 0,
+                            new long[]{900 + i, 10, 0}, null, Collections.singletonMap(1, gps)));
+                }
+                writer.complete();
+            }
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+                assertTrue(reader.isComplete());
+                assertEquals(3, reader.rowCount());
+            }
+
+            java.io.IOException pageFailure = assertThrows(java.io.IOException.class, () -> map.page(0));
+            assertEquals("Map history changed", pageFailure.getMessage());
+            // Even index zero still exists in the replacement, but belongs to different data.
+            for (long index : new long[]{0, oldLastIndex}) {
+                java.io.IOException detailFailure = assertThrows(java.io.IOException.class, () -> map.detail(index));
+                assertEquals("Map history changed", detailFailure.getMessage());
+            }
+
+            // The prepared page is an immutable snapshot. Fresh reads must not mix in other data.
+            assertArrayEquals(snapshot, warm.page(0));
+            assertEquals("Map history changed", assertThrows(java.io.IOException.class,
+                    () -> warm.detail(1)).getMessage());
+            assertEquals("Map history changed", assertThrows(java.io.IOException.class,
+                    () -> slice.page(0)).getMessage());
+            assertEquals("Map history changed", assertThrows(java.io.IOException.class,
+                    () -> slice.detail(2)).getMessage());
+
+            java.nio.file.Files.write(file.toPath(), original);
+            assertArrayEquals(snapshot, slice.page(0));
+            assertEquals(112, new JSONObject(new String(slice.detail(2),
+                    java.nio.charset.StandardCharsets.UTF_8)).getLong("counts"));
+            JSONObject restored = new JSONObject(new String(map.page(0),
+                    java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals(6, restored.getInt("rowCount"));
+            assertEquals(110, new JSONObject(new String(map.detail(0),
+                    java.nio.charset.StandardCharsets.UTF_8)).getLong("counts"));
+            org.json.JSONArray points = restored.getJSONArray("tracks").getJSONArray(0);
+            assertEquals(6, points.length());
+            for (int i = 0; i < 6; i++) {
+                org.json.JSONArray point = points.getJSONArray(i);
+                assertEquals(-20, point.getDouble(0), 0);
+                assertEquals(50, point.getDouble(1), 0);
+                assertEquals(110 + i, point.getLong(2));
+                assertEquals(Integer.toString(i), point.getString(5));
+            }
+        } finally {
+            if (file.exists()) assertTrue(file.delete());
+        }
+    }
+
+    @Test public void mapRangeWithoutGpsIsAValidEmptyPage() throws Exception {
+        File file = File.createTempFile("map-no-gps-", ".aswf", app.getCacheDir());
+        assertTrue(file.delete());
+        try {
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+                for (int i = 0; i < 4; i++) {
+                    writer.write(aswf8.Spectrum.of(10000000L * (i + 1), 1000000, 1, i, 0,
+                            new long[]{200 + i, 2, 0}, null, Collections.emptyMap()));
+                }
+                writer.complete();
+            }
+            SpectrogramArchive source = new SpectrogramArchive();
+            source.id = "map-no-gps";
+            source.append(new SpectrogramArchive.Part(file, 8, new CancellationToken()));
+            MapArchivePayload map = new MapArchivePayload(source.range(0, source.total - 1));
+
+            JSONObject page = new JSONObject(new String(map.page(0),
+                    java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals("spectrogram", page.getString("mode"));
+            assertEquals("map-no-gps/0/3", page.getString("recordingId"));
+            assertEquals(0, page.getInt("rowCount"));
+            assertEquals(-1, page.getInt("next"));
+            assertEquals(0, page.getJSONArray("tracks").length());
+            assertTrue(map.isEmpty());
+
+            JSONObject detail = new JSONObject(new String(map.detail(0),
+                    java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals(202, detail.getLong("counts"));
+            assertEquals(1000, detail.getLong("timestamp"));
+            assertEquals(1.0, detail.getDouble("duration"), 0);
+        } finally {
+            if (file.exists()) assertTrue(file.delete());
+        }
+    }
+
     @Test public void bandReloadUsesOriginalChannelsAndWindowOffset() throws Exception {
         File file = File.createTempFile("band-", ".aswf", app.getCacheDir());
         assertTrue(file.delete());
@@ -405,5 +861,204 @@ public class SpectrogramHistoryTest {
         assertEquals(4, s.chart.get(0).value(band), 0);
         assertEquals(6, s.chart.get(2).value(band), 0);
         file.delete();
+    }
+    private static AtomSpectraSpectrogramView findSpectrogram(View view) {
+        if (view instanceof AtomSpectraSpectrogramView) return (AtomSpectraSpectrogramView) view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                AtomSpectraSpectrogramView found = findSpectrogram(group.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    // Mirrors SpectrogramNavigator.windowSize(1) for this non-live archive.
+    private static int navigationWindow(AtomSpectraSpectrogramView plot) {
+        boolean restricted = SpectrogramMemory.profile() != 0;
+        int screens = restricted ? 2 : 6;
+        int cap = restricted ? SpectrogramMemory.window(plot.getWidth(), plot.getHeight(), 1)
+                : Math.min(2048, Math.max(1, SpectrogramMemory.rows()));
+        return Math.min(cap, Math.max(256, plot.linesPerScreen() * screens + 128));
+    }
+
+    private static int fitPlotToWindow(AtomSpectraSpectrogramView plot) {
+        int height = plot.getHeight();
+        for (int pass = 0; pass < 16; pass++) {
+            int lines = plot.linesPerScreen();
+            int window = navigationWindow(plot);
+            if (lines == window) return window;
+            int next = height + (window - lines) * plot.linePixels();
+            if (next <= 0 || next == height) break;
+            height = next;
+            plot.layout(0, 0, plot.getWidth(), height);
+        }
+        return plot.linesPerScreen() == navigationWindow(plot) ? navigationWindow(plot) : -1;
+    }
+
+    private static AtomSpectraSpectrogramData.Snapshot panAndAwait(
+            Instrumentation instrumentation, AtomSpectraSpectrogramView plot, SpectrogramNavigator navigator,
+            AtomicReference<CountDownLatch> pending, AtomicReference<AtomSpectraSpectrogramData.Snapshot> shown,
+            int dy, int overflow) throws Exception {
+        final AtomSpectraSpectrogramData.Snapshot before = shown.get();
+        final CountDownLatch loaded = new CountDownLatch(1);
+        pending.set(loaded);
+        instrumentation.runOnMainSync(() -> navigator.pan(dy, overflow));
+        assertTrue("Page was not published", loaded.await(15, TimeUnit.SECONDS));
+        final AtomSpectraSpectrogramData.Snapshot[] result = new AtomSpectraSpectrogramData.Snapshot[1];
+        instrumentation.runOnMainSync(() -> result[0] = plot.getSnapshot());
+        assertNotSame(before, result[0]);
+        shown.set(result[0]);
+        return result[0];
+    }
+
+    private static void assertNavigatorPage(AtomSpectraSpectrogramView plot, SpectrogramNavigator navigator,
+            SpectrogramUIViewState state, AtomSpectraSpectrogramData.Snapshot page, long first,
+            int rows, long total, long selectedLeft, long selectedRight) {
+        assertEquals(first, page.firstRow());
+        assertEquals(rows, page.rowCount());
+        assertEquals(total, page.totalRows());
+        assertEquals(first, navigator.visibleFirst());
+        assertEquals(first + rows - 1, navigator.visibleLast());
+        assertTrue(state.fgSelected);
+        assertFalse(state.fgLost);
+        assertEquals(selectedLeft, page.globalRow(state.fgLeftBound));
+        assertEquals(selectedRight, page.globalRow(state.fgRightBound));
+        assertEquals(selectedLeft, page.globalRow(plot.getFgLeftHandleRow()));
+        assertEquals(selectedRight, page.globalRow(plot.getFgRightHandleRow()));
+    }
+
+    @Test public void largePageOverflowPansBothWaysAndPreservesSelection() throws Exception {
+        final Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        final AtomSpectraSpectrogramView[] plotRef = new AtomSpectraSpectrogramView[1];
+        final SpectrogramNavigator[] navigatorRef = new SpectrogramNavigator[1];
+        final int[][] originalBounds = new int[1][];
+        final int[] originalVisibility = new int[1];
+        final int[] linePixels = new int[1];
+        Activity started = null;
+        File file = null;
+        model.clear();
+        SpectrogramMemory.reset();
+        try {
+            final AtomSpectraSpectrogram activity = (AtomSpectraSpectrogram) instrumentation.startActivitySync(
+                    new Intent(app, AtomSpectraSpectrogram.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            started = activity;
+            instrumentation.waitForIdleSync();
+
+            final int[] windowRef = new int[1];
+            instrumentation.runOnMainSync(() -> {
+                AtomSpectraSpectrogramView plot = findSpectrogram(activity.findViewById(android.R.id.content));
+                assertNotNull("Spectrogram view is missing", plot);
+                plotRef[0] = plot;
+                originalBounds[0] = new int[]{plot.getLeft(), plot.getTop(), plot.getRight(), plot.getBottom()};
+                originalVisibility[0] = plot.getVisibility();
+                plot.setVisibility(View.GONE);
+                windowRef[0] = fitPlotToWindow(plot);
+                linePixels[0] = plot.linePixels();
+            });
+            final int window = windowRef[0];
+            assertTrue("Cannot align viewport with navigator window", window > 0);
+            assertTrue("Sub-row overflow requires more than one pixel per row", linePixels[0] > 1);
+
+            final int total = 4 * window;
+            file = File.createTempFile("navigator-overflow-", ".aswf", app.getCacheDir());
+            assertTrue(file.delete());
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+                for (int i = 0; i < total; i++) writer.write(new long[]{i + 1, 1, 0}, 1000000);
+                writer.complete();
+            }
+            final SpectrogramArchive archive = new SpectrogramArchive();
+            archive.id = "navigator-overflow";
+            archive.append(new SpectrogramArchive.Part(file, 8, new CancellationToken()));
+            final long startRow = window;
+            final int selectedLeft = window + window / 4;
+            final int selectedRight = window + window * 3 / 4;
+            final AtomicReference<AtomSpectraSpectrogramData.Snapshot> shown = new AtomicReference<>();
+            final AtomicReference<CountDownLatch> pending = new AtomicReference<>();
+            final AtomSpectraSpectrogramData page = archive.window(startRow, window,
+                    new CancellationToken(), ignored -> {});
+            final AtomSpectraSpectrogramView plot = plotRef[0];
+
+            instrumentation.runOnMainSync(() -> {
+                model.replace(page, archive, startRow);
+                AtomSpectraSpectrogramData.Snapshot initial = model.takeSnapshot();
+                SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+                state.onNewRecording(archive.id);
+                state.fitTime = false;
+                state.autoScroll = false;
+                state.sbin = 1;
+                state.selectRegion(false);
+                AtomSpectraSpectrogramView.SelectionBound zero =
+                        AtomSpectraSpectrogramView.SelectionBound.zeroIndex();
+                state.setSelection(zero, zero, initial.atRow(selectedLeft), initial.atRow(selectedRight));
+                state.pin(initial);
+                plot.renderSpectrogram(initial, state, false);
+                shown.set(plot.getSnapshot());
+                SpectrogramNavigator navigator = new SpectrogramNavigator(activity, plot, () -> plot.invalidate());
+                navigatorRef[0] = navigator;
+                plot.setOnSpectrogramStateChangedListener(
+                        new AtomSpectraSpectrogramView.OnSpectrogramStateChangedListener() {
+                    @Override public void onRowSelectionChanged() {}
+                    @Override public void onVisibleChannelsChanged(int startChannel, int endChannel) {}
+                    @Override public void onViewportChanged() {
+                        CountDownLatch loaded = pending.get();
+                        if (loaded != null && plot.getSnapshot() != shown.get()) loaded.countDown();
+                    }
+                });
+                navigator.bind(initial);
+            });
+
+            assertNavigatorPage(plot, navigatorRef[0], SpectrogramUIViewState.instance, shown.get(),
+                    startRow, window, total, selectedLeft, selectedRight);
+
+            // At a page exactly fitting the plot, zero/sub-row overflow stays inside lines 507-509.
+            instrumentation.runOnMainSync(() -> navigatorRef[0].pan(0, 0));
+            final AtomSpectraSpectrogramData.Snapshot[] unchanged = new AtomSpectraSpectrogramData.Snapshot[1];
+            instrumentation.runOnMainSync(() -> unchanged[0] = plot.getSnapshot());
+            assertSame(shown.get(), unchanged[0]);
+
+            AtomSpectraSpectrogramData.Snapshot current = panAndAwait(instrumentation, plot, navigatorRef[0],
+                    pending, shown, 1, 1);
+            assertNavigatorPage(plot, navigatorRef[0], SpectrogramUIViewState.instance, current,
+                    startRow, window, total, selectedLeft, selectedRight);
+
+            current = panAndAwait(instrumentation, plot, navigatorRef[0], pending, shown, -1, -1);
+            assertNavigatorPage(plot, navigatorRef[0], SpectrogramUIViewState.instance, current,
+                    startRow, window, total, selectedLeft, selectedRight);
+
+            final int forwardRows = window / 4;
+            current = panAndAwait(instrumentation, plot, navigatorRef[0], pending, shown,
+                    1, forwardRows * linePixels[0]);
+            assertNavigatorPage(plot, navigatorRef[0], SpectrogramUIViewState.instance, current,
+                    startRow + forwardRows, window, total, selectedLeft, selectedRight);
+
+            final int backRows = window / 8;
+            current = panAndAwait(instrumentation, plot, navigatorRef[0], pending, shown,
+                    -1, -backRows * linePixels[0]);
+            assertNavigatorPage(plot, navigatorRef[0], SpectrogramUIViewState.instance, current,
+                    startRow + forwardRows - backRows, window, total, selectedLeft, selectedRight);
+        } finally {
+            final Activity activity = started;
+            if (activity != null) {
+                instrumentation.runOnMainSync(() -> {
+                    AtomSpectraSpectrogramView plot = plotRef[0];
+                    if (plot != null) plot.setOnSpectrogramStateChangedListener(null);
+                    if (navigatorRef[0] != null) navigatorRef[0].close();
+                    if (plot != null) {
+                        if (originalBounds[0] != null)
+                            plot.layout(originalBounds[0][0], originalBounds[0][1],
+                                    originalBounds[0][2], originalBounds[0][3]);
+                        plot.setVisibility(originalVisibility[0]);
+                    }
+                    activity.finish();
+                });
+                instrumentation.waitForIdleSync();
+            }
+            model.clear();
+            SpectrogramUIViewState.instance.onNewRecording("");
+            SpectrogramMemory.reset();
+            if (file != null && file.exists()) assertTrue(file.delete());
+        }
     }
 }

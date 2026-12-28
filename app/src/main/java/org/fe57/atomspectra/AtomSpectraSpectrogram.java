@@ -39,7 +39,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     private static boolean isActive = false;
 
     // exporting state
-    private static boolean isExportingSpectrum = false;
+    private static volatile boolean isExportingSpectrum = false;
     private static CancellationToken exportSpectrumCancellationToken = null;
     private static AlertDialog spectrumExportingDialog = null;
 
@@ -138,7 +138,14 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 spgView.rates().clearPoint();
                 ignoreTap = spgView.sliceTarget(event);
             }
-            if (!ignoreTap) gestureDetector.onTouchEvent(event);
+            if (!ignoreTap) {
+                if (action == MotionEvent.ACTION_UP && !spgView.isTapRelease(event)) {
+                    // Without a MOVE the platform can still report a tap after a full drag.
+                    MotionEvent cancel = MotionEvent.obtain(event);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    try { gestureDetector.onTouchEvent(cancel); } finally { cancel.recycle(); }
+                } else gestureDetector.onTouchEvent(event);
+            }
             return false;
         });
 
@@ -712,6 +719,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         int orientation = getResources().getConfiguration().orientation;
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
         if (!state.fitChannels && newCbin == state.getCbin(orientation)) {
+            // The displayed group can still have a different replacement in flight.
+            navigator.cancelChannels();
             return;
         }
         changeChannels(newCbin, state.horizontalOffsetPx);
@@ -1177,7 +1186,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     private Double energyInput(EditText field) {
         field.setError(null);
         try {
-            double value = Double.parseDouble(field.getText().toString().trim().replace(',', '.'));
+            double value = SpectrogramDialogs.decimal(field);
             if (!Double.isNaN(value) && !Double.isInfinite(value)) return value;
         } catch (NumberFormatException ignored) { /* Report on this field. */ }
         field.setError(getString(R.string.spg_invalid));
@@ -1187,7 +1196,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     private void energyRange() {
         AtomSpectraSpectrogramView plot = findViewById(R.id.viewSpectrogram);
         double min = plot.visibleEnergyMin(), max = plot.visibleEnergyMax();
-        if (!(max > min)) { channelOptions(); return; }
+        if (!(max > min) || Double.isInfinite(min) || Double.isInfinite(max)) { channelOptions(); return; }
         SpectrogramSheet sheet = new SpectrogramSheet(this,R.string.water_range_title);
         int type = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED;
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
@@ -1195,10 +1204,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         double[] calibration = plot.visibleCalibration();
         if (request != null && !java.util.Arrays.equals(request.calibration, calibration))
             request = state.energyRequest = null;
-        EditText lo = sheet.field(R.string.water_low, request == null ? energyText(min)
-                : java.math.BigDecimal.valueOf(request.low).stripTrailingZeros().toPlainString(), type);
-        EditText hi = sheet.field(R.string.water_high, request == null ? energyText(max)
-                : java.math.BigDecimal.valueOf(request.high).stripTrailingZeros().toPlainString(), type);
+        EditText lo = sheet.field(R.string.water_low,
+                SpectrogramDialogs.editableNumber(request == null ? min : request.low), type);
+        EditText hi = sheet.field(R.string.water_high,
+                SpectrogramDialogs.editableNumber(request == null ? max : request.high), type);
         if (request != null && (Math.abs(request.low - min) >= .005 || Math.abs(request.high - max) >= .005))
             sheet.note(getString(R.string.energy_actual, energyText(min), energyText(max)));
         TextView error = sheet.note("");
@@ -1374,6 +1383,11 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
 
     private void updateSpectrogram(boolean scrollToBottom) {
         updateSpectrogram(scrollToBottom, -1, 0, null);
+    }
+
+    void showLiveTail() {
+        updateSpectrogram(true);
+        updateMapMenu();
     }
 
     void publishPage(long center, int carry) {
@@ -1658,6 +1672,9 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             Handler mainHandler = new Handler(Looper.getMainLooper());
             SpectrogramStorage.beginExport();
             isExportingSpectrum = true;
+            // Disable the current screen before the name dialog gives focus back.
+            // Broadcasts also notify a replacement activity after rotation.
+            updateExportButton();
             new Thread(() -> {
                 appContext.sendBroadcast(exportStateChanged);
                 String saved = null;
@@ -1785,8 +1802,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
 
     private void showSpectrumBinDialog() {
         final EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_NUMBER);
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(String.valueOf(SpectrogramUIViewState.MAX_SBIN).length())});
+        SpectrogramDialogs.numberInput(input, InputType.TYPE_CLASS_NUMBER);
         input.setText(String.valueOf(SpectrogramUIViewState.instance.sbin));
         input.selectAll();
 
@@ -1796,7 +1812,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 .setView(input)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
                     try {
-                        applySpectrumBin(Integer.parseInt(input.getText().toString().trim()));
+                        int rows = Integer.parseInt(input.getText().toString().trim());
+                        if (rows >= 1 && rows <= SpectrogramUIViewState.MAX_SBIN) applySpectrumBin(rows);
                     } catch (NumberFormatException ignored) {
                         // empty or invalid input: keep current binning
                     }

@@ -185,7 +185,9 @@ final class SpectrogramColors {
     }
 
     Draft retain() {
-        return sheet != null && sheet.isShowing() ? new Draft(editor, state) : null;
+        if (sheet == null || !sheet.isShowing()) return null;
+        editor.bar.cancelDrag();
+        return new Draft(editor, state);
     }
 
     void colorOptions() { colorOptions(null); }
@@ -289,6 +291,8 @@ final class SpectrogramColors {
                     if (s == low.getText()) lowerValue = parse(low);
                     else upperValue = parse(high);
                     if (valid(lowerValue, upperValue)) {
+                        low.setError(null);
+                        high.setError(null);
                         setLimits(lowerValue, upperValue);
                         state.autoRange = false;
                         auto.setChecked(false);
@@ -318,7 +322,13 @@ final class SpectrogramColors {
                 }
                 if (available && !valid(lowerValue, upperValue)
                         && !(lowerValue == 0 && upperValue == 0 && plot.colorHigh() == 0)) {
-                    high.setError(activity.getString(R.string.spg_invalid));
+                    String error = activity.getString(R.string.spg_invalid);
+                    boolean badLow = !validLimit(lowerValue);
+                    boolean badHigh = !validLimit(upperValue);
+                    low.setError(badLow ? error : null);
+                    // If both numbers are representable, the upper limit must
+                    // exceed the lower one even after rounding their ratio.
+                    high.setError(badHigh || !badLow ? error : null);
                     return;
                 }
                 // The watcher already applied edits. Preserve full precision for untouched limits.
@@ -436,8 +446,12 @@ final class SpectrogramColors {
             return field;
         }
 
+        boolean validLimit(double value) {
+            return value >= 0 && value <= Float.MAX_VALUE;
+        }
+
         boolean valid(double a, double b) {
-            return a >= 0 && b > a && b <= Float.MAX_VALUE && (float)(a / b) < 1;
+            return validLimit(a) && validLimit(b) && b > a && (float)(a / b) < 1;
         }
 
         void setLimits(double a, double b) {
@@ -453,6 +467,8 @@ final class SpectrogramColors {
             syncing = true;
             lowerValue = signed ? 0 : Math.max(0, plot.colorLow());
             upperValue = Math.max(0, plot.colorHigh());
+            low.setError(null);
+            high.setError(null);
             low.setText(number(lowerValue));
             high.setText(number(upperValue));
             auto.setChecked(state.autoRange);
@@ -473,13 +489,17 @@ final class SpectrogramColors {
             if (state.autoRange) fitVisible();
             updateChoices();
             sync();
-            syncing = true;
-            lowerValue = draft.lower;
-            upperValue = draft.upper;
-            low.setText(draft.low);
-            high.setText(draft.high);
-            syncing = false;
+            restoreInputs(draft.lower, draft.upper, draft.low, draft.high);
             if (draft.picker != 0) choose(draft.picker);
+        }
+
+        void restoreInputs(double lower, double upper, String lowText, String highText) {
+            syncing = true;
+            lowerValue = lower;
+            upperValue = upper;
+            low.setText(lowText);
+            high.setText(highText);
+            syncing = false;
         }
 
         void restore() {
@@ -493,6 +513,31 @@ final class SpectrogramColors {
             final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
             final RectF rect = new RectF();
             int handle;
+            private Start start;
+            private float lastX;
+
+            // Roll back only the current drag. Other edits in the sheet are still pending.
+            private final class Start {
+                final SpectrogramProjection mode = projection;
+                final boolean automatic = state.autoRange;
+                final double ceiling = state.colorCeiling;
+                final float min = state.colorBarMinFraction, max = state.colorBarMaxFraction;
+                final long first = state.colorFirst, last = state.colorLast;
+                final double lower = lowerValue, upper = upperValue;
+                final String lowText = low.getText().toString(), highText = high.getText().toString();
+
+                void restore() {
+                    state.autoRange = automatic;
+                    state.colorCeiling = ceiling;
+                    state.colorBarMinFraction = min;
+                    state.colorBarMaxFraction = max;
+                    state.colorFirst = first;
+                    state.colorLast = last;
+                    plot.refreshColors();
+                    sync();
+                    restoreInputs(lower, upper, lowText, highText);
+                }
+            }
 
             RangeBar() {
                 super(SpectrogramColors.this.activity);
@@ -528,16 +573,25 @@ final class SpectrogramColors {
             }
 
             @Override public boolean onTouchEvent(MotionEvent e) {
-                if (!isEnabled()) return false;
                 int action = e.getActionMasked();
-                float at = Math.max(0, Math.min(1, (e.getX() - left()) / (right() - left())));
                 if (action == MotionEvent.ACTION_DOWN) {
+                    if (!isEnabled()) return false;
+                    start = new Start();
                     getParent().requestDisallowInterceptTouchEvent(true);
                     handle = signed || Math.abs(e.getX() - x(plot.colorHigh()))
                             < Math.abs(e.getX() - x(plot.colorLow())) ? 1 : 0;
                     lowFocus();
                 }
-                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                if (start == null) return true;
+                if (action == MotionEvent.ACTION_CANCEL || e.getPointerCount() > 1 || !isEnabled()
+                        || start.mode != projection || archive != AtomSpectraSpectrogramData.instance.archive()) {
+                    cancelDrag();
+                    return true;
+                }
+                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE
+                        || action == MotionEvent.ACTION_UP && e.getX() != lastX) {
+                    lastX = e.getX();
+                    float at = Math.max(0, Math.min(1, (lastX - left()) / (right() - left())));
                     double a = Math.max(0, plot.colorLow()), b = plot.colorHigh();
                     double v = Math.max(max / 1000, Math.round(at * 1000) * max / 1000);
                     if (handle == 0) a = Math.min(v, b * .999);
@@ -547,13 +601,22 @@ final class SpectrogramColors {
                         setLimits(a, b);
                         sync();
                     }
-                    return true;
                 }
-                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (action == MotionEvent.ACTION_UP) {
+                    start = null;
                     getParent().requestDisallowInterceptTouchEvent(false);
-                    if (action == MotionEvent.ACTION_UP) performClick();
+                    performClick();
                 }
                 return true;
+            }
+
+            void cancelDrag() {
+                if (start == null) return;
+                Start previous = start;
+                start = null;
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                if (previous.mode == state.projection && archive == AtomSpectraSpectrogramData.instance.archive())
+                    previous.restore();
             }
 
             void lowFocus() {

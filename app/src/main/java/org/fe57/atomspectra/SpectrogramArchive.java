@@ -45,10 +45,17 @@ final class SpectrogramArchive {
 
         Part(File file, int version, CancellationToken token, ProgressCallback<Long> verify,
              SpectrogramReader.Bounds converted, boolean fast) throws IOException {
+            this(file, version, token, verify, converted, fast, null);
+        }
+
+        Part(File file, int version, CancellationToken token, ProgressCallback<Long> verify,
+             SpectrogramReader.Bounds converted, boolean fast, String resumeDevice) throws IOException {
             this.file = file;
             this.version = version;
             activeKey = null;
             try (SpectrogramReader reader = new SpectrogramReader(file, version)) {
+                if (resumeDevice != null && !resumeDevice.equals(reader.nativeIdentity()))
+                    throw new IOException("ASWF history changed");
                 detector = reader.detector();
                 header = SpectrogramMetadata.aswfHeader(version, reader.metadata);
                 count = reader.rows;
@@ -142,7 +149,7 @@ final class SpectrogramArchive {
         for (Part p : parts) {
             long start = Math.max(0, first - p.first);
             long stop = Math.min(p.count - 1, last - p.first);
-            if (start <= stop) files.add(new SegmentExportRange(Uri.fromFile(p.file), p.version, start, stop));
+            if (start <= stop) files.add(new SegmentExportRange(Uri.fromFile(p.file), p.version, start, stop, p.count));
         }
         return new Range(id, first, last, files);
     }
@@ -209,6 +216,13 @@ final class SpectrogramArchive {
 
     AtomSpectraSpectrogramData window(long start, int limit, CancellationToken token,
                                       ProgressCallback<Long> progress, SpectrogramWindowLoader cache) throws IOException {
+        return window(start, limit, token, progress, cache, null, null);
+    }
+
+    // During recovery, read the staged copy but bind each segment to its final file.
+    AtomSpectraSpectrogramData window(long start, int limit, CancellationToken token,
+                                      ProgressCallback<Long> progress, SpectrogramWindowLoader cache,
+                                      File stagedTail, String resumeDevice) throws IOException {
         if (start < 0 || start > total || limit < 1) throw new IllegalArgumentException("Invalid window");
         long stop = start + Math.min(total - start, limit);
         AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
@@ -220,8 +234,14 @@ final class SpectrogramArchive {
             long to = Math.min(part.count, stop - offset);
             if (from < to) {
                 data.addWindowSegment(Uri.fromFile(part.file), part.version, from, part.detector);
-                try (SpectrogramReader reader = new SpectrogramReader(part.file, part.version)) {
+                File input = stagedTail != null && part == tail() ? stagedTail : part.file;
+                try (SpectrogramReader reader = new SpectrogramReader(input, part.version)) {
                     if (reader.rows < to) throw new IOException("ASWF history changed");
+                    // The initial resume page reopens the file after the header check.
+                    // Ordinary live windows are allowed to grow between reads.
+                    if (resumeDevice != null && (reader.rows != part.count
+                            || !resumeDevice.equals(reader.nativeIdentity())))
+                        throw new IOException("ASWF history changed");
                     if (cache != null) cache.read(part, reader, from, to, data, token);
                     // addRow reduces counts immediately and clones calibration. A streaming
                     // scan can therefore reuse its channel buffer even on the first page.

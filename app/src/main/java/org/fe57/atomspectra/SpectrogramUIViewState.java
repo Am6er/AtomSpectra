@@ -215,20 +215,20 @@ public final class SpectrogramUIViewState {
     }
 
     public static boolean canIncreaseCbin(int value) {
-        return cbinIndex(clampCbin(value)) < CBIN_VALUES.length - 1;
+        return nearestCbinIndex(value) < CBIN_VALUES.length - 1;
     }
 
     public static boolean canDecreaseCbin(int value) {
-        return cbinIndex(clampCbin(value)) > 0;
+        return nearestCbinIndex(value) > 0;
     }
 
     public static int nextCbin(int value) {
-        int index = cbinIndex(clampCbin(value));
+        int index = nearestCbinIndex(value);
         return CBIN_VALUES[Math.min(index + 1, CBIN_VALUES.length - 1)];
     }
 
     public static int previousCbin(int value) {
-        int index = cbinIndex(clampCbin(value));
+        int index = nearestCbinIndex(value);
         return CBIN_VALUES[Math.max(index - 1, 0)];
     }
 
@@ -411,25 +411,21 @@ public final class SpectrogramUIViewState {
     }
 
     private static int clampCbin(int value) {
-        int nearestValue = CBIN_VALUES[0];
-        int nearestDistance = Math.abs(value - nearestValue);
-        for (int cbin : CBIN_VALUES) {
-            int distance = Math.abs(value - cbin);
-            if (distance < nearestDistance) {
-                nearestValue = cbin;
-                nearestDistance = distance;
-            }
-        }
-        return nearestValue;
+        return CBIN_VALUES[nearestCbinIndex(value)];
     }
 
-    private static int cbinIndex(int value) {
-        for (int i = 0; i < CBIN_VALUES.length; i++) {
-            if (CBIN_VALUES[i] == value) {
-                return i;
+    private static int nearestCbinIndex(int value) {
+        // Preferences may contain any signed int. Widen before subtracting and keep the smaller group on ties.
+        int nearest = 0;
+        long distance = Math.abs((long) value - CBIN_VALUES[0]);
+        for (int i = 1; i < CBIN_VALUES.length; i++) {
+            long candidate = Math.abs((long) value - CBIN_VALUES[i]);
+            if (candidate < distance) {
+                nearest = i;
+                distance = candidate;
             }
         }
-        return 0;
+        return nearest;
     }
 
     private static String sanitizeScale(String value) {

@@ -173,12 +173,17 @@ final class SpectrogramMetadataCache extends SQLiteOpenHelper {
     static synchronized void store(Context c, List<Update> batch, CancellationSignal signal) {
         if (batch.isEmpty() || signal != null && signal.isCanceled()) return;
         try {
-            SQLiteDatabase db = database(c);
-            db.beginTransaction();
+            SQLiteDatabase db = null;
             try {
                 for (Update update : batch) {
                     Document file = update.file;
                     if (!file.known() || file.generation != epoch) continue;
+                    // A stale batch delivered after Clear must not recreate the database.
+                    if (db == null) {
+                        SQLiteDatabase current = database(c);
+                        current.beginTransaction();
+                        db = current;
+                    }
                     ContentValues values = new ContentValues();
                     values.put("id", file.key);
                     values.put("bytes", file.size);
@@ -189,14 +194,18 @@ final class SpectrogramMetadataCache extends SQLiteOpenHelper {
                     values.put("stored", System.currentTimeMillis());
                     db.replaceOrThrow("headers", null, values);
                 }
+                if (db == null) return;
                 long now = System.currentTimeMillis();
                 if (now >= nextTrim) {
                     db.execSQL("DELETE FROM headers WHERE rowid IN (SELECT rowid FROM headers " +
                             "ORDER BY stored DESC LIMIT -1 OFFSET 10000)");
-                    nextTrim = now + 3600000;
                 }
-                if (signal == null || !signal.isCanceled()) db.setTransactionSuccessful();
-            } finally { db.endTransaction(); }
+                if (signal != null && signal.isCanceled()) return;
+                db.setTransactionSuccessful();
+                if (now >= nextTrim) nextTrim = now + 3600000;
+            } finally {
+                if (db != null) db.endTransaction();
+            }
         } catch (RuntimeException e) { warn(e); }
     }
 

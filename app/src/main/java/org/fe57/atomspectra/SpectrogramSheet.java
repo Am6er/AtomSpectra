@@ -103,7 +103,9 @@ final class SpectrogramSheet extends Dialog {
         EditText e = new EditText(owner);
         e.setSingleLine();
         e.setTextSize(16);
-        e.setInputType(type);
+        if ((type & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER)
+            SpectrogramDialogs.numberInput(e, type);
+        else e.setInputType(type);
         e.setText(value);
         e.setContentDescription(label);
         e.setSelectAllOnFocus(true);

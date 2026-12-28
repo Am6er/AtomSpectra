@@ -28,32 +28,40 @@ final class SpectrogramRangeExporter {
         }
 
         void add(SpectrogramReader.Row row, String detector) throws IOException {
-            if (counts == null && row.hasStart && row.micros != 0) startMillis = row.startMillis;
+            boolean first = counts == null;
             add(row.counts, row.micros, row.millis, row.calibration, detector, row.nonzero, row.size);
+            if (first && row.hasStart && row.micros != 0) startMillis = row.startMillis;
         }
 
         private void add(long[] values, long duration, long timestamp, double[] coefficients, String detector,
                          int[] nonzero, int size) throws IOException {
             if (duration == 0) return;
-            if (counts == null) {
-                counts = new long[values.length];
-                calibration = coefficients;
-                device = detector;
-            } else if (values.length != counts.length || !Arrays.equals(calibration, coefficients)
-                    || !device.equals(detector)) {
+            if (counts != null && (values.length != counts.length || !Arrays.equals(calibration, coefficients)
+                    || !device.equals(detector))) {
                 throw new IncompatibleScale();
             }
             long updated = micros + duration;
             if ((updated ^ Long.MIN_VALUE) < (micros ^ Long.MIN_VALUE))
                 throw new IOException("Duration overflow");
-            micros = updated;
-            end = timestamp;
+            // Validate the entire contribution before publishing any channel or time bound.
+            long nextTotal = total;
+            for (int k = 0; k < size; k++) {
+                long value = values[nonzero == null ? k : nonzero[k]];
+                if (value < 0 || value > Long.MAX_VALUE - nextTotal) throw new IOException("Counts overflow");
+                nextTotal += value;
+            }
+            if (counts == null) {
+                counts = new long[values.length];
+                calibration = coefficients;
+                device = detector;
+            }
             for (int k = 0; k < size; k++) {
                 int i = nonzero == null ? k : nonzero[k];
-                if (values[i] < 0 || values[i] > Long.MAX_VALUE - total) throw new IOException("Counts overflow");
-                total += values[i];
                 counts[i] += values[i];
             }
+            total = nextTotal;
+            micros = updated;
+            end = timestamp;
         }
 
         Spectrum spectrum(Context c, String name) throws IOException {

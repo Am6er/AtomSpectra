@@ -1,0 +1,714 @@
+package org.fe57.atomspectra;
+import android.graphics.Color;
+import org.junit.Test;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import static org.junit.Assert.*;
+
+public class SpectrogramLevelsWindowTest {
+    private static File writeLevelsFile(File directory, String name, int channels, int rows) throws IOException {
+        List<aswf.Spectrum> spectra = new ArrayList<>(rows);
+        for (int i = 0; i < rows; i++) {
+            long[] counts = new long[channels];
+            for (int c = 0; c < channels; c++) counts[c] = (long) (c + 1) * (i + 1);
+            spectra.add(aswf.Spectrum.of((i + 1) * 10_000_000L, 1_000_000L, 1, i, 0, counts, null, null));
+        }
+        File file = new File(directory, name);
+        aswf.AswfWriter.write(file.getPath(), channels, spectra);
+        return file;
+    }
+
+    private static SpectrogramArchive.Part levelsPart(File file) throws IOException {
+        return new SpectrogramArchive.Part(file, 7, new CancellationToken());
+    }
+
+    private static ProgressCallback<Integer> ignoreProgress() {
+        return ignored -> {};
+    }
+
+    private static void deleteLevelsDirectory(File directory) throws IOException {
+        File[] files = directory.listFiles();
+        if (files != null) for (File file : files) Files.deleteIfExists(file.toPath());
+        Files.deleteIfExists(directory.toPath());
+    }
+
+    @Test public void binnedWindowIsFileAlignedAcrossPartsAndReusesOnlyMatchingSlicesAfterChannelChange()
+            throws Exception {
+        File directory = Files.createTempDirectory("aswf-levels-parts-").toFile();
+        try {
+            SpectrogramMemory.reset();
+            File fileA = writeLevelsFile(directory, "two.aswf", 2, 24);
+            File fileB = writeLevelsFile(directory, "three.aswf", 3, 12);
+            SpectrogramArchive.Part partA = levelsPart(fileA);
+            SpectrogramArchive.Part partB = levelsPart(fileB);
+            assertEquals(2, partA.channels);
+            assertEquals(3, partB.channels);
+            SpectrogramArchive archive = new SpectrogramArchive();
+            archive.append(partA);
+            archive.append(partB);
+            CancellationToken token = new CancellationToken();
+            assertTrue(SpectrogramMemory.levelRows() > 0);
+
+            SpectrogramLevels uncached = new SpectrogramLevels();
+            List<Integer> uncachedProgress = new ArrayList<>();
+            AtomSpectraSpectrogramData uncachedPartial = uncached.window(archive, 16, 20, 4, token,
+                    uncachedProgress::add, false);
+            assertEquals(Arrays.asList(20, 40, 60, 80, 100), uncachedProgress);
+            assertBinnedRange(uncachedPartial, true);
+
+            SpectrogramLevels levels = new SpectrogramLevels();
+            List<Integer> fullProgress = new ArrayList<>();
+            AtomSpectraSpectrogramData full = levels.window(archive, 0, 36, 4, token, fullProgress::add, false);
+            assertEquals(Arrays.asList(11, 22, 33, 44, 55, 66, 77, 88, 100), fullProgress);
+            assertBinnedRange(full, false);
+
+            List<Integer> cachedProgress = new ArrayList<>();
+            AtomSpectraSpectrogramData cachedPartial = levels.window(archive, 16, 20, 4, token,
+                    cachedProgress::add, false);
+            assertTrue(cachedProgress.isEmpty());
+            assertBinnedRange(cachedPartial, true);
+
+            IOException unaligned = assertThrows(IOException.class,
+                    () -> levels.window(archive, 2, 8, 4, token, ignoreProgress(), false));
+            assertEquals("Unaligned spectrogram page", unaligned.getMessage());
+            List<Integer> afterFailure = new ArrayList<>();
+            levels.window(archive, 16, 20, 4, token, afterFailure::add, false);
+            assertTrue(afterFailure.isEmpty());
+
+            // Only the second file changes on disk; its full cached page must be rebuilt for every channel count.
+            assertTrue(fileB.setLastModified(fileB.lastModified() + 2000));
+            List<Integer> modifiedProgress = new ArrayList<>();
+            AtomSpectraSpectrogramData modified = levels.window(archive, 0, 36, 4, token,
+                    modifiedProgress::add, false);
+            assertEquals(Arrays.asList(77, 88, 100), modifiedProgress);
+            assertBinnedRange(modified, false);
+
+            archive.live = true;
+            try {
+                AtomSpectraSpectrogramData raw = levels.window(archive, 0, 36, 1, token,
+                        ignoreProgress(), false);
+                AtomSpectraSpectrogramData.Snapshot snapshot = raw.takeSnapshot();
+                assertEquals(2, snapshot.getSegments().size());
+                AtomSpectraSpectrogramData.SegmentData rawA = snapshot.getSegments().get(0);
+                AtomSpectraSpectrogramData.SegmentData rawB = snapshot.getSegments().get(1);
+                assertEquals(24, rawA.getRowCount());
+                assertEquals(24, rawA.chart.size());
+                assertArrayEquals(new float[]{1f, 2f}, rawA.getSpectrogram().get(0), 0f);
+                assertArrayEquals(new float[]{24f, 48f}, rawA.getSpectrogram().get(23), 0f);
+                assertEquals(12, rawB.getRowCount());
+                assertEquals(12, rawB.chart.size());
+                assertArrayEquals(new float[]{1f, 2f, 3f}, rawB.getSpectrogram().get(0), 0f);
+                assertArrayEquals(new float[]{12f, 24f, 36f}, rawB.getSpectrogram().get(11), 0f);
+            } finally {
+                archive.live = false;
+            }
+
+            SpectrogramMemory.trim();
+            try {
+                List<Integer> fallbackProgress = new ArrayList<>();
+                AtomSpectraSpectrogramData fallback = levels.window(archive, 0, 36, 4, token,
+                        fallbackProgress::add, false);
+                assertEquals(Arrays.asList(11, 22, 33, 44, 55, 66, 77, 88, 100), fallbackProgress);
+                assertBinnedRange(fallback, false);
+                assertEquals(8, levels.pinchBin(partA, 8, Integer.MAX_VALUE));
+            } finally {
+                SpectrogramMemory.reset();
+            }
+        } finally {
+            deleteLevelsDirectory(directory);
+        }
+    }
+
+    private static int[] rasterColors() {
+        return new int[]{Color.BLACK, 0xff400000, 0xff800000, Color.RED};
+    }
+
+    private static void addRasterRows(AtomSpectraSpectrogramData data, int channels, int firstRow, int count) {
+        double[] grid = {0, 1};
+        for (int row = firstRow; row < firstRow + count; row++) {
+            long[] counts = new long[channels];
+            for (int x = 0; x < channels; x++) counts[x] = (x + 3 * row) % 4;
+            if (channels > 1) counts[channels - 1] = 0;
+            data.addDelta(counts, 1, (row + 1) * 1000L, grid, RowTelemetry.EMPTY);
+        }
+    }
+
+    private static AtomSpectraSpectrogramData rasterData(int channels, int rows) {
+        AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+        data.addWindowSegment(null, 8, 0, "raster");
+        addRasterRows(data, channels, 0, rows);
+        return data;
+    }
+
+    private static SpectrogramFrame rasterFrame(AtomSpectraSpectrogramData data) {
+        return new SpectrogramFrame(data.takeSnapshot(), 1, 1, SpectrogramProjection.ORIGINAL);
+    }
+
+    private static void assertRasterMatchesSamples(SpectrogramRaster raster, SpectrogramFrame frame,
+                                                   SpectrogramRaster.Style style) {
+        assertNotNull(raster);
+        int width = raster.image.getWidth();
+        int y = 0;
+        for (List<float[]> segment : frame.segments) {
+            for (float[] samples : segment) {
+                assertEquals(width, samples.length);
+                for (int x = 0; x < width; x++) {
+                    assertEquals("raster pixel at " + x + "," + y,
+                            style.color(samples[x]), raster.image.getPixel(x, y));
+                }
+                y++;
+            }
+        }
+        assertEquals(raster.image.getHeight(), y);
+    }
+
+    @Test public void rasterPreparationSkipsEmptySegmentsAndMatchesMixedNeighborSamples() throws Exception {
+        AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+        data.addWindowSegment(null, 8, 0, "empty-first");
+        SpectrogramFrame empty = rasterFrame(data);
+        CancellationToken token = new CancellationToken();
+        int[] colors = rasterColors();
+        SpectrogramRaster.Style style = new SpectrogramRaster.Style(colors, 0, 1.0 / (colors.length - 1), 0);
+
+        assertTrue(empty.segments.get(0).isEmpty());
+        assertNull(style.prepare(empty, token));
+        assertNull(empty.raster);
+        assertEquals(0, empty.segments.get(0).size());
+
+        data.addWindowSegment(null, 8, 0, "samples");
+        addRasterRows(data, 4, 0, 3);
+        data.addWindowSegment(null, 8, 0, "empty-last");
+        SpectrogramFrame mixed = rasterFrame(data);
+        assertEquals(3, mixed.segments.size());
+        assertTrue(mixed.segments.get(0).isEmpty());
+        assertEquals(3, mixed.segments.get(1).size());
+        assertTrue(mixed.segments.get(2).isEmpty());
+
+        SpectrogramRaster raster = style.prepare(mixed, token);
+        assertRasterMatchesSamples(raster, mixed, style);
+        assertArrayEquals(new int[]{0, 0, 3}, raster.starts);
+        assertEquals(4, raster.image.getWidth());
+        assertEquals(3, raster.image.getHeight());
+        assertEquals(colors[1], raster.image.getPixel(1, 0));
+        assertEquals(colors[3], raster.image.getPixel(0, 1));
+        assertEquals(colors[2], raster.image.getPixel(0, 2));
+        assertNull(empty.raster);
+        assertNull(style.prepare(empty, token));
+    }
+
+    @Test public void rasterPixelBudgetAllowsExactBoundaryAndFallsBackAboveItWithoutChangingNeighbors()
+            throws Exception {
+        int channels = 128, rows = 1024;
+        AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+        data.addWindowSegment(null, 8, 0, "pixel-budget");
+        addRasterRows(data, channels, 0, rows - 1);
+        SpectrogramFrame below = rasterFrame(data);
+        addRasterRows(data, channels, rows - 1, 1);
+        SpectrogramFrame exact = rasterFrame(data);
+        addRasterRows(data, channels, rows, 1);
+        SpectrogramFrame overRows = rasterFrame(data);
+        SpectrogramFrame overWidth = rasterFrame(rasterData(channels + 1, rows));
+
+        int[] colors = rasterColors();
+        SpectrogramRaster.Style style = new SpectrogramRaster.Style(colors, 0, 1.0 / (colors.length - 1), 0);
+        CancellationToken token = new CancellationToken();
+        SpectrogramMemory.trim();
+        try {
+            SpectrogramRaster belowRaster = style.prepare(below, token);
+            assertNotNull(belowRaster);
+            assertEquals(channels, belowRaster.image.getWidth());
+            assertEquals(rows - 1, belowRaster.image.getHeight());
+            assertEquals(style.color(below.segments.get(0).get(rows - 2)[channels - 2]),
+                    belowRaster.image.getPixel(channels - 2, rows - 2));
+
+            SpectrogramRaster exactRaster = style.prepare(exact, token);
+            assertRasterMatchesSamples(exactRaster, exact, style);
+            assertArrayEquals(new int[]{0}, exactRaster.starts);
+            assertEquals(131072, exactRaster.image.getWidth() * exactRaster.image.getHeight());
+            assertNull(exact.raster);
+
+            assertNull(style.prepare(overRows, token));
+            assertNull(overRows.raster);
+            assertEquals(rows + 1, overRows.segments.get(0).size());
+            assertEquals(channels, overRows.segments.get(0).get(rows).length);
+            assertEquals(1f, overRows.segments.get(0).get(rows)[1], 0f);
+
+            assertNull(style.prepare(overWidth, token));
+            assertNull(overWidth.raster);
+            assertEquals(rows, overWidth.segments.get(0).size());
+            assertEquals(channels + 1, overWidth.segments.get(0).get(rows - 1).length);
+            assertEquals(2f, overWidth.segments.get(0).get(rows - 1)[1], 0f);
+
+            SpectrogramRaster recovered = style.prepare(below, token);
+            assertNotNull(recovered);
+            assertEquals(channels, recovered.image.getWidth());
+            assertEquals(rows - 1, recovered.image.getHeight());
+            assertEquals(style.color(below.segments.get(0).get(0)[1]),
+                    recovered.image.getPixel(1, 0));
+            assertEquals(style.color(below.segments.get(0).get(rows - 2)[channels - 1]),
+                    recovered.image.getPixel(channels - 1, rows - 2));
+        } finally {
+            SpectrogramMemory.reset();
+        }
+    }
+
+    @Test public void balancedMemoryLimitsRasterAreaAndFitsAnOverBudgetFrameWithoutChangingPeaks()
+            throws Exception {
+        android.content.Context app = androidx.test.platform.app.InstrumentationRegistry
+                .getInstrumentation().getTargetContext();
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        boolean configured = prefs.contains(SpectrogramMemory.KEY);
+        int original = prefs.getInt(SpectrogramMemory.KEY, 0);
+        int[] colors = rasterColors();
+        SpectrogramRaster.Style style = new SpectrogramRaster.Style(colors, 0, 1.0 / 3, 0);
+        CancellationToken token = new CancellationToken();
+        try {
+            prefs.edit().putInt(SpectrogramMemory.KEY, 1).apply();
+            SpectrogramMemory.configure(app);
+            assertEquals(1, SpectrogramMemory.profile());
+            assertNull(style.prepare(rasterFrame(rasterData(8, 0)), token));
+            SpectrogramFrame boundary = rasterFrame(rasterData(1024, 256));
+            SpectrogramRaster exact = style.prepare(boundary, token);
+            assertNotNull(exact);
+            assertEquals(1024, exact.image.getWidth());
+            assertEquals(256, exact.image.getHeight());
+            assertEquals(colors[3], exact.image.getPixel(0, 1));
+
+            SpectrogramFrame wide = rasterFrame(rasterData(1024, 257));
+            assertNull(style.prepare(wide, token));
+            SpectrogramRaster.Style fit = new SpectrogramRaster.Style(colors, 0, 1.0 / 3, 512);
+            SpectrogramRaster reduced = fit.prepare(wide, token);
+            assertNotNull(reduced);
+            assertEquals(512, reduced.image.getWidth());
+            assertEquals(257, reduced.image.getHeight());
+            assertEquals(colors[3], reduced.image.getPixel(1, 0));
+            assertEquals(1024, wide.segments.get(0).get(0).length);
+            assertEquals(3f, wide.segments.get(0).get(0)[3], 0);
+            assertNull(wide.raster);
+        } finally {
+            android.content.SharedPreferences.Editor restore = prefs.edit();
+            if (configured) restore.putInt(SpectrogramMemory.KEY, original);
+            else restore.remove(SpectrogramMemory.KEY);
+            restore.apply();
+            SpectrogramMemory.configure(app);
+        }
+    }
+
+    @Test public void rasterRowCapFallsBackAbove2048EvenWithPixelBudgetRoom() throws Exception {
+        int channels = 4, rows = 2048;
+        AtomSpectraSpectrogramData data = rasterData(channels, rows);
+        SpectrogramFrame atCap = rasterFrame(data);
+        addRasterRows(data, channels, rows, 1);
+        SpectrogramFrame aboveCap = rasterFrame(data);
+        int[] colors = rasterColors();
+        SpectrogramRaster.Style style = new SpectrogramRaster.Style(colors, 0, 1.0 / (colors.length - 1), 0);
+        CancellationToken token = new CancellationToken();
+        SpectrogramMemory.trim();
+        try {
+            assertTrue((long) (rows + 1) * channels < 131072L);
+            assertNull(style.prepare(aboveCap, token));
+            assertNull(aboveCap.raster);
+            assertEquals(rows + 1, aboveCap.segments.get(0).size());
+            assertEquals(1f, aboveCap.segments.get(0).get(rows)[1], 0f);
+
+            SpectrogramRaster raster = style.prepare(atCap, token);
+            assertRasterMatchesSamples(raster, atCap, style);
+            assertArrayEquals(new int[]{0}, raster.starts);
+            assertEquals(channels * rows, raster.image.getWidth() * raster.image.getHeight());
+            assertNull(atCap.raster);
+            assertNotNull(style.prepare(atCap, token));
+        } finally {
+            SpectrogramMemory.reset();
+        }
+    }
+
+    private static void assertBinnedRange(AtomSpectraSpectrogramData page, boolean partial) {
+        AtomSpectraSpectrogramData.Snapshot snapshot = page.takeSnapshot();
+        assertEquals(2, snapshot.getSegments().size());
+        AtomSpectraSpectrogramData.SegmentData a = snapshot.getSegments().get(0);
+        AtomSpectraSpectrogramData.SegmentData b = snapshot.getSegments().get(1);
+        float[][] ratesA = {{2.5f, 5f}, {6.5f, 13f}, {10.5f, 21f}, {14.5f, 29f}, {18.5f, 37f}, {22.5f, 45f}};
+        long[] timesA = {4000, 8000, 12000, 16000, 20000, 24000};
+        float[][] ratesB = {{2.5f, 5f, 7.5f}, {6.5f, 13f, 19.5f}, {10.5f, 21f, 31.5f}};
+        long[] timesB = {4000, 8000, 12000};
+        int first = partial ? 4 : 0;
+        int count = partial ? 2 : 6;
+        assertEquals(partial ? 8 : 24, a.getRowCount());
+        assertEquals(count, a.chart.size());
+        assertEquals(count, a.getSpectrogram().size());
+        for (int i = 0; i < count; i++) {
+            assertEquals(4.0, a.getDurations().get(i).doubleValue(), 0);
+            assertEquals(Long.valueOf(timesA[first + i]), a.getTimestamps().get(i));
+            assertArrayEquals(ratesA[first + i], a.getSpectrogram().get(i), 0f);
+        }
+        assertEquals(12, b.getRowCount());
+        assertEquals(3, b.chart.size());
+        for (int i = 0; i < 3; i++) {
+            assertEquals(4.0, b.getDurations().get(i).doubleValue(), 0);
+            assertEquals(Long.valueOf(timesB[i]), b.getTimestamps().get(i));
+            assertArrayEquals(ratesB[i], b.getSpectrogram().get(i), 0f);
+        }
+        List<AtomSpectraSpectrogramData.SegmentExportRange> ranges = snapshot.resolveExportRanges(0, 0, 1, 11);
+        assertEquals(2, ranges.size());
+        assertEquals(partial ? 16 : 0, ranges.get(0).fileFromDelta);
+        assertEquals(23, ranges.get(0).fileToDelta);
+        assertEquals(0, ranges.get(1).fileFromDelta);
+        assertEquals(11, ranges.get(1).fileToDelta);
+    }
+
+    @Test public void smallLevelCacheKeepsOnlyCompleteFittedPagesAndRejectsStalePublication() throws Exception {
+        File directory = Files.createTempDirectory("aswf-levels-cache-").toFile();
+        try {
+            SpectrogramMemory.reset();
+            int budget = SpectrogramMemory.levelRows();
+            assertTrue(budget >= 24);
+            File fileA = writeLevelsFile(directory, "cache.aswf", 2, 24);
+            SpectrogramArchive archive = new SpectrogramArchive();
+            SpectrogramArchive.Part partA = levelsPart(fileA);
+            archive.append(partA);
+            CancellationToken token = new CancellationToken();
+
+            SpectrogramLevels levels = new SpectrogramLevels();
+            assertEquals(4, levels.pinchBin(partA, 4, budget));
+            assertEquals(1, levels.pinchBin(partA, 1, Integer.MAX_VALUE));
+            levels.window(archive, 0, 24, 2, token, ignoreProgress(), false); // 12 rows
+            assertEquals(2, levels.pinchBin(partA, 4, budget));
+            assertEquals(4, levels.pinchBin(partA, 4, 11));
+            assertEquals(8, levels.pinchBin(partA, 8, budget));
+            levels.window(archive, 0, 24, 12, token, ignoreProgress(), false); // 2 rows
+            assertEquals(12, levels.pinchBin(partA, 10, budget)); // retained 14
+            levels.window(archive, 0, 12, 6, token, ignoreProgress(), false); // partial, 2 rows
+            // A partial page cannot serve a full overview, even if its pitch is closer.
+            assertEquals(2, levels.pinchBin(partA, 4, Integer.MAX_VALUE));
+            levels.window(archive, 0, 24, 1, token, ignoreProgress(), false); // raw, 24 rows
+            assertEquals(10, levels.pinchBin(partA, 10, 39)); // retained 40
+            assertEquals(12, levels.pinchBin(partA, 10, 40));
+            levels.retainOverview(Integer.MAX_VALUE); // drops partial bin 6 and raw bin 1
+            assertEquals(10, levels.pinchBin(partA, 10, 13)); // retained 14
+            assertEquals(12, levels.pinchBin(partA, 10, 14));
+            assertEquals(2, levels.pinchBin(partA, 4, Integer.MAX_VALUE));
+
+            // Fitted pages: the partial-sized full page is evicted before the overview, then only the overview remains.
+            levels.clear();
+            assertEquals(4, levels.pinchBin(partA, 4, Integer.MAX_VALUE));
+            levels.window(archive, 0, 24, 3, token, ignoreProgress(), true); // overview, 8 rows
+            levels.window(archive, 0, 24, 12, token, ignoreProgress(), false); // full, 2 rows
+            levels.window(archive, 0, 24, 4, token, ignoreProgress(), false); // full, 6 rows
+            levels.retainOverview(10); // retained 16 -> 10: bin 4 is oversized for target / 5
+            assertEquals(4, levels.pinchBin(partA, 4, 9)); // retained 10
+            assertEquals(3, levels.pinchBin(partA, 4, 10)); // bin 4 gone, bin 3 remains the closest
+            levels.clear();
+            levels.window(archive, 0, 24, 3, token, ignoreProgress(), true); // overview, 8 rows
+            levels.window(archive, 0, 24, 24, token, ignoreProgress(), false); // fitted full page, 1 row
+            assertEquals(24, levels.pinchBin(partA, 32, Integer.MAX_VALUE));
+            assertEquals(3, levels.pinchBin(partA, 4, Integer.MAX_VALUE));
+            levels.retainOverview(5); // small fitted page first, overview last
+            assertEquals(32, levels.pinchBin(partA, 32, Integer.MAX_VALUE));
+            assertEquals(4, levels.pinchBin(partA, 4, Integer.MAX_VALUE));
+
+            // Clearing during a read invalidates the captured epoch, so nothing made by that read is retained.
+            levels.clear();
+            List<Integer> invalidatedProgress = new ArrayList<>();
+            boolean[] invalidated = {false};
+            AtomSpectraSpectrogramData invalidatedRead = levels.window(archive, 0, 24, 4, token, value -> {
+                invalidatedProgress.add(value);
+                if (!invalidated[0]) {
+                    levels.clear();
+                    invalidated[0] = true;
+                }
+            }, false);
+            assertEquals(Arrays.asList(16, 33, 50, 66, 83, 100), invalidatedProgress);
+            assertEquals(6, invalidatedRead.takeSnapshot().getSegments().get(0).chart.size());
+            List<Integer> cleanRetry = new ArrayList<>();
+            levels.window(archive, 0, 24, 4, token, cleanRetry::add, false);
+            assertEquals(invalidatedProgress, cleanRetry);
+
+            // A published overview caches both its levels and block sums; the second call reads nothing.
+            partA.blocks = null;
+            List<Integer> overviewProgress = new ArrayList<>();
+            AtomSpectraSpectrogramData overview = levels.window(archive, 0, 24, 8, token,
+                    overviewProgress::add, true);
+            assertEquals(Arrays.asList(33, 66, 100), overviewProgress);
+            assertEquals(3, overview.takeSnapshot().getSegments().get(0).chart.size());
+            SpectrogramBlockSums published = partA.blocks;
+            assertNotNull(published);
+            List<Integer> overviewHit = new ArrayList<>();
+            levels.window(archive, 0, 24, 8, token, overviewHit::add, true);
+            assertTrue(overviewHit.isEmpty());
+            assertSame(published, partA.blocks);
+
+            // Changing the file while its overview is read prevents the block sums and levels from being published as current.
+            partA.blocks = null;
+            SpectrogramLevels stale = new SpectrogramLevels();
+            long initialModified = fileA.lastModified();
+            List<Integer> changedProgress = new ArrayList<>();
+            boolean[] changed = {false};
+            AtomSpectraSpectrogramData changedRead = stale.window(archive, 0, 24, 8, token, value -> {
+                changedProgress.add(value);
+                if (!changed[0]) {
+                    assertTrue(fileA.setLastModified(initialModified + 4000));
+                    changed[0] = true;
+                }
+            }, true);
+            assertEquals(Arrays.asList(33, 66, 100), changedProgress);
+            assertEquals(3, changedRead.takeSnapshot().getSegments().get(0).chart.size());
+            assertNull(partA.blocks);
+            List<Integer> changedRetryProgress = new ArrayList<>();
+            stale.window(archive, 0, 24, 8, token, changedRetryProgress::add, true);
+            assertEquals(changedProgress, changedRetryProgress);
+            assertNotNull(partA.blocks);
+
+            // The same guard applies when the cache generation moves during a full overview scan.
+            partA.blocks = null;
+            SpectrogramLevels raced = new SpectrogramLevels();
+            List<Integer> racedProgress = new ArrayList<>();
+            boolean[] racedOnce = {false};
+            raced.window(archive, 0, 24, 8, token, value -> {
+                racedProgress.add(value);
+                if (!racedOnce[0]) {
+                    raced.clear();
+                    racedOnce[0] = true;
+                }
+            }, true);
+            assertNull(partA.blocks);
+            List<Integer> racedRetry = new ArrayList<>();
+            raced.window(archive, 0, 24, 8, token, racedRetry::add, true);
+            assertEquals(racedProgress, racedRetry);
+            assertNotNull(partA.blocks);
+
+            // One row more than the level budget is returned to the caller but is never retained.
+            int count = 2 * (budget + 1);
+            File fileB = writeLevelsFile(directory, "over-budget.aswf", 1, count);
+            SpectrogramArchive large = new SpectrogramArchive();
+            large.append(levelsPart(fileB));
+            SpectrogramLevels noRoom = new SpectrogramLevels();
+            List<Integer> firstAttempt = new ArrayList<>();
+            AtomSpectraSpectrogramData built = noRoom.window(large, 0, count, 2, token,
+                    firstAttempt::add, false);
+            assertFalse(firstAttempt.isEmpty());
+            AtomSpectraSpectrogramData.Snapshot page = built.takeSnapshot();
+            assertEquals(count, page.getSegments().get(0).getRowCount());
+            assertEquals(budget + 1, page.getSegments().get(0).chart.size());
+            assertEquals(1.5f, page.getSegments().get(0).getSpectrogram().get(0)[0], 0f);
+            assertEquals((float) ((2L * count - 1) / 2.0),
+                    page.getSegments().get(0).getSpectrogram().get(budget)[0], 0f);
+            List<Integer> secondAttempt = new ArrayList<>();
+            noRoom.window(large, 0, count, 2, token, secondAttempt::add, false);
+            assertEquals(firstAttempt, secondAttempt);
+        } finally {
+            SpectrogramMemory.reset();
+            deleteLevelsDirectory(directory);
+        }
+    }
+
+    @Test public void overviewPublishesAllThreeFittedLevelsAndReusesThemWithoutRefilling() throws Exception {
+        Path directory = Files.createTempDirectory("spectrogram-levels-");
+        File file = directory.resolve("levels.aswf").toFile();
+        try {
+            writeRows(file, 144, new long[]{10, 20});
+            SpectrogramArchive archive = new SpectrogramArchive();
+            SpectrogramArchive.Part part = new SpectrogramArchive.Part(file, 8, new CancellationToken());
+            archive.append(part);
+            assertTrue("The three fitted levels must fit the row cache", SpectrogramMemory.levelRows() >= 18);
+            assertTrue("The finest fitted level must fit one page", SpectrogramMemory.rows() >= 12);
+
+            List<Integer> progress = new ArrayList<>();
+            AtomSpectraSpectrogramData overview = archive.levels.window(archive, 0, (int) archive.total, 72,
+                    new CancellationToken(), pct -> progress.add(pct), true);
+            assertFalse(progress.isEmpty());
+            assertNotNull(part.blocks);
+            assertTrue(part.blocks.current(part));
+            assertEquals(144, overview.rowCount());
+
+            AtomSpectraSpectrogramData.SegmentData coarse = overview.takeSnapshot().getSegments().get(0);
+            assertEquals(72, coarse.stride);
+            assertEquals(2, coarse.getSpectrogram().size());
+            for (float[] row : coarse.getSpectrogram())
+                assertArrayEquals(new float[]{10, 20}, row, 0);
+
+            for (int bin : new int[]{36, 12}) {
+                List<Integer> cachedProgress = new ArrayList<>();
+                AtomSpectraSpectrogramData fitted = archive.levels.window(archive, 0, (int) archive.total, bin,
+                        new CancellationToken(), pct -> cachedProgress.add(pct), false);
+                AtomSpectraSpectrogramData.SegmentData segment = fitted.takeSnapshot().getSegments().get(0);
+                assertEquals(144, fitted.rowCount());
+                assertEquals(bin, segment.stride);
+                assertEquals(144 / bin, segment.getSpectrogram().size());
+                assertTrue("Published level " + bin + " was refilled", cachedProgress.isEmpty());
+                for (float[] row : segment.getSpectrogram())
+                    assertArrayEquals(new float[]{10, 20}, row, 0);
+            }
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    @Test public void grownSnapshotReusesTheCachedIncompleteFinalWindowPrefix() throws Exception {
+        Path directory = Files.createTempDirectory("spectrogram-tail-");
+        File firstFile = directory.resolve("first.aswf").toFile();
+        File secondFile = directory.resolve("second.aswf").toFile();
+        try {
+            writeRows(firstFile, 144, new long[]{10, 20});
+            writeRows(secondFile, 72, new long[]{30, 40});
+            SpectrogramArchive archive = new SpectrogramArchive();
+            SpectrogramArchive.Part first = new SpectrogramArchive.Part(firstFile, 8, new CancellationToken());
+            archive.append(first);
+            assertEquals(144, archive.total);
+
+            List<Integer> initialProgress = new ArrayList<>();
+            AtomSpectraSpectrogramData tail = archive.levels.window(archive, 72, 144, 24,
+                    new CancellationToken(), pct -> initialProgress.add(pct), false);
+            assertFalse(initialProgress.isEmpty());
+            assertEquals(72, tail.rowCount());
+            AtomSpectraSpectrogramData.SegmentData prefix = tail.takeSnapshot().getSegments().get(0);
+            assertEquals(72, prefix.getRowCount());
+            assertEquals(24, prefix.stride);
+            assertEquals(3, prefix.getSpectrogram().size());
+            for (float[] row : prefix.getSpectrogram())
+                assertArrayEquals(new float[]{10, 20}, row, 0);
+
+            SpectrogramArchive.Part second = new SpectrogramArchive.Part(secondFile, 8, new CancellationToken());
+            archive.append(second);
+            assertEquals(216, archive.total);
+            List<Integer> resumedProgress = new ArrayList<>();
+            AtomSpectraSpectrogramData grown = archive.levels.window(archive, 72, 144, 24,
+                    new CancellationToken(), pct -> resumedProgress.add(pct), false);
+            assertEquals(144, grown.rowCount());
+            assertEquals(3, resumedProgress.size());
+            assertEquals(66, resumedProgress.get(0).intValue());
+            assertEquals(100, resumedProgress.get(2).intValue());
+
+            AtomSpectraSpectrogramData.Snapshot page = grown.takeSnapshot();
+            assertEquals(2, page.getSegments().size());
+            AtomSpectraSpectrogramData.SegmentData reused = page.getSegments().get(0);
+            AtomSpectraSpectrogramData.SegmentData added = page.getSegments().get(1);
+            assertEquals(72, reused.getRowCount());
+            assertEquals(72, added.getRowCount());
+            assertEquals(24, reused.stride);
+            assertEquals(24, added.stride);
+            assertEquals(3, reused.getSpectrogram().size());
+            assertEquals(3, added.getSpectrogram().size());
+            for (float[] row : reused.getSpectrogram())
+                assertArrayEquals(new float[]{10, 20}, row, 0);
+            for (float[] row : added.getSpectrogram())
+                assertArrayEquals(new float[]{30, 40}, row, 0);
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    @Test public void sourceReplacementRebindsImportedPageWithoutLosingPreparedRows() throws Exception {
+        Path directory = Files.createTempDirectory("spectrogram-source-");
+        File file = directory.resolve("history.aswf").toFile();
+        try {
+            writeRows(file, 5, new long[]{3, 7});
+            AtomSpectraSpectrogramData loaded = new AtomSpectraSpectrogramData();
+            loaded.addWindowSegment(null, 8, 0, "A");
+            loaded.addDelta(new long[]{6, 4}, 1, 2000, new double[]{0, 1}, RowTelemetry.EMPTY);
+            assertNotNull(loaded.prepare(1, 1));
+
+            SpectrogramArchive previous = new SpectrogramArchive();
+            previous.live = true;
+            AtomSpectraSpectrogramData target = new AtomSpectraSpectrogramData();
+            target.replace(loaded, previous, 0);
+
+            SpectrogramArchive source = new SpectrogramArchive();
+            source.append(new SpectrogramArchive.Part(file, 8, new CancellationToken()));
+            target.replace(loaded, source, 1);
+            AtomSpectraSpectrogramData.Snapshot snapshot = target.takeSnapshot();
+            assertSame(source, snapshot.source);
+            assertEquals(1, snapshot.firstRow());
+            assertEquals(1, snapshot.rowCount());
+            assertEquals(5, snapshot.totalRows());
+            assertArrayEquals(new double[]{6, 4}, snapshot.averageSpectrum(0, 0, 0, 0), 0);
+            assertSame(snapshot, target.takeSnapshot());
+
+            AtomSpectraSpectrogramView.SelectionBound located = snapshot.project(1);
+            assertNotNull(located);
+            assertTrue(source.contains(located));
+            SpectrogramArchive.Range range = snapshot.range(located, located);
+            assertNotNull(range);
+            assertEquals(1, range.first);
+            assertEquals(1, range.last);
+            assertEquals(1, range.ranges.size());
+            assertEquals(1, range.ranges.get(0).fileFromDelta);
+            assertEquals(1, range.ranges.get(0).fileToDelta);
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    private static File writeCalibrationRows(Path directory, String name, int rows) throws IOException {
+        File file = directory.resolve(name).toFile();
+        try (aswf.AswfWriter.WriterSession writer = aswf.AswfWriter.createLive(file.getPath(), 2)) {
+            for (int i = 0; i < rows; i++) {
+                double[] calibration = i % 2 == 0 ? new double[]{1, 0} : new double[]{2, 0};
+                writer.write(aswf.Spectrum.of((i + 1) * 10_000_000L, 1_000_000L, 1, i, 255,
+                        new long[]{i + 1, 2L * (i + 1)}, calibration, null));
+            }
+            writer.complete();
+        }
+        return file;
+    }
+
+    @Test public void mixedCalibrationGroupsKeepTimeAndZoomRestoresEveryOriginalCount()
+            throws Exception {
+        Path directory = Files.createTempDirectory("aswf-fit-incompatible-");
+        try {
+            File file = writeCalibrationRows(directory, "calibrations.aswf", 32);
+            SpectrogramMemory.reset();
+            SpectrogramArchive archive = new SpectrogramArchive();
+            archive.append(levelsPart(file));
+            CancellationToken token = new CancellationToken();
+            AtomSpectraSpectrogramData grouped = archive.levels.window(archive, 0, 32, 2, token,
+                    ignoreProgress(), true);
+            AtomSpectraSpectrogramData.Snapshot overview = grouped.takeSnapshot();
+            AtomSpectraSpectrogramData.SegmentData coarse = overview.getSegments().get(0);
+            assertEquals(2, overview.stride());
+            assertEquals(16, coarse.getSpectrogram().size());
+            for (int i = 0; i < 16; i++) {
+                assertEquals((i + 1) * 2000L, (long) coarse.getTimestamps().get(i));
+                assertEquals(0f, coarse.getDurations().get(i), 0f);
+                assertArrayEquals(new float[]{0f, 0f}, coarse.getSpectrogram().get(i), 0f);
+            }
+
+            AtomSpectraSpectrogramData retry = archive.levels.window(archive, 0, 32, 1, token,
+                    ignoreProgress(), true);
+            AtomSpectraSpectrogramData.Snapshot snapshot = retry.takeSnapshot();
+            AtomSpectraSpectrogramData.SegmentData raw = snapshot.getSegments().get(0);
+            assertEquals(1, snapshot.stride());
+            assertEquals(32, raw.getRowCount());
+            assertEquals(32, raw.chart.size());
+            assertEquals(32, raw.getSpectrogram().size());
+            assertArrayEquals(new float[]{1f, 2f}, raw.getSpectrogram().get(0), 0f);
+            for (int i = 0; i < 32; i++) {
+                assertEquals((i + 1) * 1000L, (long) raw.getTimestamps().get(i));
+                assertEquals(1f, raw.getDurations().get(i), 0f);
+                assertArrayEquals(new float[]{i + 1, 2 * (i + 1)}, raw.getSpectrogram().get(i), 0f);
+            }
+        } finally {
+            SpectrogramMemory.reset();
+            deleteTree(directory);
+        }
+    }
+
+    private static void writeRows(File file, int rows, long[] counts) throws Exception {
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), counts.length)) {
+            for (int i = 0; i < rows; i++) writer.write(counts, 1_000_000L);
+            writer.complete();
+        }
+    }
+
+    private static void deleteTree(Path root) throws IOException {
+        if (root == null || !Files.exists(root)) return;
+        try (java.util.stream.Stream<Path> paths = Files.walk(root)) {
+            java.util.Iterator<Path> iterator = paths.sorted(java.util.Comparator.reverseOrder()).iterator();
+            while (iterator.hasNext()) Files.deleteIfExists(iterator.next());
+        }
+    }
+}

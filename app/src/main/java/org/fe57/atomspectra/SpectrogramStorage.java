@@ -4,8 +4,11 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
-import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.StructStat;
 
 import androidx.documentfile.provider.DocumentFile;
 
@@ -88,18 +91,27 @@ final class SpectrogramStorage {
             if ("file".equals(target.getScheme()) && file.getCanonicalFile().equals(
                     new File(target.getPath()).getCanonicalFile())) throw new IOException("No independent copy");
             byte[] digest = android.util.Base64.decode(record.getString("sha256"), android.util.Base64.DEFAULT);
-            try (InputStream input = new FileInputStream(file)) {
+            // Keep the verified inode open while waiting for the provider. The
+            // private name can refer to a different recording by the time it replies.
+            try (FileInputStream input = new FileInputStream(file)) {
+                StructStat verified = Os.fstat(input.getFD());
                 if (!MessageDigest.isEqual(digest, transfer(input, null))) throw new IOException("ASWF digest changed");
+                checkCopy(c, target, digest);
+                // Before API 27 stat only exposes whole seconds. A write of the
+                // same length in that second requires a fresh check of the bytes.
+                if (android.os.Build.VERSION.SDK_INT < 27) {
+                    input.getChannel().position(0);
+                    if (!MessageDigest.isEqual(digest, transfer(input, null))) throw new IOException("ASWF digest changed");
+                }
+                AtomSpectraSpectrogramData.instance.discardUnusedCopy(file, proof, verified);
             }
-            // The folder may have been unmounted or the document replaced since publication.
-            checkCopy(c, target, digest);
-            AtomSpectraSpectrogramData.instance.discardUnusedCopy(file, proof);
         } catch (Exception e) {
             synchronized (SpectrogramStorage.class) {
                 if (proof != null && proof.equals(receipt(c, file)) && file.isFile()
                         && !pending(c).contains(file.getName()) && !finishing.contains(file)) {
                     // Retry creates a new document. Keep both versions when the provider changed.
                     pending(c).edit().putLong(file.getName(), -1).apply();
+                    notifyPublicationChanged();
                 }
             }
             AtomSpectraLog.error(c, TAG, "Keeping private ASWF copy: " + file.getName(), e);
@@ -107,9 +119,19 @@ final class SpectrogramStorage {
     }
 
     // Called under the model lock. All provider access happens before taking either lock.
-    static synchronized void discardVerified(File file, String proof) {
+    static synchronized void discardVerified(File file, String proof, StructStat verified) throws IOException {
         if (exports > 0 || finishing.contains(file)) { retired.add(file); return; }
-        if (!pending(app).contains(file.getName()) && proof.equals(receipt(app, file))) discard(file);
+        if (pending(app).contains(file.getName()) || !proof.equals(receipt(app, file))) return;
+        try {
+            StructStat current = Os.lstat(file.getPath());
+            if (current.st_dev != verified.st_dev || current.st_ino != verified.st_ino
+                    || current.st_size != verified.st_size || android.os.Build.VERSION.SDK_INT >= 27
+                    && (!current.st_mtim.equals(verified.st_mtim) || !current.st_ctim.equals(verified.st_ctim)))
+                throw new IOException("Private ASWF changed during verification");
+        } catch (ErrnoException e) {
+            throw new IOException("Cannot check private ASWF", e);
+        }
+        discard(file);
     }
 
     static boolean hasReceipt(Context c, File file) {
@@ -130,8 +152,9 @@ final class SpectrogramStorage {
                         android.util.Base64.decode(record.getString("sha256"), android.util.Base64.DEFAULT),
                         transfer(input, null))) throw new IOException("ASWF document changed: " + file.getName());
             }
-            token.check();
             synchronized (SpectrogramStorage.class) {
+                token.check();
+                if (!proof.equals(receipt(c, file))) throw new IOException("ASWF publication changed: " + file.getName());
                 if (!file.isFile() && !temp.renameTo(file)) throw new IOException("Cannot restore " + file.getName());
             }
         } catch (org.json.JSONException | RuntimeException e) {
@@ -182,6 +205,7 @@ final class SpectrogramStorage {
                 String name = file.getName();
                 if (name.endsWith(".aswf.converting")) discard(file);
                 if (!name.endsWith(".aswf") || !file.isFile() || pending(c).contains(name)) continue;
+                if (SpectrogramCatalog.recoveryConflict(c, file)) continue;
                 if (receipt(c, file) != null) release(file);
                 else if (!saved(c).contains(name)) {
                     if (nativeRecording(c, name)) pending(c).edit().putLong(name, INTERRUPTED).apply();
@@ -217,9 +241,22 @@ final class SpectrogramStorage {
         return reserve(context, SpectrogramName.recording(title, start), true, Collections.emptySet());
     }
 
-    static File recoveryTarget(Context c, File original) throws IOException {
-        return reserve(c, SpectrogramName.recovery(original.getName(), original.lastModified()),
+    static synchronized File createRecoveryStage(Context c, File original) throws IOException {
+        File target = reserve(c, SpectrogramName.recovery(original.getName(), original.lastModified()),
                 true, Collections.emptySet());
+        File staged = new File(target.getPath() + SpectrogramCatalog.STAGING);
+        try {
+            if (!staged.createNewFile()) throw new IOException("Recovery target already exists");
+            return staged;
+        } catch (IOException e) {
+            // The path may belong to another recovery. Never delete a file we didn't create.
+            releaseRecoveryName(c, staged, target);
+            throw e;
+        }
+    }
+
+    private static void releaseRecoveryName(Context c, File staged, File target) {
+        if (!staged.exists() && !target.exists()) origins(c).edit().remove(target.getName()).apply();
     }
 
     private static void checkSpace(Context context) throws IOException {
@@ -255,6 +292,19 @@ final class SpectrogramStorage {
             throw new IOException("Cannot reserve ASWF file name");
         }
         return new File(folder, name);
+    }
+
+    static synchronized void abandonRecovery(Context c, File staged) {
+        if (SpectrogramCatalog.retained(staged)) return;
+        File target;
+        try {
+            target = SpectrogramCatalog.recoveryTarget(c, staged);
+        } catch (IOException invalidStage) {
+            return;
+        }
+        if (SpectrogramCatalog.retained(target)) return;
+        discard(staged);
+        releaseRecoveryName(c, staged, target);
     }
 
     static synchronized void abandonConversion(Context c, File file) {
@@ -321,17 +371,30 @@ final class SpectrogramStorage {
         return result;
     }
 
+    // Profiles created before Android 8 can still contain an absolute path
+    // after an OS upgrade. Parse file URIs only once so literal '%' in raw
+    // paths and escaped characters in URIs continue to name the same folder.
+    static File localDirectory(String directory) {
+        if (directory.startsWith("/")) return new File(directory);
+        Uri uri = Uri.parse(directory);
+        if (!"file".equals(uri.getScheme()) || !android.text.TextUtils.isEmpty(uri.getAuthority())) return null;
+        String path = uri.getPath();
+        return path != null && path.startsWith("/") ? new File(path) : null;
+    }
+
     // Only query names, never file contents, and never on the recorder or under its locks.
     private static Set<String> workingNames(Context c, String dir) {
         Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         if (dir == null) return names;
-        if (dir.startsWith("/")) {
-            String[] files = new File(dir).list();
+        File local = localDirectory(dir);
+        if (local != null) {
+            String[] files = local.list();
             if (files != null) Collections.addAll(names, files);
             return names;
         }
         try {
             Uri tree = Uri.parse(dir);
+            if (!"content".equals(tree.getScheme())) return names;
             Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree,
                     DocumentsContract.getTreeDocumentId(tree));
             String[] columns = {DocumentsContract.Document.COLUMN_DISPLAY_NAME};
@@ -348,6 +411,7 @@ final class SpectrogramStorage {
 
     static File copy(Context context, Uri uri, CancellationToken token, ProgressCallback<Long> progress)
             throws IOException {
+        token.check();
         initialize(context);
         File dir = directory(context, "spectrogram-import");
         DocumentFile doc = "file".equals(uri.getScheme()) ? DocumentFile.fromFile(new File(uri.getPath()))
@@ -360,10 +424,12 @@ final class SpectrogramStorage {
              FileOutputStream out = new FileOutputStream(file)) {
             if (in == null) throw new IOException(uri.toString());
             byte[] buffer = new byte[65536];
-            int n;
             long total = 0, update = 0;
-            while ((n = in.read(buffer)) != -1) {
+            while (true) {
                 token.check();
+                int n = in.read(buffer);
+                token.check();
+                if (n == -1) break;
                 out.write(buffer, 0, n);
                 total += n;
                 if (total >= update) {
@@ -389,9 +455,13 @@ final class SpectrogramStorage {
         return c.getSharedPreferences("pending-aswf", Context.MODE_PRIVATE);
     }
 
-    static boolean hasPending(Context c) {
-        for (Object value : pending(c).getAll().values())
-            if (value instanceof Long && (Long) value != INTERRUPTED && (Long) value != -3) return true;
+    static synchronized boolean hasPending(Context c) {
+        File dir = new File(c.getFilesDir(), "spectrograms");
+        for (java.util.Map.Entry<String, ?> entry : pending(c).getAll().entrySet()) {
+            Object value = entry.getValue();
+            if (value instanceof Long && (Long) value != INTERRUPTED && (Long) value != -3
+                    && !finishing.contains(new File(dir, entry.getKey()))) return true;
+        }
         return false;
     }
 
@@ -445,6 +515,10 @@ final class SpectrogramStorage {
     private static synchronized void finished(File file) {
         finishing.remove(file);
         if (retired.contains(file)) release(file);
+        notifyPublicationChanged();
+    }
+
+    private static void notifyPublicationChanged() {
         if (app != null) app.sendBroadcast(new android.content.Intent(Constants.ACTION.ACTION_UPDATE_MENU)
                 .setPackage(Constants.PACKAGE_NAME));
     }
@@ -453,16 +527,26 @@ final class SpectrogramStorage {
         initialize(c);
         java.util.List<File> result = new ArrayList<>();
         File dir = directory(c, "spectrograms");
-        for (String name : pending(c).getAll().keySet()) {
-            if (name.equals(new File(name).getName()) && pending(c).getLong(name, INTERRUPTED) == INTERRUPTED) {
+        for (java.util.Map.Entry<String, ?> entry : pending(c).getAll().entrySet()) {
+            String name = entry.getKey();
+            if (name.equals(new File(name).getName()) && Long.valueOf(INTERRUPTED).equals(entry.getValue())) {
                 File file = new File(dir, name);
-                if (file.isFile() && !finishing.contains(file)) {
+                if (file.isFile() && !finishing.contains(file) && !SpectrogramCatalog.recoveryConflict(c, file)) {
                     if (SpectrogramCatalog.alreadyRecovered(c, file)) pending(c).edit().putLong(name, -3).apply();
                     else result.add(file);
                 }
             }
         }
         return result;
+    }
+
+    // Called with the catalog lock held. Do not acquire the storage lock in reverse order.
+    static void restoreInterruptedOriginal(Context c, File original) throws IOException {
+        SharedPreferences queue = pending(c);
+        String name = original.getName();
+        if (Long.valueOf(-3).equals(queue.getAll().get(name))
+                && !queue.edit().putLong(name, INTERRUPTED).commit())
+            throw new IOException("Cannot restore interrupted ASWF entry");
     }
 
     static void recovered(Context c, File original, File copy) {
@@ -485,24 +569,60 @@ final class SpectrogramStorage {
         resumeChecks.execute(() -> done.accept(SpectrogramCatalog.resumable(context, identity)));
     }
 
+    // Settings can be recreated while the provider holds the first document.
+    // Join the running batch instead of taking another queue snapshot.
+    private static final List<Runnable> retryCallbacks = new ArrayList<>();
+
+    static boolean retrying() {
+        synchronized (retryCallbacks) { return !retryCallbacks.isEmpty(); }
+    }
+
+    static void retry(Context c) {
+        retry(c, SpectrogramStorage::notifyPublicationChanged);
+    }
+
     static void retry(Context c, Runnable finished) {
         Context app = c.getApplicationContext();
+        synchronized (retryCallbacks) {
+            retryCallbacks.add(finished);
+            if (retryCallbacks.size() > 1) return;
+        }
         publisher.execute(() -> {
-            for (String name : pending(app).getAll().keySet()) {
-                try {
-                    File file = new File(directory(app, "spectrograms"), name);
-                    synchronized (SpectrogramStorage.class) {
-                        long state = pending(app).getLong(name, INTERRUPTED);
-                        if (state == -3 || state == INTERRUPTED || !finishing.add(file)) continue;
-                    }
-                    try { publishActive(app, file, true); }
-                    finally { finished(file); }
-                } catch (IOException e) {
-                    AtomSpectraLog.error(app, TAG, "Cannot retry ASWF publication", e);
+            try {
+                retryPending(app);
+            } finally {
+                List<Runnable> callbacks;
+                synchronized (retryCallbacks) {
+                    callbacks = new ArrayList<>(retryCallbacks);
+                    retryCallbacks.clear();
                 }
+                for (Runnable callback : callbacks) callback.run();
             }
-            finished.run();
         });
+    }
+
+    private static void retryPending(Context app) {
+        for (String name : pending(app).getAll().keySet()) {
+            try {
+                File file = new File(directory(app, "spectrograms"), name);
+                synchronized (SpectrogramStorage.class) {
+                    // Recheck after taking the lock. A malformed entry must not abort the
+                    // other publications or prevent the Settings callback from completing.
+                    long state;
+                    try { state = pending(app).getLong(name, INTERRUPTED); }
+                    catch (ClassCastException invalid) {
+                        AtomSpectraLog.error(app, TAG, "Invalid ASWF queue entry: " + name, invalid);
+                        continue;
+                    }
+                    if (state == -3 || state == INTERRUPTED || SpectrogramCatalog.recoveryConflict(app, file)
+                            || !finishing.add(file)) continue;
+                }
+                try { publishActive(app, file, true); }
+                finally { finished(file); }
+            } catch (IOException e) {
+                AtomSpectraLog.error(app, TAG, "Cannot retry ASWF publication", e);
+            }
+        }
     }
 
     // A slow provider must not prevent verification of the next recording.
@@ -586,15 +706,20 @@ final class SpectrogramStorage {
     static Uri createTarget(Context c, String dir, String name) throws IOException {
         if (dir == null) throw new IOException(c.getString(R.string.error_working_dir_not_set));
         name = SpectrogramName.available(name, workingNames(c, dir));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            DocumentFile folder = DocumentFile.fromTreeUri(c, Uri.parse(dir));
-            DocumentFile doc = folder == null ? null : folder.createFile("application/octet-stream", name);
-            if (doc == null) throw new IOException(c.getString(R.string.error_working_dir_not_valid, dir));
-            return doc.getUri();
+        File local = localDirectory(dir);
+        if (local != null) {
+            if (!name.equals(new File(name).getName())) throw new IOException("Invalid ASWF file name");
+            File dest = new File(local, name);
+            if (!dest.createNewFile()) throw new IOException("File already exists");
+            return Uri.fromFile(dest);
         }
-        File dest = new File(dir, name);
-        if (!dest.createNewFile()) throw new IOException("File already exists");
-        return Uri.fromFile(dest);
+        Uri tree = Uri.parse(dir);
+        if (!"content".equals(tree.getScheme()))
+            throw new IOException(c.getString(R.string.error_working_dir_not_valid, dir));
+        DocumentFile folder = DocumentFile.fromTreeUri(c, tree);
+        DocumentFile doc = folder == null ? null : folder.createFile("application/octet-stream", name);
+        if (doc == null) throw new IOException(c.getString(R.string.error_working_dir_not_valid, dir));
+        return doc.getUri();
     }
 
     static void discardEmpty(Context c, Uri target) {
@@ -602,6 +727,9 @@ final class SpectrogramStorage {
             try (InputStream input = c.getContentResolver().openInputStream(target)) {
                 if (input == null || input.read() != -1) return;
             }
+            // An empty read may be a snapshot taken before another client wrote to the URI.
+            SpectrogramMetadataCache.Document current = SpectrogramMetadataCache.stat(c, target, null);
+            if (current == null || current.size != 0) return;
             if ("file".equals(target.getScheme())) discard(new File(target.getPath()));
             else android.provider.DocumentsContract.deleteDocument(c.getContentResolver(), target);
         } catch (IOException | RuntimeException e) {
@@ -614,6 +742,36 @@ final class SpectrogramStorage {
             if (check == null || !MessageDigest.isEqual(digest, transfer(check, null)))
                 throw new IOException("ASWF copy verification failed");
         }
+    }
+
+    private static long destinationSize(Context c, Uri target, ParcelFileDescriptor fd) {
+        long size = fd.getStatSize();
+        if (size >= 0) return size;
+        // A pipe has no stat size. Ask the provider about the underlying document.
+        SpectrogramMetadataCache.Document metadata = SpectrogramMetadataCache.stat(c, target, null);
+        return metadata == null ? -1 : metadata.size;
+    }
+
+    private static ParcelFileDescriptor openEmptyTarget(Context c, Uri target) throws IOException {
+        // A newly created document may have been filled or replaced before open.
+        // Check the actual descriptor without truncating it, as for live publication.
+        ParcelFileDescriptor fd;
+        try {
+            fd = c.getContentResolver().openFileDescriptor(target, "rw");
+        } catch (java.io.FileNotFoundException | IllegalArgumentException | UnsupportedOperationException unsupported) {
+            // Stream-only providers may reject random access. Check for data before requesting a writer.
+            try (InputStream input = c.getContentResolver().openInputStream(target)) {
+                if (input == null || input.read() != -1) throw new IOException("Expected an empty ASWF destination");
+            }
+            // Never use "w" here: it can truncate data inserted after the EOF check.
+            fd = c.getContentResolver().openFileDescriptor(target, "wa");
+        }
+        if (fd == null) throw new IOException("Cannot open destination");
+        if (destinationSize(c, target, fd) != 0) {
+            fd.close();
+            throw new IOException("Expected an empty ASWF destination");
+        }
+        return fd;
     }
 
     private static void publish(Context c, File file, Status status, boolean retry) throws IOException {
@@ -641,9 +799,11 @@ final class SpectrogramStorage {
         Uri target = createTarget(c, workingDirectory(c), outputName);
         byte[] digest;
         try (InputStream source = new FileInputStream(file);
-             OutputStream out = c.getContentResolver().openOutputStream(target)) {
-            if (out == null) throw new IOException("Cannot open destination");
+             ParcelFileDescriptor fd = openEmptyTarget(c, target);
+             OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(fd)) {
             if (status == Status.COMPLETE) bind(c, file, target);
+            // Persisting the binding can yield to another writer.
+            if (destinationSize(c, target, fd) != 0) throw new IOException("ASWF destination changed");
             digest = transfer(source, out);
         }
         // Even a freshly written path can name a different document by now.

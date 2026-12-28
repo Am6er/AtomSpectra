@@ -82,6 +82,193 @@ public class SpectrogramEventsTest {
         }
     }
 
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void backgroundMenuRestoresHiddenRegionCopiesSignalAndLimitsDefaultToFirstPart() throws Exception {
+        File[] files = new File[2];
+        CancellationToken token = new CancellationToken();
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState s = SpectrogramUIViewState.instance;
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        boolean previous = s.backgroundVisible;
+        model.clear();
+        try {
+            SpectrogramArchive archive = new SpectrogramArchive();
+            for (int i = 0; i < 2; i++) {
+                files[i] = new File(app.getCacheDir(), "bg-menu-" + System.nanoTime() + ".aswf");
+                try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(files[i].getPath(), 3)) {
+                    for (int j = 0; j < (i == 0 ? 6 : 194); j++) writer.write(new long[]{j, 1, 2}, 1000000);
+                    writer.complete();
+                }
+                archive.append(new SpectrogramArchive.Part(files[i], 8, token));
+            }
+            model.replace(archive.window(0, 200, token, p -> {}), archive, 0);
+            s.onNewRecording(archive.id);
+            s.fitTime = false;
+            s.setSbin(1, prefs);
+            s.setBackgroundVisible(false, prefs);
+            AtomSpectraSpectrogramData.Snapshot page = model.takeSnapshot();
+            s.setSelection(page.project(2), page.project(4), page.project(50), page.project(75));
+            s.selectRegion(true);
+            s.selectRegion(false);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                AtomicReference<Context> ui = new AtomicReference<>();
+                screen.onActivity(a -> {
+                    ui.set(a);
+                    assertFalse(s.backgroundVisible);
+                    a.display.regionOptions(true);
+                });
+                click(ui.get().getString(R.string.background_show));
+                screen.onActivity(a -> {
+                    assertTrue(s.backgroundVisible);
+                    assertEquals(2, page.globalRow(s.bgLeftBound));
+                    assertEquals(4, page.globalRow(s.bgRightBound));
+                    a.display.regionOptions(true);
+                });
+                click(ui.get().getString(R.string.event_bg_use));
+                screen.onActivity(a -> {
+                    assertEquals(50, page.globalRow(s.bgLeftBound));
+                    assertEquals(75, page.globalRow(s.bgRightBound));
+                    a.display.regionOptions(true);
+                });
+                screen.recreate();
+                click(ui.get().getString(R.string.event_bg_default));
+                screen.onActivity(a -> {
+                    assertEquals(0, page.globalRow(s.bgLeftBound));
+                    assertEquals(5, page.globalRow(s.bgRightBound));
+                    assertEquals(50, page.globalRow(s.fgLeftBound));
+                    assertEquals(75, page.globalRow(s.fgRightBound));
+                    a.display.regionOptions(false);
+                });
+                click(ui.get().getString(R.string.spg_slice_clear));
+                screen.onActivity(a -> {
+                    assertFalse(s.fgSelected);
+                    assertTrue(s.bgSelected && s.backgroundVisible);
+                    assertEquals(5, page.globalRow(s.bgRightBound));
+                });
+            }
+        } finally {
+            token.cancel();
+            s.setBackgroundVisible(previous, prefs);
+            model.clear();
+            for (File file : files) if (file != null) file.delete();
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test public void searchSensitivityReflowsAndKeepsTheSelectionWhenSpaceChanges() throws Exception {
+        File file = new File(app.getCacheDir(), "search-width-" + System.nanoTime() + ".aswf");
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        model.clear();
+        try {
+            CancellationToken token = new CancellationToken();
+            SpectrogramArchive source = recording(file, token);
+            model.replace(source.window(0, 100, token, p -> {}), source, 0);
+            SpectrogramUIViewState.instance.onNewRecording(source.id);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                for (int pass = 0; pass < 3; pass++) {
+                    int index = pass;
+                    AtomicReference<SpectrogramSearchDialog> dialog = new AtomicReference<>();
+                    screen.onActivity(a -> {
+                        SpectrogramSearchDialog options = new SpectrogramSearchDialog(a, source, null);
+                        dialog.set(options);
+                        // Vary the two inputs to the synchronous layout decision only.
+                        // Restore the activity configuration before yielding the main thread.
+                        android.content.res.Configuration config = a.getResources().getConfiguration();
+                        int width = config.screenWidthDp;
+                        float font = config.fontScale;
+                        try {
+                            config.screenWidthDp = index == 0 ? 359 : 360;
+                            config.fontScale = index == 1 ? 1.2f : 1.1f;
+                            options.show();
+                        } finally {
+                            config.screenWidthDp = width;
+                            config.fontScale = font;
+                        }
+                    });
+                    instrumentation.waitForIdleSync();
+                    screen.onActivity(a -> {
+                        try {
+                            for (View root : WindowInspector.getGlobalWindowViews()) {
+                                android.widget.RadioGroup group = root.findViewById(R.id.searchSensitivity);
+                                if (group == null) continue;
+                                assertEquals(3, group.getChildCount());
+                                assertEquals(index == 2 ? android.widget.LinearLayout.HORIZONTAL
+                                        : android.widget.LinearLayout.VERTICAL, group.getOrientation());
+                                assertEquals(index == 0 ? R.id.searchMedium : R.id.searchHigh,
+                                        group.getCheckedRadioButtonId());
+                                if (index != 2) {
+                                    for (int i = 0; i < 3; i++) {
+                                        View choice = group.getChildAt(i);
+                                        assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, choice.getLayoutParams().width);
+                                        assertTrue(choice.getHeight() > 0);
+                                        if (i > 0) assertTrue(choice.getTop() >= group.getChildAt(i - 1).getBottom());
+                                    }
+                                }
+                                group.findViewById(R.id.searchHigh).performClick();
+                                assertEquals(R.id.searchHigh, group.getCheckedRadioButtonId());
+                                if (index == 2) {
+                                    android.widget.CheckBox bursts = root.findViewById(R.id.searchBursts);
+                                    android.widget.CheckBox growth = root.findViewById(R.id.searchGrowth);
+                                    View run = find(root, a.getString(R.string.search_start));
+                                    assertNotNull(run);
+                                    bursts.setChecked(false);
+                                    growth.setChecked(false);
+                                    assertFalse(run.isEnabled());
+                                    assertEquals(.4f, run.getAlpha(), .001f);
+                                    bursts.performClick();
+                                    assertTrue(run.isEnabled());
+                                    assertEquals(1, run.getAlpha(), .001f);
+                                }
+                                return;
+                            }
+                            fail("Missing sensitivity options");
+                        } finally { dialog.get().close(false); }
+                    });
+                }
+            }
+        } finally {
+            model.clear();
+            if (file.exists()) assertTrue(file.delete());
+        }
+    }
+
+    @Test public void gapAtStartOfRangeUsesPrecedingFileAndMixedReferenceIsDiscarded() throws Exception {
+        File[] files = new File[2];
+        CancellationToken token = new CancellationToken();
+        try {
+            SpectrogramArchive archive = new SpectrogramArchive();
+            for (int i = 0; i < 2; i++) {
+                files[i] = new File(app.getCacheDir(), "gap-analysis-" + System.nanoTime() + ".aswf");
+                try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(files[i].getPath(), 3 + i)) {
+                    for (int j = 0; j < 5; j++) {
+                        long millis = 1700000000000L + (i * 65L + j) * 1000;
+                        writer.write(aswf8.Spectrum.of(millis * 10000, 1000000, i + 1, j, 0,
+                                i == 0 ? new long[]{1, 2, 3} : new long[]{1, 2, 3, 4}, null, null));
+                    }
+                    writer.complete();
+                }
+                archive.append(new SpectrogramArchive.Part(files[i], 8, token));
+            }
+            SpectrogramEventFrame.Interval first = new SpectrogramEventFrame.Interval(5, 5, 0, 0);
+            SpectrogramEventFrame.Interval both = new SpectrogramEventFrame.Interval(0, 9, 0, 0);
+            assertEquals(60000, SpectrogramEventAnalysis.gapDuration(archive, first, token));
+            assertEquals(60000, SpectrogramEventAnalysis.gapDuration(archive, both, token));
+            assertEquals(0, SpectrogramEventAnalysis.gapDuration(archive,
+                    new SpectrogramEventFrame.Interval(6, 9, 0, 0), token));
+            SpectrogramEventAnalysis result = new SpectrogramEventAnalysis(archive, both, first, token);
+            assertFalse(result.compatible());
+            assertNull(result.background.counts);
+            assertArrayEquals(new long[]{1, 2, 3, 4}, result.signal.counts);
+            assertThrows(SpectrogramRangeExporter.IncompatibleScale.class,
+                    () -> new SpectrogramEventAnalysis(archive, null, both, token));
+            token.cancel();
+            assertThrows(java.io.InterruptedIOException.class,
+                    () -> SpectrogramEventAnalysis.gapDuration(archive, both, token));
+        } finally {
+            for (File file : files) if (file != null) file.delete();
+        }
+    }
+
     @Test public void singleRowSpikeAndGradualGrowthSurviveAggregation() throws Exception {
         File file = new File(app.getCacheDir(), "events-" + System.nanoTime() + ".aswf");
         CancellationToken token = new CancellationToken();
@@ -221,6 +408,119 @@ public class SpectrogramEventsTest {
         }
     }
 
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void unsupportedHistoricalWindowExplainsRowFallbackAndKeepsSelections() throws Exception {
+        File file = new File(app.getCacheDir(), "history-fallback-" + System.nanoTime() + ".aswf");
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String sbinKey = Constants.CONFIG.CONF_SPG_SBIN;
+        int previousSbin = state.sbin;
+        int storedSbin = prefs.getInt(sbinKey, Integer.MIN_VALUE);
+        boolean previousBackground = state.backgroundVisible;
+        model.clear();
+        try {
+            CancellationToken token = new CancellationToken();
+            long base = 1700000000000L;
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), 3)) {
+                for (int i = 0; i < 90; i++) {
+                    long millis = base + (90 - i) * 1000L;
+                    writer.write(aswf8.Spectrum.of(millis * 10000L, 1000000, 1, i, 0,
+                            new long[]{1, 2, 3}, null, null));
+                }
+                writer.complete();
+            }
+            SpectrogramArchive archive = new SpectrogramArchive();
+            archive.append(new SpectrogramArchive.Part(file, 8, token));
+            assertFalse(SpectrogramIntervals.hasOrderedTimes(archive));
+            model.replace(archive.window(10, 60, token, p -> {}), archive, 10);
+            state.onNewRecording(archive.id);
+            state.fitTime = false;
+            state.setSbin(1, prefs);
+            state.setBackgroundVisible(true, prefs);
+            AtomSpectraSpectrogramData.Snapshot page = model.takeSnapshot();
+            state.setSelection(page.project(20), page.project(30), page.project(40), page.project(50));
+            state.selectRegion(true);
+            state.selectRegion(false);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                AtomicReference<Context> localized = new AtomicReference<>();
+                screen.onActivity(a -> {
+                    localized.set(a);
+                    a.viewTime();
+                });
+                Context ui = localized.get();
+                String fallback = ui.getString(R.string.water_date_missing) + " 1\u2013" + archive.total;
+                click(fallback);
+                java.util.List<android.widget.EditText> inputs = new java.util.ArrayList<>();
+                screen.onActivity(a -> {
+                    View root = topWindow();
+                    View note = findText(root, fallback);
+                    assertNotNull(note);
+                    assertEquals(fallback, ((TextView) note).getText().toString());
+                    fields(root, inputs);
+                    assertEquals(2, inputs.size());
+                    for (android.widget.EditText input : inputs) {
+                        String text = input.getText().toString();
+                        assertTrue(text, text.matches("[1-9]\\d*"));
+                        long row = Long.parseLong(text);
+                        assertTrue(text, row >= page.firstRow() + 1 && row <= page.firstRow() + page.rowCount());
+                    }
+                });
+                click(ui.getString(android.R.string.cancel));
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    assertTrue(state.fgSelected && state.bgSelected);
+                    assertEquals(20, page.globalRow(state.bgLeftBound));
+                    assertEquals(30, page.globalRow(state.bgRightBound));
+                    assertEquals(40, page.globalRow(state.fgLeftBound));
+                    assertEquals(50, page.globalRow(state.fgRightBound));
+                    a.editRegion(true);
+                });
+                click(fallback);
+                inputs.clear();
+                screen.onActivity(a -> {
+                    View root = topWindow();
+                    View note = findText(root, fallback);
+                    assertNotNull(note);
+                    assertEquals(fallback, ((TextView) note).getText().toString());
+                    fields(root, inputs);
+                    assertEquals(2, inputs.size());
+                    assertEquals("21", inputs.get(0).getText().toString());
+                    assertEquals("31", inputs.get(1).getText().toString());
+                    inputs.get(1).setText("100");
+                });
+                click(ui.getString(R.string.water_apply));
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    assertNull(inputs.get(0).getError());
+                    assertNotNull(inputs.get(1).getError());
+                    assertEquals(fallback, inputs.get(1).getError().toString());
+                    assertTrue(state.fgSelected && state.bgSelected);
+                    assertEquals(20, page.globalRow(state.bgLeftBound));
+                    assertEquals(30, page.globalRow(state.bgRightBound));
+                    assertEquals(40, page.globalRow(state.fgLeftBound));
+                    assertEquals(50, page.globalRow(state.fgRightBound));
+                });
+                click(ui.getString(android.R.string.cancel));
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    assertTrue(state.fgSelected && state.bgSelected);
+                    assertEquals(20, page.globalRow(state.bgLeftBound));
+                    assertEquals(30, page.globalRow(state.bgRightBound));
+                    assertEquals(40, page.globalRow(state.fgLeftBound));
+                    assertEquals(50, page.globalRow(state.fgRightBound));
+                });
+            }
+        } finally {
+            state.sbin = previousSbin;
+            if (storedSbin == Integer.MIN_VALUE) prefs.edit().remove(sbinKey).apply();
+            else prefs.edit().putInt(sbinKey, storedSbin).apply();
+            state.setBackgroundVisible(previousBackground, prefs);
+            state.clearSelection();
+            model.clear();
+            if (file.exists()) assertTrue(file.delete());
+        }
+    }
     private View find(View view, String label) {
         if (view instanceof TextView && ((TextView) view).getText().toString().startsWith(label)
                 && view.isEnabled() && view.isShown() && view.getWidth() > 0) return view;
@@ -273,6 +573,50 @@ public class SpectrogramEventsTest {
             if (button.get() == null) SystemClock.sleep(50);
         }
         assertNotNull(label, button.get());
+    }
+
+    private SpectrogramTrendView trend(View view) {
+        if (view instanceof SpectrogramTrendView) return (SpectrogramTrendView) view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                SpectrogramTrendView chart = trend(group.getChildAt(i));
+                if (chart != null) return chart;
+            }
+        }
+        return null;
+    }
+
+    @android.annotation.TargetApi(29)
+    private void selectTrendPoint(boolean restored) {
+        instrumentation.waitForIdleSync();
+        instrumentation.runOnMainSync(() -> {
+            for (View root : WindowInspector.getGlobalWindowViews()) {
+                SpectrogramTrendView chart = trend(root);
+                if (chart == null || !chart.isShown()) continue;
+                if (restored) {
+                    assertEquals(1, chart.selected());
+                    return;
+                }
+                long t = SystemClock.uptimeMillis();
+                for (int i = 0; i < 3; i++) {
+                    int action = i == 0 ? MotionEvent.ACTION_DOWN :
+                            i == 1 ? MotionEvent.ACTION_MOVE : MotionEvent.ACTION_UP;
+                    MotionEvent e = MotionEvent.obtain(t, t + 25 * i, action,
+                            i == 0 ? chart.getWidth() - 1 : 0, chart.getHeight() / 2f, 0);
+                    try { assertTrue(chart.dispatchTouchEvent(e)); } finally { e.recycle(); }
+                    if (i == 0) assertTrue(chart.selected() > 0);
+                }
+                assertEquals(0, chart.selected());
+                CharSequence first = chart.getContentDescription();
+                int key = android.view.KeyEvent.KEYCODE_DPAD_RIGHT;
+                assertTrue(chart.onKeyDown(key, new android.view.KeyEvent(0, key)));
+                assertEquals(1, chart.selected());
+                assertNotEquals(first, chart.getContentDescription());
+                return;
+            }
+            fail("Missing event trend");
+        });
     }
 
     private View findPlot(View view) {
@@ -346,8 +690,12 @@ public class SpectrogramEventsTest {
     @SdkSuppress(minSdkVersion = 29)
     @Test public void comparisonFillsScreenAndRetainsZoom() throws Exception {
         AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
-        boolean oldPreview = PrefHelper.getASSharedPreferences(app)
-                .getBoolean(Constants.CONFIG.CONF_SPG_PREVIEW_VISIBLE, false);
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String previewKey = Constants.CONFIG.CONF_SPG_PREVIEW_VISIBLE;
+        String backgroundKey = Constants.CONFIG.CONF_SPG_BACKGROUND_VISIBLE;
+        boolean hadPreview = prefs.contains(previewKey), hadBackground = prefs.contains(backgroundKey);
+        boolean oldPreview = prefs.getBoolean(previewKey, SpectrogramUIViewState.instance.previewVisible);
+        boolean oldBackground = prefs.getBoolean(backgroundKey, SpectrogramUIViewState.instance.backgroundVisible);
         model.clear();
         File file = new File(app.getCacheDir(), "comparison-" + System.nanoTime() + ".aswf");
         try {
@@ -376,16 +724,27 @@ public class SpectrogramEventsTest {
             state.setSbin(1, PrefHelper.getASSharedPreferences(app));
             state.setPreviewVisible(true, PrefHelper.getASSharedPreferences(app));
             state.setBackgroundVisible(true, PrefHelper.getASSharedPreferences(app));
-            state.selectRegion(false);
-            state.selectRegion(true);
-            state.fgLeftBound = state.fgRightBound = model.takeSnapshot().project(200);
-            state.bgLeftBound = model.takeSnapshot().project(0);
-            state.bgRightBound = model.takeSnapshot().project(100);
             try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
                 AtomicReference<Context> localized = new AtomicReference<>();
+                instrumentation.waitForIdleSync();
                 screen.onActivity(a -> {
                     localized.set(a);
-                    a.findViewById(R.id.spvExpand).performClick();
+                    assertFalse(state.fgSelected || state.bgSelected);
+                    View expand = a.findViewById(R.id.spvExpand);
+                    assertFalse(expand.isShown());
+                    View preview = a.findViewById(R.id.viewSpectrogramPreview);
+                    assertTrue(preview.isShown());
+                    java.util.List<String> labels = new java.util.ArrayList<>();
+                    preview.draw(new android.graphics.Canvas() {
+                        @Override public void drawText(String value, float x, float y, android.graphics.Paint paint) {
+                            labels.add(value);
+                        }
+                    });
+                    assertTrue(labels.toString(), labels.contains(a.getString(R.string.spg_select_prompt)));
+                    a.applyRegion(false, 200, 200);
+                    a.applyRegion(true, 0, 100);
+                    assertTrue(expand.isShown());
+                    assertTrue(expand.performClick());
                 });
                 Context ui = localized.get();
                 String fit = ui.getString(R.string.spv_fit);
@@ -421,7 +780,10 @@ public class SpectrogramEventsTest {
                 });
             }
         } finally {
-            SpectrogramUIViewState.instance.setPreviewVisible(oldPreview, PrefHelper.getASSharedPreferences(app));
+            SpectrogramUIViewState.instance.setPreviewVisible(oldPreview, prefs);
+            SpectrogramUIViewState.instance.setBackgroundVisible(oldBackground, prefs);
+            if (!hadPreview) prefs.edit().remove(previewKey).commit();
+            if (!hadBackground) prefs.edit().remove(backgroundKey).commit();
             model.clear();
             file.delete();
         }
@@ -480,7 +842,25 @@ public class SpectrogramEventsTest {
                         if (find(root, "127") instanceof android.widget.EditText) return;
                     fail("Lost custom interval");
                 });
-                click(ui.getString(android.R.string.cancel));
+                screen.onActivity(a -> {
+                    for (View root : WindowInspector.getGlobalWindowViews()) {
+                        View v = find(root, "127");
+                        if (v instanceof android.widget.EditText) ((android.widget.EditText) v).setText("0");
+                    }
+                });
+                click(ui.getString(android.R.string.ok));
+                screen.onActivity(a -> {
+                    for (View root : WindowInspector.getGlobalWindowViews()) {
+                        View v = find(root, "0");
+                        if (v instanceof android.widget.EditText) {
+                            assertNotNull(((android.widget.EditText) v).getError());
+                            ((android.widget.EditText) v).setText("127");
+                            return;
+                        }
+                    }
+                    fail("Missing error for zero interval");
+                });
+                click(ui.getString(android.R.string.ok));
                 String scope = ui.getString(R.string.search_slice, 3301, 3400);
                 click(scope);
                 screen.recreate();
@@ -499,6 +879,88 @@ public class SpectrogramEventsTest {
             model.clear();
             file.delete();
         }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test public void positiveSearchNavigatesBetweenDataEdgesAndSurvivesRotation() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String binKey = Constants.CONFIG.CONF_SPG_SBIN;
+        int previous = state.sbin;
+        int stored = prefs.getInt(binKey, -1);
+        File file = new File(app.getCacheDir(), "search-edges-" + System.nanoTime() + ".aswf");
+        model.clear();
+        try {
+            final int rows = 600;
+            final long lastRow = rows - 1;
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), 1)) {
+                for (int i = 0; i < rows; i++) {
+                    writer.write(new long[]{i == 0 ? 900 : i == lastRow ? 400 : 10}, 1000000);
+                }
+                writer.complete();
+            }
+            CancellationToken token = new CancellationToken();
+            SpectrogramArchive archive = new SpectrogramArchive();
+            archive.append(new SpectrogramArchive.Part(file, 8, token));
+            assertEquals(rows, archive.total);
+            model.replace(SpectrogramBins.window(archive, 0, rows, 1, token, p -> {}), archive, 0);
+            state.onNewRecording(archive.id);
+            state.setSbin(1, prefs);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                AtomicReference<Context> localized = new AtomicReference<>();
+                screen.onActivity(a -> {
+                    localized.set(a);
+                    a.findViewById(R.id.spgSearch).performClick();
+                });
+                Context ui = localized.get();
+                click(ui.getString(R.string.search_start));
+                click(ui.getString(R.string.event_open));
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> assertEventNavigation(ui, a, 0, 1, 2, false, true));
+                screen.onActivity(a -> a.findViewById(R.id.eventNext).performClick());
+                screen.onActivity(a -> assertEventNavigation(ui, a, lastRow, 2, 2, true, false));
+                screen.recreate();
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> assertEventNavigation(ui, a, lastRow, 2, 2, true, false));
+                screen.onActivity(a -> a.findViewById(R.id.eventPrevious).performClick());
+                screen.onActivity(a -> assertEventNavigation(ui, a, 0, 1, 2, false, true));
+            }
+        } finally {
+            state.sbin = previous;
+            if (stored < 0) prefs.edit().remove(binKey).apply();
+            else prefs.edit().putInt(binKey, stored).apply();
+            model.clear();
+            if (file.exists()) assertTrue(file.delete());
+        }
+    }
+
+    private void assertEventNavigation(Context ui, AtomSpectraSpectrogram screen, long row,
+                                       int index, int count, boolean hasPrevious, boolean hasNext) {
+        AtomSpectraSpectrogramView plot = screen.findViewById(R.id.viewSpectrogram);
+        assertSame(AtomSpectraSpectrogramData.instance.archive(), plot.getSnapshot().source);
+        assertEquals(row, plot.sliceFirst());
+        assertEquals(row, plot.sliceLast());
+        assertTrue(plot.sliceFirst() >= 0);
+        assertTrue(plot.sliceLast() < plot.getSnapshot().source.total);
+        View navigator = screen.findViewById(R.id.eventNav);
+        assertEquals(View.VISIBLE, navigator.getVisibility());
+        assertTrue(navigator.isShown());
+        View current = screen.findViewById(R.id.eventCurrent);
+        assertEquals(View.VISIBLE, current.getVisibility());
+        assertTrue(current.isShown());
+        String label = ui.getString(R.string.search_index, ui.getString(R.string.search_burst), index, count);
+        String band = ui.getString(R.string.event_rate_total);
+        assertEquals(ui.getString(R.string.spg_event_navigation, label, band,
+                ui.getString(R.string.search_time_order)), ((TextView) current).getText().toString());
+        assertEquals(ui.getString(R.string.spg_event_description, label, band,
+                ui.getString(R.string.search_return)), current.getContentDescription().toString());
+        View previous = screen.findViewById(R.id.eventPrevious);
+        View next = screen.findViewById(R.id.eventNext);
+        assertEquals(hasPrevious, previous.isEnabled());
+        assertEquals(hasNext, next.isEnabled());
+        assertEquals(hasPrevious ? 1f : .3f, previous.getAlpha(), .001f);
+        assertEquals(hasNext ? 1f : .3f, next.getAlpha(), .001f);
     }
 
     @SdkSuppress(minSdkVersion = 29)
@@ -563,7 +1025,32 @@ public class SpectrogramEventsTest {
                 });
                 click(ui.getString(R.string.search_lines));
                 click(ui.getString(R.string.search_graph));
+                selectTrendPoint(false);
                 screen.recreate();
+                selectTrendPoint(true);
+                click(ui.getString(R.string.search_trend_tip));
+                checkComparison(ui.getString(R.string.spv_fit), true, false);
+                screen.recreate();
+                checkComparison(ui.getString(R.string.spv_fit), true, false);
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+                instrumentation.waitForIdleSync();
+                selectTrendPoint(true);
+                click("‹");
+                click(ui.getString(R.string.event_compare));
+                checkComparison(ui.getString(R.string.spv_fit), true, false);
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+                instrumentation.waitForIdleSync();
+                click(ui.getString(R.string.search_graph));
+                screen.onActivity(a -> {
+                    for (View root : WindowInspector.getGlobalWindowViews()) {
+                        SpectrogramTrendView reopened = trend(root);
+                        if (reopened != null && reopened.isShown()) {
+                            assertTrue("A new graph starts at the latest point", reopened.selected() > 1);
+                            return;
+                        }
+                    }
+                    fail("Missing reopened trend");
+                });
                 click(ui.getString(R.string.event_open));
                 screen.onActivity(a -> {
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
@@ -705,6 +1192,396 @@ public class SpectrogramEventsTest {
             file.delete();
             SpectrogramUIViewState.instance.chartMask = oldCharts;
             PrefHelper.getASSharedPreferences(app).edit().putInt(SpectrogramUIViewState.CHARTS,oldCharts).apply();
+        }
+    }
+    private View findText(View view, String label) {
+        if (view instanceof TextView && ((TextView) view).getText().toString().startsWith(label)) return view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View result = findText(group.getChildAt(i), label);
+                if (result != null) return result;
+            }
+        }
+        return null;
+    }
+
+    @android.annotation.TargetApi(29)
+    private View topWindow() {
+        java.util.List<View> windows = WindowInspector.getGlobalWindowViews();
+        assertFalse("Missing window", windows.isEmpty());
+        return windows.get(windows.size() - 1);
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test public void searchCancelRetryAndNarrowResultsSurviveRecreation() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String binKey = Constants.CONFIG.CONF_SPG_SBIN;
+        int previous = SpectrogramUIViewState.instance.sbin;
+        int stored = prefs.getInt(binKey, -1);
+        File file = new File(app.getCacheDir(), "search-retry-" + System.nanoTime() + ".aswf");
+        model.clear();
+        try {
+            CancellationToken token = new CancellationToken();
+            SpectrogramArchive archive = recording(file, token);
+            model.replace(SpectrogramBins.window(archive, 0, 6400, 16, token, p -> {}), archive, 0);
+            SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+            state.onNewRecording(archive.id);
+            state.setSbin(16, PrefHelper.getASSharedPreferences(app));
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                AtomicReference<Context> localized = new AtomicReference<>();
+                screen.onActivity(a -> {
+                    localized.set(a);
+                    a.findViewById(R.id.spgSearch).performClick();
+                });
+                instrumentation.waitForIdleSync();
+                Context ui = localized.get();
+                // Cancel synchronously before the worker's posted completion can be delivered.
+                screen.onActivity(a -> {
+                    View root = topWindow();
+                    View start = findText(root, ui.getString(R.string.search_start));
+                    assertNotNull(start);
+                    start.performClick();
+                    View cancel = findText(root, ui.getString(android.R.string.cancel));
+                    assertNotNull(cancel);
+                    cancel.performClick();
+                    assertNotNull(findText(root, ui.getString(R.string.search_start)));
+                    assertNotNull(root.findViewById(R.id.searchBursts));
+                    assertNull(findText(root, ui.getString(R.string.search_edit)));
+                });
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    View root = topWindow();
+                    assertNotNull(root.findViewById(R.id.searchBursts));
+                    assertNull(findText(root, ui.getString(R.string.search_edit)));
+                });
+                click(ui.getString(R.string.search_start));
+                click(ui.getString(R.string.search_edit));
+                click("×");
+                screen.recreate();
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    View root = topWindow();
+                    assertNotNull(find(root, ui.getString(R.string.search_edit)));
+                    assertNotNull(find(root, ui.getString(R.string.search_new)));
+                    assertNull(find(root, ui.getString(R.string.search_running)));
+                });
+                screen.onActivity(a -> {
+                    android.content.res.Configuration config = a.getResources().getConfiguration();
+                    int width = config.screenWidthDp, height = config.screenHeightDp;
+                    try {
+                        config.screenWidthDp = 359;
+                        config.screenHeightDp = 700;
+                        a.findViewById(R.id.spgSearch).performClick();
+                    } finally {
+                        config.screenWidthDp = width;
+                        config.screenHeightDp = height;
+                    }
+                });
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    View root = topWindow();
+                    View edit = find(root, ui.getString(R.string.search_edit));
+                    View retry = find(root, ui.getString(R.string.search_new));
+                    assertNotNull(edit);
+                    assertNotNull(retry);
+                    assertSame(edit.getParent(), retry.getParent());
+                    assertEquals(android.widget.LinearLayout.HORIZONTAL,
+                            ((android.widget.LinearLayout) edit.getParent()).getOrientation());
+                    assertNull(root.findViewById(R.id.searchBursts));
+                });
+                click(ui.getString(R.string.search_new));
+                click(ui.getString(R.string.search_edit));
+                screen.onActivity(a -> {
+                    View root = topWindow();
+                    assertNotNull(root.findViewById(R.id.searchBursts));
+                    assertNotNull(find(root, ui.getString(R.string.search_start)));
+                });
+            }
+        } finally {
+            SpectrogramUIViewState.instance.sbin = previous;
+            if (stored < 0) prefs.edit().remove(binKey).apply();
+            else prefs.edit().putInt(binKey, stored).apply();
+            model.clear();
+            if (file.exists()) assertTrue(file.delete());
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test public void rejectedStaleRetryAfterArchiveReplacementStartsNoSearch() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String binKey = Constants.CONFIG.CONF_SPG_SBIN;
+        int previousSbin = state.sbin;
+        int storedSbin = prefs.getInt(binKey, Integer.MIN_VALUE);
+        File oldFile = new File(app.getCacheDir(), "swap-old-" + System.nanoTime() + ".aswf");
+        File newFile = new File(app.getCacheDir(), "swap-new-" + System.nanoTime() + ".aswf");
+        model.clear();
+        try {
+            CancellationToken token = new CancellationToken();
+            SpectrogramArchive oldArchive = recording(oldFile, token);
+            SpectrogramArchive newArchive = recording(newFile, token);
+            AtomSpectraSpectrogramData newPage = SpectrogramBins.window(newArchive, 0, 6400, 16, token, p -> {});
+            model.replace(SpectrogramBins.window(oldArchive, 0, 6400, 16, token, p -> {}), oldArchive, 0);
+            state.onNewRecording(oldArchive.id);
+            state.setSbin(16, prefs);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                AtomicReference<Context> localized = new AtomicReference<>();
+                AtomicReference<View> staleDialog = new AtomicReference<>();
+                screen.onActivity(a -> {
+                    localized.set(a);
+                    a.findViewById(R.id.spgSearch).performClick();
+                });
+                Context ui = localized.get();
+                click(ui.getString(R.string.search_start));
+                click(ui.getString(R.string.search_edit));
+                click("×");
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    View stale = topWindow();
+                    staleDialog.set(stale);
+                    assertNotNull(find(stale, ui.getString(R.string.search_edit)));
+                    assertNotNull(find(stale, ui.getString(R.string.search_new)));
+                    assertNull(stale.findViewById(R.id.searchBursts));
+                    // Replace the source and refresh the visible plot in the same UI runnable
+                    // that activates the retry captured with the previous archive.
+                    model.replace(newPage, newArchive, 0);
+                    a.showLiveTail();
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertSame(newArchive, plot.getSnapshot().source);
+                    assertNull(newArchive.search);
+                    View retry = find(stale, ui.getString(R.string.search_new));
+                    assertNotNull(retry);
+                    retry.performClick();
+                });
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    assertFalse(staleDialog.get().isAttachedToWindow());
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertSame(newArchive, plot.getSnapshot().source);
+                    assertTrue(plot.getSnapshot().rowCount() > 0);
+                    assertNull(newArchive.search);
+                    a.findViewById(R.id.spgSearch).performClick();
+                });
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    assertNotNull(newArchive.search);
+                    View fresh = topWindow();
+                    assertNotNull(fresh.findViewById(R.id.searchBursts));
+                    assertNotNull(find(fresh, ui.getString(R.string.search_start)));
+                    assertNull(find(fresh, ui.getString(R.string.search_new)));
+                    assertNull(find(fresh, ui.getString(R.string.search_running)));
+                });
+            }
+        } finally {
+            state.sbin = previousSbin;
+            if (storedSbin == Integer.MIN_VALUE) prefs.edit().remove(binKey).apply();
+            else prefs.edit().putInt(binKey, storedSbin).apply();
+            model.clear();
+            if (oldFile.exists()) assertTrue(oldFile.delete());
+            if (newFile.exists()) assertTrue(newFile.delete());
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test public void trendViewUsesElapsedHoursAndRejectsUnrelatedInput() throws Exception {
+        try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            screen.onActivity(a -> {
+                SpectrogramEventSearch.Trend data = new SpectrogramEventSearch.Trend(48);
+                for (int i = 0; i < 48; i++) {
+                    long start = i == 0 ? 1000 : i == 3 ? 20000 : i == 4 ? 25000 : i == 2 ? 5000 : 0;
+                    long end = i == 0 ? 2000 : i == 3 ? 30000 : i == 4 ? 26000 : i == 2 ? 5000 : 0;
+                    data.append(36 + i * 900, 3600, start, end);
+                }
+                TextView readout = new TextView(a);
+                SpectrogramTrendView chart = new SpectrogramTrendView(a, data, readout, Integer.MAX_VALUE);
+                assertEquals(47, chart.selected());
+                double lastRate = (36 + 47 * 900) / 3600.0;
+                String lastDescription = a.getString(R.string.search_graph_value,
+                        a.getString(R.string.search_elapsed, 47.0) + " – "
+                                + a.getString(R.string.search_elapsed, 48.0),
+                        String.format(java.util.Locale.getDefault(), "%.3f", lastRate), a.getString(R.string.spg_cps));
+                assertEquals(lastDescription, readout.getText().toString());
+                assertEquals(lastDescription, chart.getContentDescription().toString());
+                int key = android.view.KeyEvent.KEYCODE_DPAD_LEFT;
+                assertTrue(chart.onKeyDown(key, new android.view.KeyEvent(0, key)));
+                assertEquals(46, chart.selected());
+                assertNotEquals(lastDescription, readout.getText().toString());
+                key = android.view.KeyEvent.KEYCODE_DPAD_RIGHT;
+                assertTrue(chart.onKeyDown(key, new android.view.KeyEvent(0, key)));
+                assertEquals(47, chart.selected());
+                assertEquals(lastDescription, readout.getText().toString());
+                key = android.view.KeyEvent.KEYCODE_A;
+                assertFalse(chart.onKeyDown(key, new android.view.KeyEvent(0, key)));
+                assertEquals(lastDescription, chart.getContentDescription().toString());
+                long time = SystemClock.uptimeMillis();
+                MotionEvent cancel = MotionEvent.obtain(time, time, MotionEvent.ACTION_CANCEL, 1, 1, 0);
+                try {
+                    chart.onTouchEvent(cancel);
+                } finally {
+                    cancel.recycle();
+                }
+                assertEquals(lastDescription, chart.getContentDescription().toString());
+                TextView otherReadout = new TextView(a);
+                SpectrogramTrendView latest = new SpectrogramTrendView(a, data, otherReadout, -5);
+                assertEquals(47, latest.selected());
+                assertEquals(lastDescription, latest.getContentDescription().toString());
+                android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                        600, 400, android.graphics.Bitmap.Config.ARGB_8888);
+                try {
+                    java.util.List<String> labels = new java.util.ArrayList<>();
+                    android.graphics.Canvas canvas = new android.graphics.Canvas(bitmap) {
+                        @Override public void drawText(String text, float x, float y, android.graphics.Paint paint) {
+                            labels.add(text);
+                        }
+                    };
+                    chart.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY));
+                    chart.layout(0, 0, 600, 400);
+                    chart.draw(canvas);
+                    double high = lastRate + (lastRate - 36 / 3600.0) * .14;
+                    String highLabel = String.format(java.util.Locale.getDefault(), "%.1f", high);
+                    assertTrue(labels.toString(), labels.contains(highLabel));
+                    assertTrue(labels.toString(), labels.contains(
+                            String.format(java.util.Locale.getDefault(), "%.1f", 0.0)));
+                    assertFalse(labels.toString(), labels.contains(
+                            String.format(java.util.Locale.getDefault(), "%.2f", high)));
+                    labels.clear();
+                    chart.layout(0, 0, 0, 0);
+                    chart.draw(canvas);
+                    assertTrue(labels.isEmpty());
+                } finally {
+                    bitmap.recycle();
+                }
+            });
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test public void eventNoDataRejectsStalePreviewAndRecoversWhenRowsReturn() throws Exception {
+        final int rows = 600, channels = 64, peak = 32;
+        File file = new File(app.getCacheDir(), "event-no-data-" + System.nanoTime() + ".aswf");
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String binKey = Constants.CONFIG.CONF_SPG_SBIN;
+        String previewKey = Constants.CONFIG.CONF_SPG_PREVIEW_VISIBLE;
+        int previousSbin = state.sbin;
+        int storedSbin = prefs.getInt(binKey, Integer.MIN_VALUE);
+        boolean hadPreview = prefs.contains(previewKey);
+        boolean previousPreview = prefs.getBoolean(previewKey, state.previewVisible);
+        model.clear();
+        try {
+            writeEventRecording(file, rows, channels, peak, 0L);
+            CancellationToken token = new CancellationToken();
+            SpectrogramArchive archive = new SpectrogramArchive();
+            archive.append(new SpectrogramArchive.Part(file, 8, token));
+            model.replace(SpectrogramBins.window(archive, 0, rows, 1, token, p -> {}), archive, 0);
+            state.onNewRecording(archive.id);
+            state.fitTime = false;
+            state.setSbin(1, prefs);
+            state.setPreviewVisible(false, prefs);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                AtomicReference<Context> localized = new AtomicReference<>();
+                screen.onActivity(a -> {
+                    localized.set(a);
+                    a.findViewById(R.id.spgSearch).performClick();
+                });
+                Context ui = localized.get();
+                click(ui.getString(R.string.search_start));
+                String noData = ui.getString(R.string.event_no_data);
+                click(ui.getString(R.string.event_open));
+                instrumentation.waitForIdleSync();
+                AtomicReference<int[]> eventData = new AtomicReference<>();
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertSame(archive, plot.getSnapshot().source);
+                    assertEquals(rows - 1, plot.sliceFirst());
+                    assertEquals(rows - 1, plot.sliceLast());
+                    assertEquals(0f, plot.getSnapshot().getSegments().get(0).getDurations().get(0), 0f);
+                    if (!state.previewVisible) a.findViewById(R.id.buttonPreviewToggle).performClick();
+                });
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    View preview = a.findViewById(R.id.viewSpectrogramPreview);
+                    assertTrue(preview.isShown());
+                    assertFalse(drawPreviewText(preview).contains(noData));
+                    eventData.set(previewPixels(preview));
+                    a.applyRegion(false, 0, 0);
+                });
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertEquals(0, plot.sliceFirst());
+                    assertEquals(0, plot.sliceLast());
+                    assertTrue(state.fgSelected && !state.fgLost);
+                    View preview = a.findViewById(R.id.viewSpectrogramPreview);
+                    java.util.List<String> labels = drawPreviewText(preview);
+                    assertTrue(labels.toString(), labels.contains(noData));
+                    assertFalse("Zero exposure must replace the event spectrum",
+                            java.util.Arrays.equals(eventData.get(), previewPixels(preview)));
+                    a.applyRegion(false, rows - 1, rows - 1);
+                });
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertEquals(rows - 1, plot.sliceFirst());
+                    assertEquals(rows - 1, plot.sliceLast());
+                    View preview = a.findViewById(R.id.viewSpectrogramPreview);
+                    assertFalse(drawPreviewText(preview).contains(noData));
+                    assertArrayEquals("The same event must restore the original preview",
+                            eventData.get(), previewPixels(preview));
+                });
+            }
+        } finally {
+            state.sbin = previousSbin;
+            if (storedSbin == Integer.MIN_VALUE) prefs.edit().remove(binKey).apply();
+            else prefs.edit().putInt(binKey, storedSbin).apply();
+            state.setPreviewVisible(previousPreview, prefs);
+            if (!hadPreview) prefs.edit().remove(previewKey).commit();
+            state.clearSelection();
+            model.clear();
+            if (file.exists()) assertTrue(file.delete());
+        }
+    }
+
+    private java.util.List<String> drawPreviewText(View view) {
+        java.util.List<String> labels = new java.util.ArrayList<>();
+        view.draw(new android.graphics.Canvas() {
+            @Override public void drawText(String value, float x, float y, android.graphics.Paint paint) {
+                labels.add(value);
+            }
+        });
+        return labels;
+    }
+
+    private int[] previewPixels(View view) {
+        int width = view.getWidth(), height = view.getHeight();
+        assertTrue("Preview is not laid out", width > 0 && height > 0);
+        android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(width, height,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            view.draw(new android.graphics.Canvas(bitmap));
+            int[] pixels = new int[width * height];
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+            return pixels;
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
+    private void writeEventRecording(File file, int rows, int channels, int peak, long firstDurationUs) throws Exception {
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), channels)) {
+            for (int i = 0; i < rows; i++) {
+                long[] counts = new long[channels];
+                for (int ch = 0; ch < channels; ch++) counts[ch] = 10;
+                if (i == 0) counts[peak] = 900;
+                else if (i == rows - 1) counts[peak] = 400;
+                writer.write(counts, i == 0 ? firstDurationUs : 1000000L);
+            }
+            writer.complete();
         }
     }
 }

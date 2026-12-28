@@ -44,7 +44,7 @@ public final class SpectrogramPositionView extends View {
         }
     }
 
-    interface Seek { void go(long center); }
+    interface Seek { void go(long left); }
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float dp;
     private final int slop;
@@ -56,7 +56,7 @@ public final class SpectrogramPositionView extends View {
     private long first, last, total, fg = -1, fgEnd, bg = -1, bgEnd;
     private long anchor, target;
     private float down;
-    private boolean dragging, awaiting;
+    private boolean tracking, dragging, awaiting;
     private long requestedLeft;
 
     void waitForSeek(boolean loading) {
@@ -82,7 +82,6 @@ public final class SpectrogramPositionView extends View {
             source = archive;
             trace = null;
             start = end = "";
-            dragging = false;
             invalidate();
         }
         if (source == null || source.total <= 0 || pending != null
@@ -140,6 +139,7 @@ public final class SpectrogramPositionView extends View {
     }
 
     void close() {
+        tracking = dragging = awaiting = false;
         if (pending != null) pending.cancel();
         pending = null;
         source = null;
@@ -171,28 +171,39 @@ public final class SpectrogramPositionView extends View {
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
-        if (total < 1 || getWidth() == 0) return false;
-        switch (event.getActionMasked()) {
+        if (total < 1 || getWidth() == 0) {
+            tracking = dragging = false;
+            return false;
+        }
+        // A seek belongs to one continuous single-finger gesture on the same recording.
+        // After a second contact, index zero can move to another finger without a drag.
+        int action = event.getActionMasked();
+        if (event.getPointerCount() > 1 || action == MotionEvent.ACTION_CANCEL) {
+            tracking = dragging = false;
+            invalidate();
+            return true;
+        }
+        if (!tracking && action != MotionEvent.ACTION_DOWN) return true;
+        switch (action) {
             case MotionEvent.ACTION_DOWN:
+                tracking = true;
                 down = event.getX();
                 target = anchor = awaiting ? requestedLeft : first;
                 dragging = false;
                 break;
             case MotionEvent.ACTION_MOVE:
-                if (!dragging && Math.abs(event.getX() - down) < slop) break;
-                dragging = true;
+            case MotionEvent.ACTION_UP:
+                boolean released = action == MotionEvent.ACTION_UP;
+                if (released) tracking = false;
+                if (!dragging && Math.abs(event.getX() - down) < slop) {
+                    if (released) return performClick();
+                    break;
+                }
+                // The last part of the drag can arrive only with UP.
+                dragging = !released;
                 target = Math.max(0, Math.min(total - (last - first + 1),
                         anchor + Math.round((event.getX() - down) * (double) total / getWidth())));
-                invalidate();
-                break;
-            case MotionEvent.ACTION_UP:
-                if (!dragging) return performClick();
-                dragging = false;
-                if (seek != null && target != anchor) seek.go(target + (last - first) / 2);
-                invalidate();
-                break;
-            case MotionEvent.ACTION_CANCEL:
-                dragging = false;
+                if (released && seek != null && target != anchor) seek.go(target);
                 invalidate();
                 break;
         }

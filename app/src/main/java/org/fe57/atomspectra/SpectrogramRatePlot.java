@@ -29,7 +29,7 @@ final class SpectrogramRatePlot {
     private float laneWidth, grip, fraction, down, start, downY;
     private String preference;
     int width;
-    private boolean resizing, footer, moved;
+    private boolean resizing, footer, moved, ignoreUntilDown;
     private long previousTap;
     private Runnable choose, band;
     private double[] values = new double[0];
@@ -114,6 +114,7 @@ final class SpectrogramRatePlot {
     boolean touch(MotionEvent e) {
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            ignoreUntilDown = false;
             clearPoint();
             down = e.getX();
             downY = e.getY();
@@ -124,10 +125,14 @@ final class SpectrogramRatePlot {
             start = clamp(fraction);
             plot.stopMotion();
         }
+        if (ignoreUntilDown) return true;
         if (!resizing && !footer) return false;
         float dx = e.getX() - down;
-        moved |= e.getPointerCount() > 1 || Math.hypot(dx, e.getY()-downY) >= slop;
-        if (action == MotionEvent.ACTION_CANCEL) {
+        moved |= Math.hypot(dx, e.getY()-downY) >= slop;
+        if (action == MotionEvent.ACTION_CANCEL || e.getPointerCount() > 1) {
+            // A replacement pointer must not resize the divider or tap the footer.
+            ignoreUntilDown = true;
+            previousTap = 0;
             if (resizing) { fraction = start; plot.chartsChanged(); }
             resizing = footer = false;
         } else if (resizing && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)) {

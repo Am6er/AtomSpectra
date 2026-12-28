@@ -6,11 +6,18 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.zip.CRC32;
+
+import org.json.JSONObject;
 
 import static org.junit.Assert.*;
 
@@ -112,6 +119,173 @@ public class SpectrogramReaderTest {
                 assertEquals(8192, sum.counts.length);
                 assertEquals(5, sum.calibration.length);
             }
+        }
+    }
+
+    private static byte[] littleEndianLong(long value) {
+        return ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(value).array();
+    }
+
+    @Test public void metadataFallbacksAndExplicitStartBoundsStayBounded() throws Exception {
+        File file = new File(tmp.getRoot(), "metadata-edges.aswf");
+        try {
+            JSONObject metadata = new JSONObject("{\"kind\":\"export\",\"source\":\"atom3\","
+                    + "\"title\":\" \\t \",\"original\":{\"lines\":[\"\",\"\",\"-7\",\"\",\"\",\"\","
+                    + "\"  Recovered label  \",\"DEV-77\"]}}");
+            aswf.Spectrum exported = aswf.Spectrum.of(Long.MIN_VALUE, 1_000_000L, 1, 0, 0,
+                    new long[]{3, 1}, null, null);
+            aswf.AswfWriter.write(file.getPath(), metadata, 2, 1, null, Collections.singletonList(exported));
+            try (SpectrogramReader reader = new SpectrogramReader(file, 7)) {
+                assertEquals("DEV-77", reader.detector());
+                SpectrogramMetadata header = SpectrogramMetadata.aswfHeader(7, reader.metadata);
+                assertEquals(7, header.format);
+                assertEquals("Recovered label", header.title);
+                assertEquals(0, header.time);
+                int[] visited = {0};
+                reader.readRange(0, 1, row -> {
+                    assertEquals(1_000_000L, row.micros);
+                    assertArrayEquals(new long[]{3, 1}, row.counts);
+                    assertFalse(row.hasStart);
+                    visited[0]++;
+                });
+                assertEquals(1, visited[0]);
+            }
+
+            long[] counts = {5};
+            double[] calibration = {1.0, 0.0};
+            Map<Integer, byte[]> explicit = Collections.singletonMap(5, littleEndianLong(2_000_000L));
+            SpectrogramReader.Row byExplicit = new SpectrogramReader.Row(counts, calibration,
+                    9_000_000L, 10_000_000L, 1, 2, explicit, false);
+            assertTrue(byExplicit.hasStart);
+            assertEquals(2_000_000L, byExplicit.startTicks);
+            assertEquals(200, byExplicit.startMillis);
+            assertEquals(1, byExplicit.startToleranceMillis);
+            assertFalse(byExplicit.gapAfter(199));
+            assertTrue(byExplicit.gapAfter(198));
+
+            Map<Integer, byte[]> elapsed = Collections.singletonMap(7, littleEndianLong(300_000L));
+            SpectrogramReader.Row byElapsed = new SpectrogramReader.Row(counts, calibration,
+                    9_000_000L, 10_000_000L, 1, 3, elapsed, false);
+            assertTrue(byElapsed.hasStart);
+            assertEquals(7_000_000L, byElapsed.startTicks);
+            assertEquals(700, byElapsed.startMillis);
+            assertEquals(1, byElapsed.startToleranceMillis);
+
+            SpectrogramReader.Row slow = new SpectrogramReader.Row(counts, calibration,
+                    10_000_000L, 200_000_000L, 1, 4, Collections.emptyMap(), false);
+            assertTrue(slow.hasStart);
+            assertEquals(100_000_000L, slow.startTicks);
+            assertEquals(10_000L, slow.startMillis);
+            assertEquals(250, slow.startToleranceMillis);
+            assertFalse(slow.gapAfter(9750));
+            assertTrue(slow.gapAfter(9749));
+
+            SpectrogramReader.Row unsigned = new SpectrogramReader.Row(counts, calibration,
+                    -1L, Long.MIN_VALUE, 1, 5, Collections.emptyMap(), false);
+            assertEquals(0L, unsigned.millis);
+            assertFalse(unsigned.hasStart);
+            assertEquals(250, unsigned.startToleranceMillis);
+            assertEquals(18446744073709.5516, SpectrogramReader.seconds(-1L), 0.01);
+
+            Map<Integer, byte[]> futureStart = Collections.singletonMap(5, littleEndianLong(20_000_000L));
+            SpectrogramReader.Row inverted = new SpectrogramReader.Row(counts, calibration,
+                    1_000_000L, 10_000_000L, 1, 6, futureStart, false);
+            assertEquals(20_000_000L, inverted.startTicks);
+            assertFalse(inverted.hasStart);
+            assertFalse(inverted.gapAfter(0));
+        } finally {
+            Files.deleteIfExists(file.toPath());
+        }
+    }
+
+    @Test public void corruptionAfterValidationIsRejectedWithoutDeliveringRows() throws Exception {
+        File file = new File(tmp.getRoot(), "damaged-export.aswf");
+        try {
+            try (aswf.AswfWriter.WriterSession writer = aswf.AswfWriter.open(file.getPath(), 2)) {
+                for (int i = 0; i < 3; i++) writer.write(new long[]{10 + i, i}, 1_000_000L);
+                writer.complete();
+            }
+            try (SpectrogramReader reader = new SpectrogramReader(file, 7)) {
+                assertTrue(reader.complete);
+                assertEquals(3, reader.rows);
+                reader.validate(token, 16_000_000L);
+                List<long[]> before = new ArrayList<>();
+                reader.readRange(0, reader.rows, row -> before.add(row.counts.clone()));
+                assertEquals(3, before.size());
+                assertArrayEquals(new long[]{10, 0}, before.get(0));
+                assertArrayEquals(new long[]{12, 2}, before.get(2));
+
+                long rowStart;
+                byte[] header = new byte[32];
+                try (RandomAccessFile raw = new RandomAccessFile(file, "rw")) {
+                    raw.readFully(header);
+                    ByteBuffer b = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
+                    assertEquals(7, Short.toUnsignedInt(b.getShort(4)));
+                    int jsonLength = b.getInt(8);
+                    int channels = Short.toUnsignedInt(b.getShort(12));
+                    int baseKind = header[14] & 255;
+                    rowStart = 32L + jsonLength + (long) channels * 4 * baseKind;
+                    raw.seek(rowStart + 8);
+                    int changed = raw.read() ^ 0x5a;
+                    raw.seek(rowStart + 8);
+                    raw.write(changed);
+                }
+
+                List<Long> delivered = new ArrayList<>();
+                assertThrows(IOException.class, () -> reader.readRange(0, reader.rows,
+                        row -> delivered.add(row.identity)));
+                assertTrue(delivered.isEmpty());
+                assertThrows(IOException.class, () -> reader.scanRange(0, reader.rows,
+                        row -> delivered.add(row.identity)));
+                assertTrue(delivered.isEmpty());
+            }
+            assertThrows(IOException.class, () -> {
+                try (SpectrogramReader reopened = new SpectrogramReader(file, 7)) {
+                    reopened.validate(token, 16_000_000L);
+                }
+            });
+        } finally {
+            Files.deleteIfExists(file.toPath());
+        }
+    }
+
+    @Test public void partialIndexRangesYieldOnlyRequestedRows() throws Exception {
+        File file = new File(tmp.getRoot(), "partial-ranges.aswf");
+        try {
+            try (aswf.AswfWriter.WriterSession writer = aswf.AswfWriter.open(file.getPath(), 2)) {
+                for (int i = 0; i < 5; i++) writer.write(new long[]{100 + i, i}, (i + 1) * 1_000_000L);
+                writer.complete();
+            }
+            try (SpectrogramReader reader = new SpectrogramReader(file, 7)) {
+                assertTrue(reader.complete);
+                assertTrue(reader.indexed);
+                assertEquals(5, reader.rows);
+                List<Long> identities = new ArrayList<>();
+                List<Long> micros = new ArrayList<>();
+                List<Long> firstCounts = new ArrayList<>();
+                reader.readRange(1, 4, row -> {
+                    identities.add(row.identity);
+                    micros.add(row.micros);
+                    firstCounts.add(row.counts[0]);
+                });
+                assertEquals(Arrays.asList((1L << 32) | 1, (1L << 32) | 2, (1L << 32) | 3), identities);
+                assertEquals(Arrays.asList(2_000_000L, 3_000_000L, 4_000_000L), micros);
+                assertEquals(Arrays.asList(101L, 102L, 103L), firstCounts);
+
+                identities.clear();
+                micros.clear();
+                firstCounts.clear();
+                reader.scanRange(2, 5, row -> {
+                    identities.add(row.identity);
+                    micros.add(row.micros);
+                    firstCounts.add(row.counts[0]);
+                });
+                assertEquals(Arrays.asList((1L << 32) | 2, (1L << 32) | 3, (1L << 32) | 4), identities);
+                assertEquals(Arrays.asList(3_000_000L, 4_000_000L, 5_000_000L), micros);
+                assertEquals(Arrays.asList(102L, 103L, 104L), firstCounts);
+            }
+        } finally {
+            Files.deleteIfExists(file.toPath());
         }
     }
 }

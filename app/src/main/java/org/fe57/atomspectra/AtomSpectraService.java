@@ -511,6 +511,9 @@ public class AtomSpectraService extends Service {
     }
 
     private final SharedPreferences.OnSharedPreferenceChangeListener onSharedPreferenceChangeListener = (sharedPreferences, s) -> {
+        // A worker commit can snapshot this listener before onDestroy unregisters it
+        // and deliver the callback on main after the service has been released.
+        if (this.service_context == null) return;
         loadSettings();
         postToInputThread(() -> {
             if (spgInterval <= 0) completeSpectrogramRecording();

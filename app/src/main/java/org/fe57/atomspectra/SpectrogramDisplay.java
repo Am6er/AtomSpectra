@@ -178,7 +178,8 @@ final class SpectrogramDisplay {
                     if (state.backgroundVisible && referenceRange.first == bg.first && referenceRange.last == bg.last
                             && current.first == fg.first && current.last == fg.last)
                         ToastHelper.showToastOnly(activity, str(R.string.event_rates,
-                                str(R.string.event_band, first, last), a, b, str(R.string.spg_cps)));
+                                str(R.string.event_band, first, last), SpectrogramProbe.rate(a),
+                                SpectrogramProbe.rate(b), str(R.string.spg_cps)));
                 });
             } catch (IOException e) {
                 if (!token.isCancelled()) AtomSpectraLog.error(activity, LogTag.SPECTROGRAM_ACT, "Band comparison failed", e);
@@ -304,8 +305,9 @@ final class SpectrogramDisplay {
         label.setText(title);
         parent.addView(label, -1, dp(24));
         android.widget.EditText field = new android.widget.EditText(activity);
-        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        field.setText(java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString());
+        SpectrogramDialogs.numberInput(field, android.text.InputType.TYPE_CLASS_NUMBER
+                | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        field.setText(SpectrogramDialogs.editableNumber(value));
         field.setSelectAllOnFocus(true);
         parent.addView(field, -1, dp(48));
         return field;
@@ -338,14 +340,29 @@ final class SpectrogramDisplay {
         editor.show();
         activity.dialogs.track(editor, a -> a.display.editAxis(peak), low, high, auto);
         editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            try {
-                plot.rates().setAxis(peak, auto.isChecked() ? null : SpectrogramEventFrame.RateAxis.fixed(
-                        Double.parseDouble(low.getText().toString().replace(',', '.')),
-                        Double.parseDouble(high.getText().toString().replace(',', '.'))));
-                editor.dismiss();
-            } catch (IllegalArgumentException e) {
-                high.setError(str(R.string.event_invalid_limits));
+            low.setError(null);
+            high.setError(null);
+            SpectrogramEventFrame.RateAxis updated = null;
+            if (!auto.isChecked()) {
+                double lower;
+                try {
+                    lower = SpectrogramDialogs.decimal(low);
+                } catch (NumberFormatException e) {
+                    lower = Double.NaN;
+                }
+                if (!(lower >= 0 && lower < Double.MAX_VALUE)) {
+                    low.setError(str(R.string.event_invalid_limits));
+                    return;
+                }
+                try {
+                    updated = SpectrogramEventFrame.RateAxis.fixed(lower, SpectrogramDialogs.decimal(high));
+                } catch (IllegalArgumentException e) {
+                    high.setError(str(R.string.event_invalid_limits));
+                    return;
+                }
             }
+            plot.rates().setAxis(peak, updated);
+            editor.dismiss();
         });
     }
 }

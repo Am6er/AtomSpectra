@@ -82,6 +82,9 @@ final class SpectrogramBlockSums {
 
     void add(SpectrogramReader reader, long first, long stop, Sum result,
              CancellationToken token, Runnable progress) throws IOException {
+        // Reject the same invalid ranges as scanRange before any cached block is delivered.
+        if (first < 0 || first > stop || stop > Math.min(rows, reader.rows))
+            throw new IllegalArgumentException("bad scan range");
         long cursor = first;
         // Coalesce missing blocks with the edges so each raw run needs only one seek.
         for (long i = first / stride; i < blocks.length && i * stride < stop; i++) {

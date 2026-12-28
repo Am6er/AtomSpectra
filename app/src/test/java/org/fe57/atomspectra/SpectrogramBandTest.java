@@ -67,4 +67,28 @@ public class SpectrogramBandTest {
         assertNull(SpectrogramRecovery.usbIdentity(driver, "00000000"));
         assertNotEquals(SpectrogramRecovery.usbIdentity(driver, "1234"), SpectrogramRecovery.usbIdentity(driver, "2222"));
     }
+
+    @Test public void bandRateUsesInclusiveChannelsAndRejectsNonPositiveExposure() {
+        long[] counts = {3, 7, 11, 13};
+        assertEquals(34, SpectrogramBand.FULL.rate(counts, 1, null), 0);
+        assertEquals(34, new SpectrogramBand(false, 0, 4).rate(counts, 1, null), 0); // clipped to last channel
+        assertEquals(13, new SpectrogramBand(false, 3, 3.75).rate(counts, 1, null), 0);
+        assertEquals(11, new SpectrogramBand(false, 1.000001, 2.999999).rate(counts, 1, null), 0);
+        assertEquals(24, new SpectrogramBand(false, 2, 3.000001).rate(counts, 1, null), 0);
+        assertEquals(0, new SpectrogramBand(false, 3.000001, 3.999999).rate(counts, 1, null), 0);
+        assertTrue(Double.isNaN(new SpectrogramBand(false, 4, 5).rate(counts, 1, null)));
+        assertTrue(Double.isNaN(new SpectrogramBand(false, 0, -0.000001).rate(counts, 1, null)));
+        assertTrue(Double.isNaN(new SpectrogramBand(false, 0, 1).rate(counts, 0, null)));
+        assertTrue(Double.isNaN(new SpectrogramBand(false, 0, 1).rate(counts, -1, null)));
+        double[] linear = {0, 1};
+        assertEquals(18, new SpectrogramBand(true, 1, 2).rate(counts, 1, linear), 0);
+        assertEquals(3, new SpectrogramBand(true, -0.5, 0).rate(counts, 1, linear), 0);
+        assertEquals(0, new SpectrogramBand(true, 3.000001, 4).rate(counts, 1, linear), 0);
+        assertTrue(Double.isNaN(new SpectrogramBand(true, 0, 1).rate(counts, 1, new double[]{0})));
+        assertTrue(Double.isNaN(new SpectrogramBand(true, 0, 1).rate(counts, 0, linear)));
+        assertEquals(0, new SpectrogramBand(true, 0, 1).rate(new long[0], 1, linear), 0);
+        assertTrue(Double.isNaN(SpectrogramBand.FULL.rate(new long[0], 1, null)));
+        assertEquals(6, SpectrogramBand.FULL.upperChannel(7), 0);
+        assertEquals(0, SpectrogramBand.FULL.upperChannel(0), 0);
+    }
 }

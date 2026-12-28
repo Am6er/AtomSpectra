@@ -63,6 +63,29 @@ the CI workflow for changes. Guard calls to newer APIs for older devices.
   `versionCode` and `versionName` in `app/build.gradle` alone unless the task
   involves a version change.
 
+## Regression tests for defects and new requirements
+
+- For every reported or discovered defect, find the related tests and check
+  whether they reproduce the exact failure and assert the expected outcome.
+  Executing the affected lines alone does not establish regression coverage.
+- If coverage is missing or incomplete, extend a related test or add a new
+  regression test. Reproduce the failure before fixing it when possible,
+  then verify the fix and run the related scenarios. Include UI and end-to-end
+  tests when the failure depends on user interaction or multiple components.
+- Before implementing a new requirement, compare it with the behavior asserted
+  by existing tests. Identify any conflict and the previous regression those
+  tests protect against. If the intended behavior is unclear, describe the
+  conflict and ask the user which behavior to preserve. When a change is
+  intentional, update the affected expectations and cover the new behavior
+  while retaining checks for unaffected cases. Never weaken or disable a test
+  simply to make the suite pass.
+- For spectrograms, check and update the
+  [regression matrix](docs/spectrogram-tests.md) alongside the tests. Add or
+  update the [E2E scenarios](docs/spectrogram-e2e.md) for user-facing flows.
+  Verify both matrices against test results. Report which test covers each
+  defect and any checks that could not be run. Report line coverage, branch
+  coverage and the fraction of E2E scenarios passed separately.
+
 ## Device sessions and acquisition
 
 Read [the session state machine](docs/device-state-machine.md) before changing

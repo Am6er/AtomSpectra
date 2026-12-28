@@ -22,7 +22,7 @@ Expand-Archive $zip "$Work/core" -Force
 $cp = "$Work/benchmark-classes17;$classes;$r;$Work/core/classes.jar;$json;$android"
 New-Item -ItemType Directory -Force "$Work/benchmark-classes17" | Out-Null
 $src = "$root/app/src/main/java"
-$files = @(Get-ChildItem "$src/aswf","$root/app/build/generated/source/aswf8/aswf8" -Filter '*.java' | ForEach-Object FullName)
+$files = @(Get-ChildItem "$src/aswf","$src/aswf/common","$root/app/build/generated/source/aswf8/aswf8" -Filter '*.java' | ForEach-Object FullName)
 $files += @('SpectrogramFrame','SpectrogramBand','SpectrogramReader','SpectrogramRangeExporter','SpectrogramWindowLoader','SpectrogramMemory','SpectrogramArchive','AtomSpectraSpectrogramData','RowTelemetry','CancellationToken','SpectrogramCatalog') | ForEach-Object { "$src/org/fe57/atomspectra/$_.java" }
 $files += "$PSScriptRoot/YearBenchmark.java"
 & "$env:JAVA_HOME/bin/javac.exe" -encoding UTF-8 -cp $cp -d "$Work/benchmark-classes17" $files

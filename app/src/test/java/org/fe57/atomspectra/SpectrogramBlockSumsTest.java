@@ -4,6 +4,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.fe57.atomspectra.SpectrogramRangeExporter.Sum;
+import java.io.IOException;
 import java.io.File;
 import java.io.InterruptedIOException;
 import static org.junit.Assert.*;
@@ -66,6 +67,36 @@ public class SpectrogramBlockSumsTest {
         }
     }
 
+    @Test public void emptyExposureBlockAndStaleIndexFallBackToOriginalRows() throws Exception {
+        File file = new File(folder.getRoot(), "empty-block.aswf");
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), 1)) {
+            for (int i = 0; i < 12; i++)
+                writer.write(new long[]{i + 1}, i >= 4 && i < 8 ? 0 : 1000000);
+            writer.complete();
+        }
+        SpectrogramArchive archive = new SpectrogramArchive();
+        SpectrogramArchive.Part part = new SpectrogramArchive.Part(file, 8, token);
+        archive.append(part);
+        part.blocks = build(file, 8, 4, 4096);
+        SpectrogramArchive.Range all = new SpectrogramArchive.Range(archive.id, 0, 11, java.util.Collections.emptyList());
+        Steps indexed = new Steps();
+        Sum result = SpectrogramSelectionSums.readBlocks(archive, all, token, indexed);
+        assertEquals(4, indexed.raw);
+        assertEquals(8, indexed.cached);
+        assertEquals(8000000, result.micros);
+        assertArrayEquals(new long[]{52}, result.counts);
+        assertTrue(file.setLastModified(file.lastModified() - 60000));
+        assertFalse(part.blocks.current(part));
+        Steps stale = new Steps();
+        Sum reread = SpectrogramSelectionSums.readBlocks(archive, all, token, stale);
+        assertEquals(0, stale.cached);
+        assertEquals(12, stale.raw);
+        assertEquals(result.micros, reread.micros);
+        assertArrayEquals(result.counts, reread.counts);
+        try (java.io.FileOutputStream tail = new java.io.FileOutputStream(file, true)) { tail.write(0); }
+        assertFalse(part.blocks.current(part));
+    }
+
     @Test public void largeControlFileMatchesEveryOriginalChannel() throws Exception {
         String path = System.getenv("ATOM_ASWF_CONTROL");
         org.junit.Assume.assumeNotNull(path);
@@ -84,5 +115,241 @@ public class SpectrogramBlockSumsTest {
         assertEquals(500, AtomSpectraSpectrogramView.zoomCenter(10000, 0, 100, 5, 10, .75f));
         assertEquals(9500, AtomSpectraSpectrogramView.zoomCenter(10000, 9999, 100, 5, 10, .25f));
         assertEquals(5000, AtomSpectraSpectrogramView.zoomCenter(10000, 7000, 100, 5, 100, .25f));
+    }
+
+    private static long[] sparseCounts(int row, int channels) {
+        long[] values = new long[channels];
+        int a = row % channels;
+        values[a] = 0xFFFFFFFFL - row;
+        values[(a + 13) % channels] = 1000003L + row * 97L;
+        values[(a + 37) % channels] = 2000000000L + row * 121L;
+        return values;
+    }
+
+    private static void writeRows(File file, int channels, long[][] rows, long[] durations)
+            throws Exception {
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), channels)) {
+            for (int i = 0; i < rows.length; i++) writer.write(rows[i], durations[i]);
+            writer.complete();
+        }
+    }
+
+    @Test public void sparseUnsignedDurationsMatchRawRowsAndPublishedBlocks() throws Exception {
+        final int channels = 64, rowCount = 81, bin = 4;
+        long[][] values = new long[rowCount][];
+        long[] durations = new long[rowCount];
+        for (int i = 0; i < rowCount; i++) {
+            values[i] = sparseCounts(i, channels);
+            // One duration above Long.MAX_VALUE as unsigned, plus empty exposures.
+            durations[i] = i == 1 ? Long.MIN_VALUE : i % 5 == 0 ? 0 : 500L + i * 37L;
+        }
+        File file = new File(folder.getRoot(), "sparse-unsigned.aswf");
+        writeRows(file, channels, values, durations);
+        // rows=81, bin=4, budget=10240 -> capacity=10, groups=21, stride=12, seven blocks.
+        SpectrogramBlockSums blocks = build(file, 8, bin, 10240);
+
+        long[] expectedCounts = new long[channels];
+        long expectedMicros = 0, expectedTotal = 0;
+        for (int i = 0; i < rowCount; i++) {
+            if (durations[i] == 0) continue;
+            expectedMicros += durations[i];
+            for (int c = 0; c < channels; c++) {
+                expectedCounts[c] += values[i][c];
+                expectedTotal += values[i][c];
+            }
+        }
+        assertTrue(expectedMicros < 0);
+        try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
+            Steps whole = compare(blocks, reader, 0, rowCount);
+            assertEquals(rowCount, whole.cached);
+            assertEquals(0, whole.raw);
+
+            Sum published = new Sum();
+            Steps direct = new Steps();
+            blocks.add(reader, 0, rowCount, published, token, direct);
+            assertEquals(rowCount, direct.cached);
+            assertEquals(0, direct.raw);
+            assertEquals(expectedMicros, published.micros);
+            assertEquals(expectedTotal, published.total);
+            assertArrayEquals(expectedCounts, published.counts);
+            assertNull(published.startMillis);
+
+            int[][] ranges = {{3, 80}, {11, rowCount}, {23, 36}, {0, 11}, {36, 48}};
+            long[] cached = {60, 69, 12, 0, 12}, raw = {17, 1, 1, 11, 0};
+            for (int i = 0; i < ranges.length; i++) {
+                Steps steps = compare(blocks, reader, ranges[i][0], ranges[i][1]);
+                assertEquals("cached " + i, cached[i], steps.cached);
+                assertEquals("raw " + i, raw[i], steps.raw);
+            }
+        }
+    }
+
+    @Test public void durationOverflowAtPublishedBlockBoundaryIsAtomicAndKeepsNeighbors() throws Exception {
+        final int channels = 19, rowCount = 15, bin = 3;
+        long[] durations = {
+                Long.MIN_VALUE, 0, 5,                 // block 0: 2^63 + 5
+                Long.MAX_VALUE, 1, 0,                 // block 1: (2^63 - 1) + 1 = 2^63
+                -1L, 1, 0,                            // block 2: unsigned max + 1 overflows within block
+                1000000, 2000000, 0,                  // block 3
+                3000000, 0, 4000000                   // block 4
+        };
+        assertEquals(rowCount, durations.length);
+        long[][] values = new long[rowCount][];
+        for (int i = 0; i < rowCount; i++) values[i] = sparseCounts(i, channels);
+        File file = new File(folder.getRoot(), "boundary-overflow.aswf");
+        writeRows(file, channels, values, durations);
+        // budget=4096 -> capacity=6, groups=5, stride=3: each coarse group is one published block.
+        SpectrogramBlockSums blocks = build(file, 8, bin, 4096);
+
+        try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
+            Steps first = compare(blocks, reader, 0, 3);
+            assertEquals(3, first.cached);
+            assertEquals(0, first.raw);
+            Steps second = compare(blocks, reader, 3, 6);
+            assertEquals(3, second.cached);
+            assertEquals(0, second.raw);
+
+            Sum seeded = new Sum();
+            Steps seed = new Steps();
+            blocks.add(reader, 0, 3, seeded, token, seed);
+            assertEquals(3, seed.cached);
+            assertEquals(0, seed.raw);
+            long[] beforeCounts = seeded.counts.clone();
+            double[] beforeGrid = seeded.calibration.clone();
+            long beforeMicros = seeded.micros, beforeEnd = seeded.end, beforeTotal = seeded.total;
+            Long beforeStart = seeded.startMillis;
+            String beforeDevice = seeded.device;
+
+            // Appending block 1 across the published block boundary exceeds unsigned 64 bits.
+            Steps rejected = new Steps();
+            IOException overflow = assertThrows(IOException.class,
+                    () -> blocks.add(reader, 3, 6, seeded, token, rejected));
+            assertEquals("Duration overflow", overflow.getMessage());
+            assertEquals(0, rejected.cached);
+            assertEquals(0, rejected.raw);
+            assertArrayEquals(beforeCounts, seeded.counts);
+            assertArrayEquals(beforeGrid, seeded.calibration, 0);
+            assertEquals(beforeMicros, seeded.micros);
+            assertEquals(beforeEnd, seeded.end);
+            assertEquals(beforeTotal, seeded.total);
+            assertEquals(beforeStart, seeded.startMillis);
+            assertEquals(beforeDevice, seeded.device);
+
+            // From an empty accumulator the first complete block is accepted before block 1 is rejected.
+            Sum combined = new Sum();
+            Steps prefix = new Steps();
+            assertThrows(IOException.class, () -> blocks.add(reader, 0, 6, combined, token, prefix));
+            assertEquals(3, prefix.cached);
+            assertEquals(0, prefix.raw);
+            assertArrayEquals(beforeCounts, combined.counts);
+            assertEquals(beforeMicros, combined.micros);
+            assertEquals(beforeTotal, combined.total);
+
+            // Block 2 was never published: raw fallback rejects its second row atomically.
+            Sum broken = new Sum();
+            Steps fallback = new Steps();
+            assertThrows(IOException.class, () -> blocks.add(reader, 6, 9, broken, token, fallback));
+            assertEquals(0, fallback.cached);
+            assertEquals(1, fallback.raw);
+            assertArrayEquals(values[6], broken.counts);
+            assertEquals(-1L, broken.micros);
+            long rowTotal = 0;
+            for (long value : values[6]) rowTotal += value;
+            assertEquals(rowTotal, broken.total);
+
+            // Neighboring published blocks remain exact and cached after both failures.
+            Steps tail = compare(blocks, reader, 9, rowCount);
+            assertEquals(6, tail.cached);
+            assertEquals(0, tail.raw);
+        }
+    }
+
+    @Test public void sparseUnsignedSumsStayExactAcrossPartBoundary() throws Exception {
+        final int channels = 23, bin = 3;
+        long[] firstDurations = {5000L, Long.MIN_VALUE, 0, 7000L, 9000L, 0, 11000L, 13000L, 0};
+        long[] secondDurations = {17000L, 0, 19000L, 21000L, 0, 23000L, 25000L};
+        long[][] firstValues = new long[firstDurations.length][];
+        long[][] secondValues = new long[secondDurations.length][];
+        for (int i = 0; i < firstValues.length; i++) firstValues[i] = sparseCounts(i, channels);
+        for (int i = 0; i < secondValues.length; i++) secondValues[i] = sparseCounts(i, channels);
+        File firstFile = new File(folder.getRoot(), "unsigned-part-a.aswf");
+        File secondFile = new File(folder.getRoot(), "unsigned-part-b.aswf");
+        writeRows(firstFile, channels, firstValues, firstDurations);
+        writeRows(secondFile, channels, secondValues, secondDurations);
+
+        SpectrogramArchive archive = new SpectrogramArchive();
+        SpectrogramArchive.Part firstPart = new SpectrogramArchive.Part(firstFile, 8, token);
+        archive.append(firstPart);
+        firstPart.blocks = build(firstFile, 8, bin, 4096);
+        SpectrogramArchive.Part secondPart = new SpectrogramArchive.Part(secondFile, 8, token);
+        archive.append(secondPart);
+        secondPart.blocks = build(secondFile, 8, bin, 4096);
+        int totalRows = firstDurations.length + secondDurations.length;
+
+        long[] expectedCounts = new long[channels];
+        long expectedMicros = 0, expectedTotal = 0;
+        for (int i = 0; i < firstDurations.length; i++) {
+            if (firstDurations[i] == 0) continue;
+            expectedMicros += firstDurations[i];
+            for (int c = 0; c < channels; c++) {
+                expectedCounts[c] += firstValues[i][c];
+                expectedTotal += firstValues[i][c];
+            }
+        }
+        for (int i = 0; i < secondDurations.length; i++) {
+            if (secondDurations[i] == 0) continue;
+            expectedMicros += secondDurations[i];
+            for (int c = 0; c < channels; c++) {
+                expectedCounts[c] += secondValues[i][c];
+                expectedTotal += secondValues[i][c];
+            }
+        }
+        assertEquals(Long.MIN_VALUE + 150000L, expectedMicros);
+
+        SpectrogramArchive.Range all = new SpectrogramArchive.Range(
+                archive.id, 0, totalRows - 1, java.util.Collections.emptyList());
+        Steps allSteps = new Steps();
+        Sum allSum = SpectrogramSelectionSums.readBlocks(archive, all, token, allSteps);
+        assertEquals(totalRows, allSteps.cached);
+        assertEquals(0, allSteps.raw);
+        assertEquals(expectedMicros, allSum.micros);
+        assertEquals(expectedTotal, allSum.total);
+        assertArrayEquals(expectedCounts, allSum.counts);
+        Sum raw = new Sum();
+        try (SpectrogramReader firstReader = new SpectrogramReader(firstFile, 8);
+             SpectrogramReader secondReader = new SpectrogramReader(secondFile, 8)) {
+            SpectrogramBlockSums.raw(firstReader, 0, firstDurations.length, raw, token, () -> {});
+            SpectrogramBlockSums.raw(secondReader, 0, secondDurations.length, raw, token, () -> {});
+        }
+        assertEquals(raw.startMillis, allSum.startMillis);
+        assertEquals(raw.end, allSum.end);
+        assertEquals(raw.micros, allSum.micros);
+        assertEquals(raw.total, allSum.total);
+        assertEquals(raw.device, allSum.device);
+        assertArrayEquals(raw.calibration, allSum.calibration, 0);
+        assertArrayEquals(raw.counts, allSum.counts);
+
+        // Global [1, 14): reads raw edges on both sides while using complete cached blocks across the seam.
+        SpectrogramArchive.Range crossing = new SpectrogramArchive.Range(
+                archive.id, 1, totalRows - 3, java.util.Collections.emptyList());
+        Steps crossSteps = new Steps();
+        Sum crossSum = SpectrogramSelectionSums.readBlocks(archive, crossing, token, crossSteps);
+        assertEquals(13, crossSteps.raw + crossSteps.cached);
+        assertEquals(9, crossSteps.cached);
+        assertEquals(4, crossSteps.raw);
+        assertEquals(Long.MIN_VALUE + 97000L, crossSum.micros);
+        Sum crossRaw = new Sum();
+        try (SpectrogramReader firstReader = new SpectrogramReader(firstFile, 8);
+             SpectrogramReader secondReader = new SpectrogramReader(secondFile, 8)) {
+            SpectrogramBlockSums.raw(firstReader, 1, firstDurations.length, crossRaw, token, () -> {});
+            SpectrogramBlockSums.raw(secondReader, 0, 5, crossRaw, token, () -> {});
+        }
+        assertEquals(crossRaw.startMillis, crossSum.startMillis);
+        assertEquals(crossRaw.end, crossSum.end);
+        assertEquals(crossRaw.micros, crossSum.micros);
+        assertEquals(crossRaw.total, crossSum.total);
+        assertEquals(crossRaw.device, crossSum.device);
+        assertArrayEquals(crossRaw.calibration, crossSum.calibration, 0);
+        assertArrayEquals(crossRaw.counts, crossSum.counts);
     }
 }

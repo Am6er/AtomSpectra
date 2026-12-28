@@ -1,0 +1,19 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- The tree exists only in the instrumentation APK. No user storage is involved. -->
+        <provider
+            android:name="org.fe57.atomspectra.SpectrogramTestDocuments"
+            android:authorities="org.fe57.atomspectra.test.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+        <receiver
+            android:name="org.fe57.atomspectra.SpectrogramTestDocuments$Grant"
+            android:exported="true"
+            android:permission="org.fe57.atomspectra.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+    </application>
+</manifest>

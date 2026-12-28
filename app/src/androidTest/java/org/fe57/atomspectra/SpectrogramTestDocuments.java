@@ -1,0 +1,264 @@
+package org.fe57.atomspectra;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.net.Uri;
+import android.os.CancellationSignal;
+import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsProvider;
+
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+
+import static android.provider.DocumentsContract.Document.*;
+
+/** A private SAF tree served by the test APK, separate from the target UID. */
+public class SpectrogramTestDocuments extends DocumentsProvider {
+    static final String AUTHORITY = "org.fe57.atomspectra.test.documents";
+    static final Uri TREE = DocumentsContract.buildTreeDocumentUri(AUTHORITY, "fixtures");
+    private static final String[] COLUMNS = {COLUMN_DOCUMENT_ID, COLUMN_DISPLAY_NAME,
+            COLUMN_MIME_TYPE, COLUMN_FLAGS, COLUMN_LAST_MODIFIED, COLUMN_SIZE};
+
+    public static class Grant extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            context.grantUriPermission("org.fe57.atomspectra", TREE, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        }
+    }
+
+    static Uri grant(Context app) {
+        Context host = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getContext();
+        app.sendBroadcast(new Intent().setClassName(host.getPackageName(), Grant.class.getName())
+                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES));
+        long limit = android.os.SystemClock.uptimeMillis() + 10000;
+        while (app.checkUriPermission(TREE, android.os.Process.myPid(), android.os.Process.myUid(),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0) {
+            if (android.os.SystemClock.uptimeMillis() >= limit) throw new AssertionError("Missing test SAF grant");
+            android.os.SystemClock.sleep(20);
+        }
+        return TREE;
+    }
+
+    private File directory;
+
+    @Override public boolean onCreate() {
+        directory = new File(getContext().getFilesDir(), "fixtures");
+        return directory.isDirectory() || directory.mkdir();
+    }
+
+    @Override public Cursor queryRoots(String[] projection) {
+        // Do not list the test tree in the system file picker.
+        return new MatrixCursor(projection != null ? projection : new String[]{DocumentsContract.Root.COLUMN_ROOT_ID});
+    }
+
+    private static boolean validId(String id) {
+        return id.matches("Run[0-9]+Folder|(?:Run[0-9]+Folder/)?[a-zA-Z0-9_ ()-]+[.](aswf|aswf[.]damaged|txt)");
+    }
+
+    @Override public boolean isChildDocument(String parent, String id) {
+        return validId(id) && ("fixtures".equals(parent) || id.startsWith(parent + "/"));
+    }
+
+    private File file(String id) throws FileNotFoundException {
+        if ("fixtures".equals(id)) return directory;
+        if (!isChildDocument("fixtures", id)) throw new FileNotFoundException(id);
+        return new File(directory, id);
+    }
+
+    private void add(MatrixCursor cursor, File item) {
+        boolean dir = item.isDirectory();
+        String id = item.equals(directory) || item.getParentFile().equals(directory)
+                ? item.getName() : item.getParentFile().getName() + "/" + item.getName();
+        // A provider can change the display name while the document ID and grants stay valid.
+        String display = item.getName();
+        if (id.matches("Run[0-9]+BeforeRename[.]aswf")
+                && new File(directory, id.replace("BeforeRename.aswf", "Arrived.aswf")).isFile())
+            display = display.replace("BeforeRename", "AfterRename");
+        MatrixCursor.RowBuilder row = cursor.newRow();
+        for (String column : cursor.getColumnNames()) {
+            switch (column) {
+                case COLUMN_DOCUMENT_ID: row.add(id); break;
+                case COLUMN_DISPLAY_NAME: row.add(display); break;
+                case COLUMN_MIME_TYPE: row.add(dir ? MIME_TYPE_DIR :
+                        item.getName().endsWith(".txt") ? "text/plain" : "application/octet-stream"); break;
+                case COLUMN_FLAGS: row.add(dir ? FLAG_DIR_SUPPORTS_CREATE :
+                        FLAG_SUPPORTS_WRITE | FLAG_SUPPORTS_DELETE); break;
+                case COLUMN_SIZE: row.add(item.length()); break;
+                case COLUMN_LAST_MODIFIED: row.add(item.lastModified()); break;
+                default: row.add(null);
+            }
+        }
+    }
+
+    @Override public Cursor queryDocument(String id, String[] projection) throws FileNotFoundException {
+        // Emulate document providers whose direct query exposes fewer attributes than a listing.
+        if (projection != null && file(id).exists()
+                && java.util.Arrays.asList(projection).containsAll(java.util.Arrays.asList(
+                        COLUMN_SIZE, COLUMN_LAST_MODIFIED, COLUMN_DISPLAY_NAME))) {
+            if (id.matches("Run[0-9]+NullStat[.](txt|aswf)")) {
+                MatrixCursor empty = new MatrixCursor(projection);
+                empty.addRow(new Object[projection.length]);
+                return empty;
+            }
+            if (id.matches("Run[0-9]+(StampOnly|LengthOnly)[.](txt|aswf)"))
+                projection = new String[]{id.contains("StampOnly") ? COLUMN_LAST_MODIFIED : COLUMN_SIZE};
+        }
+        MatrixCursor cursor = new MatrixCursor(projection == null ? COLUMNS : projection);
+        // Some providers supply size and timestamp only while listing the directory.
+        if (id.matches("Run[0-9]+(ListingOnly[.]txt|StreamPipeUnknown-[0-9_-]+[.]aswf)") && projection != null
+                && java.util.Arrays.asList(projection).contains(COLUMN_LAST_MODIFIED)) return cursor;
+        if (file(id).exists()) add(cursor, file(id));
+        return cursor;
+    }
+
+    @Override public Cursor queryChildDocuments(String parent, String[] projection, String sort)
+            throws FileNotFoundException {
+        MatrixCursor cursor = new MatrixCursor(projection == null ? COLUMNS : projection);
+        File[] children = file(parent).listFiles();
+        if (children == null) throw new FileNotFoundException(parent);
+        for (File child : children) add(cursor, child);
+        return cursor;
+    }
+
+    @Override public String createDocument(String parent, String type, String name) throws FileNotFoundException {
+        if (name.contains("/") || name.contains("\\")) throw new FileNotFoundException(name);
+        String leaf = "text/plain".equals(type) && !name.endsWith(".txt") ? name + ".txt" : name;
+        // A provider can refuse the second file of an export even if the first succeeded.
+        if (leaf.matches("Run[0-9]+Refused-bg[.]txt")) {
+            // The provider runs in another process. Leave a per-run witness for the assertion.
+            try {
+                new File(directory, leaf.replace("-bg.txt", "-attempt.txt")).createNewFile();
+            } catch (IOException e) {
+                throw new FileNotFoundException(e.toString());
+            }
+            throw new FileNotFoundException(leaf);
+        }
+        String id = "fixtures".equals(parent) ? leaf : parent + "/" + leaf;
+        if (!isChildDocument(parent, id)) throw new FileNotFoundException(name);
+        if (MIME_TYPE_DIR.equals(type)) {
+            if (id.matches("Run[0-9]+Folder") && file(id).mkdir()) return id;
+            throw new FileNotFoundException(name);
+        }
+        try {
+            if (file(id).createNewFile()) {
+                // A concurrent client filled the new document before the app opened it.
+                if (leaf.matches("Run[0-9]+(Stream)?Occupied-[0-9_-]+[.]aswf")) {
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(file(id))) { out.write(42); }
+                }
+                return id;
+            }
+        } catch (IOException e) {
+            throw new FileNotFoundException(e.toString());
+        }
+        throw new FileNotFoundException("Already exists " + id);
+    }
+
+    private final java.util.concurrent.ConcurrentMap<String, java.util.concurrent.CountDownLatch> draining =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private ParcelFileDescriptor appendPipe(String id) throws FileNotFoundException {
+        File target = file(id);
+        try {
+            ParcelFileDescriptor[] ends = ParcelFileDescriptor.createPipe();
+            java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(1);
+            draining.put(id, finished);
+            new Thread(() -> {
+                try (java.io.InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(ends[0]);
+                     java.io.OutputStream out = new java.io.FileOutputStream(target, true)) {
+                    byte[] buffer = new byte[4096];
+                    int n;
+                    while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+                } catch (IOException e) {
+                    throw new AssertionError(e);
+                } finally {
+                    finished.countDown();
+                }
+            }, "ASWF test provider").start();
+            return ends[1];
+        } catch (IOException e) {
+            throw new FileNotFoundException(e.toString());
+        }
+    }
+
+    private void awaitWrite(String id) throws FileNotFoundException {
+        java.util.concurrent.CountDownLatch finished = draining.get(id);
+        if (finished == null) return;
+        try {
+            if (!finished.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new FileNotFoundException(id);
+            draining.remove(id, finished);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new FileNotFoundException(id);
+        }
+    }
+
+    @Override public ParcelFileDescriptor openDocument(String id, String mode, CancellationSignal cancellation)
+            throws FileNotFoundException {
+        // A provider can return no descriptor even though the directory entry
+        // is still present. A separate marker allows a retry on the same URI.
+        if (id.matches("Run[0-9]+(NullHandle|NoWriter|BlindStream|NoReadback)(-[0-9_-]+)?[.](aswf|txt)")
+                && file(id.replaceFirst("([A-Za-z]+[0-9]+).*", "$1Offline.txt")).exists()) {
+            if (id.contains("BlindStream") && "rw".equals(mode))
+                throw new FileNotFoundException("Sequential access only");
+            if (id.contains("NullHandle") || id.contains("NoWriter") || "r".equals(mode)) return null;
+        }
+        if ("r".equals(mode) && id.matches("Run[0-9]+(Retimed|ChangingStamp)[.](aswf|txt)")) {
+            // A stable second read and a perpetually changing document exercise the retry limit.
+            File document = file(id);
+            long time = id.contains("Retimed") ? 946684800000L : document.lastModified() + 60000L;
+            if (!document.setLastModified(time)) throw new FileNotFoundException(id);
+        }
+        // A per-fixture document lets the test release a slow read across process boundaries.
+        // Metadata is read before this gate is created. Only the subsequent copy should wait.
+        if ("r".equals(mode) && id.matches("Run[0-9]+Delayed[.]aswf")) {
+            File hold = file(id.replace("Delayed.aswf", "Hold.txt"));
+            long deadline = android.os.SystemClock.elapsedRealtime() + 25000;
+            if (hold.exists()) {
+                // Acknowledge entry to the blocked read across the test APK's process boundary.
+                try (ParcelFileDescriptor.AutoCloseOutputStream signal =
+                             new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.open(
+                                     hold, ParcelFileDescriptor.MODE_WRITE_ONLY))) {
+                    signal.write(1);
+                } catch (IOException e) {
+                    throw new FileNotFoundException(e.toString());
+                }
+            }
+            while (hold.exists()) {
+                if (cancellation != null) cancellation.throwIfCanceled();
+                if (android.os.SystemClock.elapsedRealtime() >= deadline)
+                    throw new FileNotFoundException("Timed out reading " + id);
+                android.os.SystemClock.sleep(20);
+            }
+        }
+        if (id.matches("Run[0-9]+Stream(Only|Race|Occupied|Pipe|PipeRace|Denied|PipeUnknown|Cleanup)-[0-9_-]+[.]aswf")) {
+            if ("rw".equals(mode)) throw new FileNotFoundException("Sequential access only");
+            if ("r".equals(mode)) awaitWrite(id);
+            if ("r".equals(mode) && id.contains("StreamCleanup") && file(id).length() == 0) {
+                // Serve the empty snapshot while a second client fills the actual document.
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(file(id))) {
+                    out.write(42);
+                    ParcelFileDescriptor[] snapshot = ParcelFileDescriptor.createPipe();
+                    snapshot[1].close();
+                    return snapshot[0];
+                } catch (IOException e) { throw new FileNotFoundException(e.toString()); }
+            }
+            if (mode.startsWith("w") && id.contains("StreamDenied")) throw new FileNotFoundException(id);
+            if (mode.startsWith("w") && id.contains("Race")) {
+                // Populate after the reader checked EOF but before the writer has opened its descriptor.
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(file(id))) { out.write(42); }
+                catch (IOException e) { throw new FileNotFoundException(e.toString()); }
+            }
+            if (mode.startsWith("w") && id.contains("StreamPipe")) return appendPipe(id);
+        }
+        return ParcelFileDescriptor.open(file(id), ParcelFileDescriptor.parseMode(mode));
+    }
+
+    @Override public void deleteDocument(String id) throws FileNotFoundException {
+        if (!isChildDocument("fixtures", id) || !file(id).delete()) throw new FileNotFoundException(id);
+    }
+}

@@ -13,9 +13,6 @@ import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import java.text.NumberFormat;
-import java.util.Locale;
-
 /** Makes the CPS band and its original channel or calibrated energy units explicit. */
 final class SpectrogramBandDialog {
     private SpectrogramBandDialog() { }
@@ -78,8 +75,8 @@ final class SpectrogramBandDialog {
 
         channelsChoice.setChecked(!initialEnergy);
         energyChoice.setChecked(initialEnergy);
-        lower.setText(format(initialLow));
-        upper.setText(format(initialHigh));
+        lower.setText(SpectrogramDialogs.editableNumber(initialLow));
+        upper.setText(SpectrogramDialogs.editableNumber(initialHigh));
         final boolean[] energy = {initialEnergy};
 
         AlertDialog dialog = new AlertDialog.Builder(activity)
@@ -99,10 +96,10 @@ final class SpectrogramBandDialog {
             energy[0] = nextEnergy;
             double[] defaults = nextEnergy ? new double[]{Math.floor(calibration.range[0]), Math.ceil(calibration.range[1])}
                     : new double[]{0, Math.max(0, channels - 1)};
-            lower.setInputType(inputType(nextEnergy));
-            upper.setInputType(inputType(nextEnergy));
-            lower.setText(format(defaults[0]));
-            upper.setText(format(defaults[1]));
+            SpectrogramDialogs.numberInput(lower, inputType(nextEnergy));
+            SpectrogramDialogs.numberInput(upper, inputType(nextEnergy));
+            lower.setText(SpectrogramDialogs.editableNumber(defaults[0]));
+            upper.setText(SpectrogramDialogs.editableNumber(defaults[1]));
             lower.setError(null);
             upper.setError(null);
         });
@@ -110,23 +107,11 @@ final class SpectrogramBandDialog {
         dialog.setOnShowListener(ignored -> {
             dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                Double low = number(lower), high = number(upper);
-                if (low == null || !Double.isFinite(low)) {
-                    lower.setError(activity.getString(R.string.spg_band_invalid_number));
-                    return;
-                }
-                if (high == null || !Double.isFinite(high)) {
-                    upper.setError(activity.getString(R.string.spg_band_invalid_number));
-                    return;
-                }
+                Double low = checkedBound(lower, energy[0], channels);
+                Double high = checkedBound(upper, energy[0], channels);
+                if (low == null || high == null) return;
                 if (low > high) {
                     upper.setError(activity.getString(R.string.spg_band_invalid_order));
-                    return;
-                }
-                if (!energy[0] && (channels <= 0 || low < 0 || high >= channels
-                        || low != Math.rint(low) || high != Math.rint(high))) {
-                    upper.setError(activity.getString(R.string.spg_band_invalid_channels,
-                            Math.max(0, channels - 1)));
                     return;
                 }
                 state.band = !energy[0] && low == 0 && high == channels - 1
@@ -167,8 +152,7 @@ final class SpectrogramBandDialog {
 
     private static EditText edit(Context context, boolean energy) {
         EditText input = new EditText(context);
-        input.setInputType(inputType(energy));
-        input.setSingleLine(true);
+        SpectrogramDialogs.numberInput(input, inputType(energy));
         input.setSelectAllOnFocus(true);
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
         input.setMinHeight(dp(context, 48));
@@ -206,20 +190,22 @@ final class SpectrogramBandDialog {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
-    private static String format(double value) {
-        NumberFormat format = NumberFormat.getNumberInstance(Locale.getDefault());
-        format.setGroupingUsed(false);
-        format.setMaximumFractionDigits(8);
-        return format.format(value);
-    }
-
-    private static Double number(EditText field) {
+    private static Double checkedBound(EditText field, boolean energy, int channels) {
+        field.setError(null);
         try {
-            String value = field.getText().toString().trim().replace(',', '.');
-            return value.isEmpty() ? null : Double.parseDouble(value);
+            if (energy) return SpectrogramDialogs.decimal(field);
+            // Validate on the original decimal before rounding can turn a fraction into a channel.
+            int channel = SpectrogramDialogs.number(field).intValueExact();
+            if (channel >= 0 && channel < channels) return (double) channel;
         } catch (NumberFormatException e) {
+            field.setError(field.getContext().getString(R.string.spg_band_invalid_number));
             return null;
+        } catch (ArithmeticException notAnInt) {
+            // A fractional or oversized channel has the same bounds error as an out-of-range index.
         }
+        field.setError(field.getContext().getString(R.string.spg_band_invalid_channels,
+                Math.max(0, channels - 1)));
+        return null;
     }
 
     private static int dp(Context context, int value) {

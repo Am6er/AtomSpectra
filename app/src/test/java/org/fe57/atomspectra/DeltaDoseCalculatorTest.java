@@ -16,7 +16,13 @@ public class DeltaDoseCalculatorTest {
         assertEquals(25 * .754 / 5 * .0036, dose[0], 1e-10);
         assertEquals(20, dose[1], 1e-10);
     }
+    @Test public void missingCalibrationOrSensitivityCannotProduceDose() {
+        assertNull(DeltaDoseCalculator.calculate(new long[]{1}, 1, null, SensitivityProfile.NANO8));
+        assertNull(DeltaDoseCalculator.calculate(new long[]{1}, 1, new double[]{0, 1}, new SensitivityProfile()));
+    }
+
     @Test public void rejectsZeroDuration() {
         assertNull(DeltaDoseCalculator.calculate(new long[]{1}, 0, new double[]{0, 1}, SensitivityProfile.NANO8));
+        assertNull(DeltaDoseCalculator.calculate(new long[]{1}, Double.NaN, new double[]{0, 1}, SensitivityProfile.NANO8));
     }
 }

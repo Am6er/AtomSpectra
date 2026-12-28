@@ -1067,7 +1067,7 @@ public class AtomSpectra extends ComponentActivity implements OnGestureListener 
                     else openLocalSpectrogram(recovered);
                 });
             } catch (Exception e) {
-                if (copy != null && !SpectrogramCatalog.retained(copy)) SpectrogramStorage.discard(copy);
+                if (copy != null) SpectrogramStorage.abandonRecovery(this, copy);
                 runOnUiThread(() -> {
                     recoveryPromptShown = false;
                     reviewedRecoveryFiles.remove(original.getAbsolutePath());

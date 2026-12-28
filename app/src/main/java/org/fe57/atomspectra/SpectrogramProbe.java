@@ -64,12 +64,28 @@ final class SpectrogramProbe {
         return (date && !crosses ? day.format(a) + " · " : "") + f.format(a) + "–" + f.format(b);
     }
 
-    private static String number(double value, String pattern) {
+    static String number(double value, String pattern) {
         if (Double.isNaN(value) || Double.isInfinite(value)) return "—";
         DecimalFormat format = new DecimalFormat(pattern);
         if (value != 0 && format.format(Math.abs(value)).equals(format.format(0)))
             return new DecimalFormat("0.##E0").format(value);
         return format.format(value);
+    }
+
+    // Summary labels keep their usual precision, including trailing zeros.
+    // Avoid reporting a weak measured signal as exactly zero.
+    static String rate(double value) { return rate(value, false); }
+
+    static String rate(double value, boolean precise) {
+        if (Double.isNaN(value) || Double.isInfinite(value)) return "—";
+        if (value != 0 && Math.abs(value) < (precise ? .0005 : .005))
+            return new DecimalFormat("0.##E0").format(value);
+        return String.format(Locale.getDefault(), precise ? "%.3f" : "%.2f", value);
+    }
+
+    static String netRate(double value) {
+        String text = rate(value == 0 ? 0 : value, true);
+        return value >= 0 && value <= Double.MAX_VALUE ? "+" + text : text;
     }
 
     private void heading(SpectrogramSheet sheet, int id) {

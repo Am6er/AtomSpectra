@@ -90,6 +90,7 @@ public class AtomSpectraSpectrogramSettings extends Activity {
 
         final IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(Constants.ACTION.ACTION_CLOSE_SPECTROGRAM);
+        intentFilter.addAction(Constants.ACTION.ACTION_UPDATE_MENU);
         androidx.core.content.ContextCompat.registerReceiver(this, mCloseReceiver, intentFilter,
                 androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
     }
@@ -107,6 +108,7 @@ public class AtomSpectraSpectrogramSettings extends Activity {
     protected void onStart() {
         super.onStart();
         sp.registerOnSharedPreferenceChangeListener(logPreferenceChange);
+        refreshPublications();
     }
 
     @Override
@@ -140,6 +142,8 @@ public class AtomSpectraSpectrogramSettings extends Activity {
         public void onReceive(Context context, Intent intent) {
             if (Constants.ACTION.ACTION_CLOSE_SPECTROGRAM.equals(intent.getAction())) {
                 finish();
+            } else if (Constants.ACTION.ACTION_UPDATE_MENU.equals(intent.getAction())) {
+                refreshPublications();
             }
         }
     };
@@ -151,9 +155,10 @@ public class AtomSpectraSpectrogramSettings extends Activity {
         location.setText(getString(R.string.spg_record_location, missing));
         if (folder != null) {
             android.net.Uri uri = android.net.Uri.parse(folder);
-            if ("file".equals(uri.getScheme())) {
-                location.setText(getString(R.string.spg_record_location, uri.getPath()));
-            } else {
+            java.io.File local = SpectrogramStorage.localDirectory(folder);
+            if (local != null) {
+                location.setText(getString(R.string.spg_record_location, local.getPath()));
+            } else if ("content".equals(uri.getScheme())) {
                 new Thread(() -> {
                     try {
                         androidx.documentfile.provider.DocumentFile dir =
@@ -171,15 +176,21 @@ public class AtomSpectraSpectrogramSettings extends Activity {
         }
         android.widget.Button retry = findViewById(R.id.spgRetryPublish);
         retry.setVisibility(View.GONE);
-        Runnable refresh = () -> runOnUiThread(() -> {
-            if (isDestroyed() || isFinishing()) return;
-            retry.setEnabled(true);
-            retry.setVisibility(SpectrogramStorage.hasPending(this) ? View.VISIBLE : View.GONE);
-        });
-        SpectrogramStorage.checkPending(this, refresh);
         retry.setOnClickListener(v -> {
             retry.setEnabled(false);
-            SpectrogramStorage.retry(this, refresh);
+            SpectrogramStorage.retry(this);
+        });
+    }
+
+    private void refreshPublications() {
+        SpectrogramStorage.checkPending(this, () -> {
+            boolean available = SpectrogramStorage.hasPending(this);
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                View retry = findViewById(R.id.spgRetryPublish);
+                retry.setEnabled(!SpectrogramStorage.retrying());
+                if (retry.isEnabled()) retry.setVisibility(available ? View.VISIBLE : View.GONE);
+            });
         });
     }
 

@@ -1,0 +1,250 @@
+def e2eOnly = project.hasProperty('spectrogramE2E')
+if (e2eOnly || project.hasProperty('spectrogramCoverage')) {
+    apply plugin: 'jacoco'
+    jacoco.toolVersion = '0.8.12'
+    android.testCoverage.jacocoVersion = '0.8.12'
+    android.buildTypes.debug.enableUnitTestCoverage = true
+    android.buildTypes.debug.enableAndroidTestCoverage = true
+    tasks.withType(Test).configureEach {
+        if (name == 'testDebugUnitTest') {
+            inputs.property('aswfControl', System.getenv('ATOM_ASWF_CONTROL') ?: '')
+            if (System.getenv('ATOM_ASWF_CONTROL')) inputs.file(System.getenv('ATOM_ASWF_CONTROL'))
+        }
+    }
+    tasks.register('spectrogramCoverage', JacocoReport) {
+        dependsOn 'testDebugUnitTest', 'connectedDebugAndroidTest'
+        def classes = layout.buildDirectory.dir('intermediates/javac/debug/compileDebugJavaWithJavac/classes')
+        classDirectories.from(files(classes).asFileTree.matching {
+            include 'org/fe57/atomspectra/*Spectrogram*.class', 'org/fe57/atomspectra/Aswf*.class',
+                    'org/fe57/atomspectra/AtomTxt*.class', 'aswf/**/*.class', 'aswf8/**/*.class',
+                    'org/fe57/atomspectra/DeltaDoseCalculator*.class', 'org/fe57/atomspectra/MapArchivePayload*.class',
+                    'org/fe57/atomspectra/RowTelemetry*.class', 'org/fe57/atomspectra/RecordingPressure*.class'
+        })
+        sourceDirectories.from('src/main/java', layout.buildDirectory.dir('generated/source/aswf8'))
+        executionData.from(fileTree(layout.buildDirectory.dir('outputs')) {
+            include 'unit_test_code_coverage/debugUnitTest/*.exec', 'code_coverage/debugAndroidTest/connected/**/*.ec'
+        })
+        reports {
+            html.required = true
+            xml.required = true
+        }
+    }
+
+    def journeyFile = rootProject.file('docs/spectrogram-e2e.md')
+    def journeys = [:]
+    journeyFile.readLines('UTF-8').findAll { it.startsWith('|') &&
+            !it.startsWith('| Приоритет |') && !it.startsWith('| --- |') }.each { row ->
+        def columns = row.split(/\|/, -1)*.trim()
+        if (columns.size() != 5 || !(columns[1] in ['P0', 'P1', 'P2']) || !columns[2] ||
+                !(columns[3] ==~ /Spectrogram\w+Test\.\w+/) || columns[4] ||
+                journeys.put(columns[3], columns[1]) != null)
+            throw new GradleException("Invalid or duplicate E2E scenario $row")
+    }
+    if (!journeys.values().containsAll(['P0', 'P1', 'P2']))
+        throw new GradleException('Missing priority in spectrogram E2E scenarios')
+    // Run dedicated journey classes in full so forgetting a row in the table cannot
+    // remove a test from both the invocation and its expected result set.
+    def journeyClasses = fileTree('src/androidTest/java/org/fe57/atomspectra') {
+        include 'Spectrogram*EndToEndTest.java', 'SpectrogramRecoveryUiTest.java', 'SpectrogramStartupTest.java'
+    }.collect { it.name - '.java' }
+    def isJourneyClass = { String id -> journeyClasses.contains(id.tokenize('.')[0]) }
+    if (e2eOnly) {
+        def selected = journeyClasses + journeys.keySet().findAll { !isJourneyClass(it) }
+        android.defaultConfig.testInstrumentationRunnerArguments['class'] = selected.collect {
+            'org.fe57.atomspectra.' + it.replace('.', '#')
+        }.join(',')
+        tasks.register('spectrogramE2ECoverage', JacocoReport) {
+            group = 'verification'
+            dependsOn 'connectedDebugAndroidTest'
+            def report = tasks.named('spectrogramCoverage', JacocoReport).get()
+            classDirectories.from(report.classDirectories)
+            sourceDirectories.from(report.sourceDirectories)
+            executionData.from(report.executionData.filter { it.name.endsWith('.ec') })
+            reports {
+                html.required = true
+                xml.required = true
+            }
+        }
+    }
+
+    tasks.register('checkSpectrogramE2E') {
+        group = 'verification'
+        description = 'Verify every spectrogram E2E journey against Android instrumentation results.'
+        dependsOn e2eOnly ? 'spectrogramE2ECoverage' : 'connectedDebugAndroidTest'
+        def results = fileTree(layout.buildDirectory.dir('outputs/androidTest-results/connected/debug')) {
+            include 'TEST-*.xml'
+        }
+        doLast {
+            def passed = [] as Set
+            def failed = [] as Set
+            results.each { file ->
+                new XmlSlurper().parse(file).testcase.each { test ->
+                    String id = test.@classname.text().replaceFirst(/^org\.fe57\.atomspectra\./, '') +
+                            '.' + test.@name.text()
+                    if (test.skipped.size() || test.failure.size() || test.error.size()) failed.add(id)
+                    else passed.add(id)
+                }
+            }
+            passed.removeAll(failed)
+            def unmapped = (passed + failed).findAll(isJourneyClass) - journeys.keySet()
+            if (unmapped) throw new GradleException("E2E tests missing from journey table $unmapped")
+            def matrix = rootProject.file('docs/spectrogram-tests.md').readLines('UTF-8')
+                    .findAll { it.startsWith('| ') }.collectMany { it.split(/\|/)[3].trim().split(/, */).toList() }
+            def unlisted = journeys.keySet() - matrix
+            if (unlisted) throw new GradleException("E2E tests missing from regression matrix $unlisted")
+            journeys.groupBy { name, priority -> priority }.each { priority, group ->
+                logger.lifecycle("Spectrogram E2E $priority ${group.keySet().intersect(passed).size()}/${group.size()}")
+            }
+            def missing = journeys.keySet() - passed
+            if (missing) throw new GradleException("Missing or unsuccessful E2E tests $missing")
+            if (e2eOnly) {
+                def extra = (passed + failed) - journeys.keySet()
+                if (extra) throw new GradleException("Unexpected tests in E2E-only run $extra")
+                def report = tasks.named('spectrogramE2ECoverage', JacocoReport).get()
+                if (!report.executionData.any { it.length() > 0 } ||
+                        !report.reports.xml.outputLocation.get().asFile.isFile())
+                    throw new GradleException('Missing E2E-only coverage')
+            }
+        }
+    }
+
+    tasks.register('spectrogramSharedCoverage', JacocoReport) {
+        group = 'verification'
+        description = 'Show coverage of the application classes that also handle spectrograms.'
+        def dedicated = tasks.named('spectrogramCoverage', JacocoReport).get()
+        dependsOn dedicated
+        def classes = layout.buildDirectory.dir('intermediates/javac/debug/compileDebugJavaWithJavac/classes')
+        def shared = ['AtomSpectra', 'AtomSpectraApplication', 'AtomSpectraMap', 'AtomSpectraService',
+                      'AtomSpectraProSource', 'MapPoint', 'MapPayload', 'MapViewSession', 'SpectrumFile',
+                      'SpectrumFileBqMoni', 'Constants', 'LogTag']
+        classDirectories.from(files(classes).asFileTree.matching {
+            shared.each { name ->
+                include "org/fe57/atomspectra/${name}.class", 'org/fe57/atomspectra/' + name + '$*.class'
+            }
+        })
+        executionData.from(dedicated.executionData)
+        sourceDirectories.from(dedicated.sourceDirectories)
+        reports {
+            html.required = true
+            xml.required = true
+        }
+    }
+
+    tasks.register('spectrogramCoverageGaps') {
+        group = 'verification'
+        description = 'List every uncovered source line and partially exercised branch by file.'
+        dependsOn 'spectrogramSharedCoverage'
+        def reports = ['spectrogramCoverage', 'spectrogramSharedCoverage'].collect { name ->
+            tasks.named(name, JacocoReport).get().reports.xml.outputLocation.get().asFile
+        }
+        def gaps = layout.buildDirectory.file('reports/jacoco/spectrogram-gaps.tsv')
+        inputs.files(reports)
+        outputs.file(gaps)
+        doLast {
+            gaps.get().asFile.withWriter('UTF-8') { out ->
+                out.println('scope\tsource\tline\tmissedLine\tmissedBranches\tcoveredBranches')
+                reports.eachWithIndex { report, i ->
+                    def scope = i == 0 ? 'spectrogram' : 'shared'
+                    def xml = report.getText('UTF-8').replaceFirst(/<!DOCTYPE[^>]*>/, '')
+                    def coverage = new XmlSlurper().parseText(xml)
+                    if (!coverage.'package'.size()) throw new GradleException("Empty coverage report for $scope")
+                    coverage.'package'.each { pkg ->
+                        pkg.sourcefile.each { source ->
+                            def path = pkg.@name.text() + '/' + source.@name.text()
+                            source.line.each { line ->
+                                def missed = line.@ci.text() == '0' && line.@mi.text() != '0'
+                                if (missed || line.@mb.text() != '0') {
+                                    out.println([scope, path, line.@nr, missed ? 1 : 0, line.@mb, line.@cb].join('\t'))
+                                }
+                            }
+                        }
+                    }
+                    coverage.counter.findAll { it.@type.text() in ['LINE', 'BRANCH'] }.each { counter ->
+                        int hits = counter.@covered.text().toInteger()
+                        int total = hits + counter.@missed.text().toInteger()
+                        logger.lifecycle("$scope ${counter.@type} $hits/$total")
+                    }
+                }
+            }
+        }
+    }
+
+    tasks.register('checkSpectrogramCoverage', JacocoCoverageVerification) {
+        group = 'verification'
+        description = 'Require complete line and branch coverage of the spectrogram implementation.'
+        def report = tasks.named('spectrogramCoverage', JacocoReport).get()
+        dependsOn report
+        executionData.from(report.executionData)
+        classDirectories.from(report.classDirectories)
+        sourceDirectories.from(report.sourceDirectories)
+        violationRules {
+            rule {
+                ['LINE', 'BRANCH'].each { metric ->
+                    limit {
+                        counter = metric
+                        value = 'MISSEDCOUNT'
+                        maximum = 0.0
+                    }
+                }
+            }
+        }
+    }
+
+    tasks.register('checkSpectrogramScenarios') {
+        group = 'verification'
+        description = 'Require every spectrogram scenario in the regression matrix to pass.'
+        dependsOn 'spectrogramCoverageGaps', 'checkSpectrogramE2E'
+        def matrix = rootProject.file('docs/spectrogram-tests.md')
+        def suites = ['test-results/testDebugUnitTest', 'outputs/androidTest-results/connected/debug'].collect {
+            fileTree(layout.buildDirectory.dir(it)) { include 'TEST-*.xml' }
+        }
+        doLast {
+            def report = tasks.named('spectrogramCoverage').get()
+            if (!report.reports.xml.outputLocation.get().asFile.isFile() ||
+                    report.classDirectories.isEmpty() || !['.exec', '.ec'].every { suffix ->
+                        report.executionData.any { it.name.endsWith(suffix) && it.length() > 0 }
+                    }) throw new GradleException('Missing combined JVM and Android coverage data')
+
+            def passed = [] as Set
+            def unsuccessful = [] as Set
+            suites.each { results ->
+                if (results.isEmpty()) throw new GradleException("Missing JUnit XML in $results.dir")
+                results.each { result ->
+                    new XmlSlurper().parse(result).testcase.each { test ->
+                        def id = test.@classname.text() + '.' + test.@name.text()
+                        if (test.skipped.size() || test.failure.size() || test.error.size()) unsuccessful.add(id)
+                        else passed.add(id)
+                    }
+                }
+            }
+            passed.removeAll(unsuccessful)
+            def rows = matrix.readLines('UTF-8').findAll {
+                it.startsWith('|') && !it.startsWith('| История |') && !it.startsWith('| --- |')
+            }
+            if (!rows || rows.unique(false).size() != rows.size()) {
+                throw new GradleException('Empty or duplicate spectrogram scenarios')
+            }
+            def required = [] as Set
+            def missing = rows.findAll { row ->
+                def columns = row.split(/\|/, -1)*.trim()
+                if (columns.size() != 5 || !(columns[1] ==~ /[0-9a-f]{7}(, [0-9a-f]{7})*/) ||
+                        !columns[2] || !columns[3] || columns[4]) {
+                    throw new GradleException("Invalid scenario row $row")
+                }
+                def methods = columns[3].split(/, */, -1).collect {
+                    it.startsWith('aswf.') || it.startsWith('aswf8.') ? it : 'org.fe57.atomspectra.' + it
+                }
+                required.addAll(methods)
+                !passed.containsAll(methods)
+            }
+            def unlisted = (passed + unsuccessful).findAll {
+                (it.startsWith('aswf.') || it.startsWith('aswf8.') ||
+                        it ==~ /org\.fe57\.atomspectra\.(Spectrogram|Aswf|AtomTxt|DeltaDose|MapArchive|RecordingPressure|RowTelemetry).*/) &&
+                        !required.contains(it)
+            }
+            if (unlisted) throw new GradleException('Tests missing from the spectrogram matrix ' + unlisted)
+            logger.lifecycle("Spectrogram scenarios passed ${rows.size() - missing.size()}/${rows.size()}")
+            if (missing) throw new GradleException('Missing or unsuccessful tests\n' + missing.join('\n'))
+        }
+    }
+}

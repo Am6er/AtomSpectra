@@ -1,8 +1,11 @@
 package org.fe57.atomspectra;
 
+import android.content.ContentResolver;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.os.CancellationSignal;
 import android.os.SystemClock;
 import android.view.View;
@@ -21,11 +24,18 @@ import org.fe57.atomspectra.SpectrogramMetadataCache.Update;
 import org.junit.Test;
 
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -45,6 +55,168 @@ public class SpectrogramMetadataCacheTest {
 
     private SpectrogramMetadata cached(Document doc) {
         return SpectrogramMetadataCache.lookup(app, Collections.singletonList(doc), false).get(doc.key);
+    }
+
+    @Test public void schemaChangesEvictionAndUnavailableCacheNeverLoseRecordings() throws Exception {
+        File file = File.createTempFile("station", ".txt", app.getCacheDir());
+        File cache = new File(app.getCacheDir(), "spectrogram-metadata.db");
+        try {
+            write(file, "Lake");
+            Uri uri = Uri.fromFile(file);
+            for (int version : new int[]{1, 3}) {
+                assertTrue(SpectrogramMetadataCache.clear(app));
+                try (android.database.sqlite.SQLiteDatabase old =
+                             android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(cache, null)) {
+                    old.execSQL("CREATE TABLE headers (obsolete INTEGER)");
+                    old.setVersion(version);
+                }
+                Document doc = SpectrogramMetadataCache.stat(app, uri, null);
+                assertNull(cached(doc));
+                SpectrogramMetadataCache.refresh(app, uri);
+                assertEquals("Lake", cached(doc).title);
+                assertTrue(cache.delete()); // Simulate eviction between two picker openings.
+                assertNull(cached(doc));
+                SpectrogramMetadataCache.refresh(app, uri);
+                assertEquals("Lake", cached(doc).title);
+            }
+            Context unavailable = new android.content.ContextWrapper(app) {
+                @Override public File getCacheDir() { throw new SecurityException("cache unavailable"); }
+                @Override public android.content.ContentResolver getContentResolver() {
+                    throw new SecurityException("provider unavailable");
+                }
+            };
+            assertFalse(SpectrogramMetadataCache.clear(unavailable));
+            assertNotNull(SpectrogramMetadataCache.stat(app, uri, null));
+            assertNull(SpectrogramMetadataCache.stat(unavailable, SpectrogramTestDocuments.TREE, null));
+            SpectrogramMetadataCache.refresh(app, uri);
+            assertEquals("Lake", cached(SpectrogramMetadataCache.stat(app, uri, null)).title);
+        } finally {
+            assertTrue(SpectrogramMetadataCache.clear(app));
+            assertTrue(file.delete());
+        }
+    }
+
+    @Test public void safMissingOrNullAttributesDisplayWithoutPersistingAHeader() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        for (String mode : new String[]{"NullStat", "StampOnly", "LengthOnly"}) {
+            String name = "Run" + System.nanoTime() + mode + ".txt";
+            Uri uri = createSafSpectrum(parent, name, "Lake");
+            try {
+                Document direct = SpectrogramMetadataCache.stat(app, uri, null);
+                assertNotNull(mode, direct);
+                assertNull(mode, direct.name);
+                assertFalse(mode, direct.known());
+                if (mode.equals("LengthOnly")) assertTrue(direct.size > 0);
+                else assertEquals(-1, direct.size);
+                if (mode.equals("StampOnly")) assertTrue(direct.modified > 0);
+                else assertEquals(0, direct.modified);
+                Document listed = listedDocument(tree, uri, name);
+                assertTrue(listed.known());
+                Update update = SpectrogramMetadataCache.read(app, listed, null);
+                assertNotNull(mode, update);
+                assertEquals("Lake", update.header.title);
+                assertFalse(update.file.known());
+                SpectrogramMetadataCache.store(app, Collections.singletonList(update), null);
+                SpectrogramMetadataCache.refresh(app, uri);
+                SpectrogramMetadataCache.opened(app, direct, update.header);
+                assertNull(mode, cached(listed));
+            } finally { deleteSaf(uri); }
+        }
+    }
+
+    private Document listedDocument(Uri tree, Uri uri, String name) {
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, "fixtures");
+        try (android.database.Cursor cursor = app.getContentResolver().query(children,
+                new String[]{"document_id", "_size", "last_modified"}, null, null, null)) {
+            assertNotNull(cursor);
+            while (cursor.moveToNext()) {
+                if (name.equals(cursor.getString(0))) return new Document(uri, cursor.getLong(1), cursor.getLong(2));
+            }
+        }
+        throw new AssertionError("Not listed: " + name);
+    }
+
+    @Test public void repeatedSafChangesStopAfterOneRetryWithoutCachingTheUnstableTitle() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        Uri uri = createSafSpectrum(parent, "Run" + System.nanoTime() + "ChangingStamp.txt", "Changing");
+        try {
+            Document initial = SpectrogramMetadataCache.stat(app, uri, null);
+            assertNotNull(initial);
+            assertTrue(initial.known());
+            assertNull(SpectrogramMetadataCache.read(app, initial, new CancellationSignal()));
+            Document after = SpectrogramMetadataCache.stat(app, uri, null);
+            assertNotNull(after);
+            assertEquals(initial.modified + 120000, after.modified);
+            assertNull(cached(initial));
+            assertNull(cached(after));
+        } finally { deleteSaf(uri); }
+    }
+
+    @Test public void listingOnlyMetadataIsDisplayedOnceWithoutCaching() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        android.content.ContentResolver resolver = app.getContentResolver();
+        Uri parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        String name = "Run" + System.nanoTime() + "ListingOnly.txt";
+        Uri uri = android.provider.DocumentsContract.createDocument(resolver, parent, "text/plain", name);
+        assertNotNull(uri);
+        try {
+            byte[] bytes = "FORMAT: 3\ncomment\n1470000000000\n0\n0\n0\nLake\nB3\n".getBytes(StandardCharsets.UTF_8);
+            try (java.io.OutputStream out = resolver.openOutputStream(uri)) {
+                assertNotNull(out);
+                out.write(bytes);
+            }
+            Document listed = listedDocument(tree, uri, name);
+            assertTrue(listed.known());
+            assertEquals(bytes.length, listed.size);
+            Document direct = SpectrogramMetadataCache.stat(app, uri, null);
+            assertNull(direct);
+            Update update = SpectrogramMetadataCache.read(app, listed, new CancellationSignal());
+            assertNotNull(update);
+            assertEquals("Lake", update.header.title);
+            assertFalse(update.file.known());
+            SpectrogramMetadataCache.store(app, Collections.singletonList(update), null);
+            SpectrogramMetadataCache.opened(app, direct, update.header);
+            assertNull(cached(listed));
+        } finally { assertTrue(android.provider.DocumentsContract.deleteDocument(resolver, uri)); }
+    }
+
+    @Test public void cancellingDuringBatchRollsBackBothReplacementAndInsertion() throws Exception {
+        File existing = File.createTempFile("existing", ".txt", app.getCacheDir());
+        File added = File.createTempFile("added", ".txt", app.getCacheDir());
+        try {
+            write(existing, "Old");
+            write(added, "New");
+            Document first = SpectrogramMetadataCache.stat(app, Uri.fromFile(existing), null);
+            Document second = SpectrogramMetadataCache.stat(app, Uri.fromFile(added), null);
+            SpectrogramMetadataCache.refresh(app, first.uri);
+            assertEquals("Old", cached(first).title);
+            Update replacement = new Update(first, new SpectrogramMetadata(3, "Replacement", 123));
+            Update insertion = SpectrogramMetadataCache.read(app, second, null);
+            assertNotNull(insertion);
+            CancellationSignal signal = new CancellationSignal();
+            // Cancel between rows of a real SQLite transaction without a timing race.
+            List<Update> batch = new java.util.AbstractList<Update>() {
+                @Override public int size() { return 2; }
+                @Override public Update get(int index) {
+                    if (index == 0) return replacement;
+                    if (index != 1) throw new IndexOutOfBoundsException();
+                    signal.cancel();
+                    return insertion;
+                }
+            };
+            SpectrogramMetadataCache.store(app, batch, signal);
+            assertTrue(signal.isCanceled());
+            assertEquals("Old", cached(first).title);
+            assertNull(cached(second));
+            SpectrogramMetadataCache.store(app, Arrays.asList(replacement, insertion), new CancellationSignal());
+            assertEquals("Replacement", cached(first).title);
+            assertEquals("New", cached(second).title);
+        } finally {
+            assertTrue(existing.delete());
+            assertTrue(added.delete());
+        }
     }
 
     @Test public void stampCancellationForcedReadAndClear() throws Exception {
@@ -220,6 +392,1152 @@ public class SpectrogramMetadataCacheTest {
             prefs.edit().putString(key, old).commit();
             assertTrue(file.delete());
             assertTrue(folder.delete());
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    private void awaitLoaded() throws Exception {
+        long limit = SystemClock.uptimeMillis() + 10000;
+        while (SystemClock.uptimeMillis() < limit) {
+            AtomicBoolean loaded = new AtomicBoolean();
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                View root = picker();
+                loaded.set(root != null && !root.findViewById(R.id.pickerLoading).isShown());
+            });
+            if (loaded.get()) return;
+            Thread.sleep(25);
+        }
+        fail("Picker did not finish loading");
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    private void awaitRows(String... expected) throws Exception {
+        List<String> wanted = Arrays.asList(expected);
+        List<String> seen = new ArrayList<>();
+        AtomicBoolean ready = new AtomicBoolean();
+        long limit = SystemClock.uptimeMillis() + 10000;
+        while (SystemClock.uptimeMillis() < limit) {
+            seen.clear();
+            ready.set(false);
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                View root = picker();
+                if (root == null || root.findViewById(R.id.pickerLoading).isShown()) return;
+                ListView list = root.findViewById(R.id.pickerList);
+                for (int i = 0; i < list.getChildCount(); i++) {
+                    View row = list.getChildAt(i);
+                    seen.add(((TextView) row.findViewById(R.id.pickerTitle)).getText().toString());
+                }
+                ready.set(true);
+            });
+            if (ready.get() && wanted.equals(seen)) return;
+            Thread.sleep(25);
+        }
+        assertTrue("Picker did not become ready", ready.get());
+        assertEquals(wanted, seen);
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    private void assertOpen(boolean enabled) {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            View root = picker();
+            assertNotNull(root);
+            View open = root.findViewById(R.id.pickerOpen);
+            assertTrue(open.isShown());
+            assertEquals(enabled, open.isEnabled());
+        });
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    private void setQuery(String query) {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            View root = picker();
+            assertNotNull(root);
+            ((EditText) root.findViewById(R.id.pickerSearch)).setText(query);
+        });
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    private void clickFile(String title) {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            View root = picker();
+            assertNotNull(root);
+            ListView list = root.findViewById(R.id.pickerList);
+            for (int i = 0; i < list.getChildCount(); i++) {
+                View row = list.getChildAt(i);
+                if (title.contentEquals(((TextView) row.findViewById(R.id.pickerTitle)).getText())) {
+                    assertTrue(list.performItemClick(row, i, list.getItemIdAtPosition(i)));
+                    return;
+                }
+            }
+            fail("Missing picker row: " + title);
+        });
+    }
+
+    private static ListView choiceList(View view) {
+        if (view == null || !view.isShown()) return null;
+        if (view instanceof ListView) {
+            ListView list = (ListView) view;
+            if (list.getAdapter() != null && list.getAdapter().getCount() == 4) return list;
+        }
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                ListView found = choiceList(group.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    private void chooseSort(int which) throws Exception {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            View root = picker();
+            assertNotNull(root);
+            assertTrue(root.findViewById(R.id.pickerSort).performClick());
+        });
+        final ListView[] choices = new ListView[1];
+        long limit = SystemClock.uptimeMillis() + 5000;
+        while (SystemClock.uptimeMillis() < limit) {
+            choices[0] = null;
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                for (View root : WindowInspector.getGlobalWindowViews()) {
+                    if (!root.isShown() || root.findViewById(R.id.pickerList) != null) continue;
+                    choices[0] = choiceList(root);
+                    if (choices[0] != null) return;
+                }
+            });
+            if (choices[0] != null) break;
+            Thread.sleep(25);
+        }
+        assertNotNull("Sort choices not shown", choices[0]);
+        final ListView list = choices[0];
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
+                assertTrue(list.performItemClick(list.getChildAt(which), which,
+                        list.getAdapter().getItemId(which))));
+    }
+
+    private Uri createSafSpectrumAt(Uri parent, String name, String title, long time) throws Exception {
+        ContentResolver resolver = app.getContentResolver();
+        Uri uri = DocumentsContract.createDocument(resolver, parent, "text/plain", name);
+        assertNotNull(uri);
+        try (OutputStream out = resolver.openOutputStream(uri)) {
+            assertNotNull(out);
+            out.write(("FORMAT: 3\ncomment\n" + time + "\n0\n0\n0\n" + title + "\nB3\n")
+                    .getBytes(StandardCharsets.UTF_8));
+        }
+        return uri;
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void pickerSortFilterAndSelectionAfterFolderChoiceReturn() throws Exception {
+        File seedFolder = new File(app.getCacheDir(), UUID.randomUUID().toString());
+        String seedName = "Seed" + UUID.randomUUID();
+        File seed = new File(seedFolder, seedName + ".txt");
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String old = prefs.getString(key, null);
+        final Uri tree = SpectrogramTestDocuments.grant(app);
+        Uri alpha = null, bravo = null, charlie = null;
+        List<Document> owned = new ArrayList<>();
+        try {
+            assertTrue(seedFolder.mkdir());
+            write(seed, "Seed");
+            prefs.edit().putString(key, seedFolder.getAbsolutePath()).commit();
+            Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+            long run = System.nanoTime() & Long.MAX_VALUE;
+            String prefix = "Run" + run + "Sort";
+            alpha = createSafSpectrumAt(parent, prefix + "Alpha.txt", "Alpha", 1470000002000L);
+            bravo = createSafSpectrumAt(parent, prefix + "Bravo.txt", "Bravo", 1470000000000L);
+            charlie = createSafSpectrumAt(parent, prefix + "Charlie.txt", "Charlie", 1470000001000L);
+            for (Uri uri : Arrays.asList(alpha, bravo, charlie)) {
+                Document doc = SpectrogramMetadataCache.stat(app, uri, null);
+                assertNotNull(doc);
+                owned.add(doc);
+            }
+            try (ActivityScenario<AtomSpectraSpectrogram> screen =
+                         ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> a.findViewById(R.id.spgOpen).performClick());
+                awaitLoaded();
+                setQuery(seedName);
+                awaitTitle("Seed", false);
+                assertOpen(false);
+                setQuery("Seed");
+                awaitRows("Seed");
+                chooseSort(3);
+                awaitRows("Seed");
+                Intent picked = new Intent().setData(tree)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                android.app.Instrumentation test = InstrumentationRegistry.getInstrumentation();
+                android.app.Instrumentation.ActivityMonitor monitor = test.addMonitor(
+                        new android.content.IntentFilter(Intent.ACTION_OPEN_DOCUMENT_TREE),
+                        new android.app.Instrumentation.ActivityResult(android.app.Activity.RESULT_OK, picked), true);
+                try {
+                    screen.onActivity(a -> assertTrue(picker().findViewById(R.id.pickerFolder).performClick()));
+                    test.waitForIdleSync();
+                    assertEquals(1, monitor.getHits());
+                } finally {
+                    test.removeMonitor(monitor);
+                }
+                awaitLoaded();
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
+                        assertEquals("", ((EditText) picker().findViewById(R.id.pickerSearch)).getText().toString()));
+                setQuery(prefix);
+                String[][] orders = {
+                        {"Alpha", "Charlie", "Bravo"},
+                        {"Bravo", "Charlie", "Alpha"},
+                        {"Alpha", "Bravo", "Charlie"},
+                        {"Charlie", "Bravo", "Alpha"}
+                };
+                for (int option = 0; option < orders.length; option++) {
+                    chooseSort(option);
+                    awaitRows(orders[option]);
+                    assertOpen(false);
+                }
+                clickFile("Bravo");
+                awaitTitle("Bravo", true);
+                assertOpen(true);
+                chooseSort(2);
+                awaitRows("Alpha", "Bravo", "Charlie");
+                awaitTitle("Bravo", true);
+                assertOpen(true);
+                setQuery(prefix + "Alpha");
+                awaitRows("Alpha");
+                assertOpen(true);
+                setQuery(prefix);
+                awaitRows("Alpha", "Bravo", "Charlie");
+                awaitTitle("Bravo", true);
+                assertOpen(true);
+                clickFile("Bravo");
+                awaitTitle("Bravo", false);
+                assertOpen(false);
+            }
+        } finally {
+            prefs.edit().putString(key, old).commit();
+            deleteSaf(alpha);
+            deleteSaf(bravo);
+            deleteSaf(charlie);
+            SpectrogramMetadataCache.lookup(app, owned, true);
+            if (seed.exists()) assertTrue(seed.delete());
+            if (seedFolder.exists()) assertTrue(seedFolder.delete());
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void pickerSelectionSurvivesFilterRefreshWhileOpen() throws Exception {
+        File folder = new File(app.getCacheDir(), UUID.randomUUID().toString());
+        String prefix = "Refresh" + UUID.randomUUID();
+        File alpha = new File(folder, prefix + "first.txt");
+        File bravo = new File(folder, prefix + "Bravo.txt");
+        File charlie = new File(folder, prefix + "Charlie.txt");
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String old = prefs.getString(key, null);
+        try {
+            assertTrue(folder.mkdir());
+            write(alpha, "Alpha");
+            write(bravo, "Bravo");
+            write(charlie, "Charlie");
+            long modified = 1700000000000L;
+            assertTrue(alpha.setLastModified(modified));
+            assertTrue(bravo.setLastModified(modified));
+            assertTrue(charlie.setLastModified(modified));
+            prefs.edit().putString(key, folder.getAbsolutePath()).commit();
+            try (ActivityScenario<AtomSpectraSpectrogram> screen =
+                         ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> a.findViewById(R.id.spgOpen).performClick());
+                awaitLoaded();
+                setQuery(prefix);
+                awaitRows("Alpha", "Bravo", "Charlie");
+                assertOpen(false);
+                clickFile("Alpha");
+                awaitTitle("Alpha", true);
+                assertOpen(true);
+                setQuery("Bravo");
+                awaitRows("Bravo");
+                assertOpen(true);
+                screen.onActivity(a -> picker().findViewById(R.id.pickerRefresh).performClick());
+                awaitLoaded();
+                awaitRows("Bravo");
+                assertOpen(true);
+                setQuery(prefix);
+                awaitRows("Alpha", "Bravo", "Charlie");
+                awaitTitle("Alpha", true);
+                assertOpen(true);
+                write(alpha, "Omega");
+                assertTrue(alpha.setLastModified(modified));
+                setQuery("Alpha");
+                awaitRows("Alpha");
+                screen.onActivity(a -> picker().findViewById(R.id.pickerRefresh).performClick());
+                awaitRows();
+                assertOpen(true);
+                setQuery(prefix);
+                awaitRows("Bravo", "Charlie", "Omega");
+                awaitTitle("Omega", true);
+                assertOpen(true);
+                clickFile("Omega");
+                awaitTitle("Omega", false);
+                assertOpen(false);
+            }
+        } finally {
+            prefs.edit().putString(key, old).commit();
+            if (alpha.exists()) assertTrue(alpha.delete());
+            if (bravo.exists()) assertTrue(bravo.delete());
+            if (charlie.exists()) assertTrue(charlie.delete());
+            if (folder.exists()) assertTrue(folder.delete());
+        }
+    }
+
+    private Uri createSafSpectrum(Uri parent, String name, String title) throws Exception {
+        ContentResolver resolver = app.getContentResolver();
+        Uri uri = DocumentsContract.createDocument(resolver, parent, "text/plain", name);
+        assertNotNull(uri);
+        try (OutputStream out = resolver.openOutputStream(uri)) {
+            assertNotNull(out);
+            out.write(("FORMAT: 3\ncomment\n1470000000000\n0\n0\n0\n" + title + "\nB3\n")
+                    .getBytes(StandardCharsets.UTF_8));
+        }
+        return uri;
+    }
+
+    private void deleteSaf(Uri uri) {
+        if (uri == null) return;
+        try {
+            DocumentsContract.deleteDocument(app.getContentResolver(), uri);
+        } catch (FileNotFoundException alreadyGone) {
+            // Cleanup also runs when the test has already deleted or replaced the document.
+        }
+    }
+
+    @Test public void safTemporaryAbsenceAndLostGrantKeepCachedNeighbors() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        ContentResolver resolver = app.getContentResolver();
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        long run = System.nanoTime() & Long.MAX_VALUE;
+        String absentName = "Run" + run + "Absent.txt";
+        String neighborName = "Run" + run + "Neighbor.txt";
+        String privateName = "Run" + run + "Private.txt";
+        Uri absent = null, neighbor = null, restricted = null;
+        List<Document> owned = new ArrayList<>();
+        try {
+            absent = createSafSpectrum(parent, absentName, "Temporary");
+            neighbor = createSafSpectrum(parent, neighborName, "Neighbor");
+            restricted = createSafSpectrum(parent, privateName, "Private");
+            Document absentDoc = SpectrogramMetadataCache.stat(app, absent, null);
+            Document neighborDoc = SpectrogramMetadataCache.stat(app, neighbor, null);
+            Document restrictedDoc = SpectrogramMetadataCache.stat(app, restricted, null);
+            assertNotNull(absentDoc);
+            assertNotNull(neighborDoc);
+            assertNotNull(restrictedDoc);
+            owned.addAll(Arrays.asList(absentDoc, neighborDoc, restrictedDoc));
+            SpectrogramMetadataCache.refresh(app, absent);
+            SpectrogramMetadataCache.refresh(app, neighbor);
+            SpectrogramMetadataCache.refresh(app, restricted);
+            assertEquals("Temporary", cached(absentDoc).title);
+            assertEquals("Neighbor", cached(neighborDoc).title);
+            assertEquals("Private", cached(restrictedDoc).title);
+
+            // The listed document vanishes and returns with different bytes under the same URI.
+            assertTrue(DocumentsContract.deleteDocument(resolver, absent));
+            assertNull(SpectrogramMetadataCache.stat(app, absent, null));
+            assertNull(SpectrogramMetadataCache.read(app, absentDoc, null));
+            SpectrogramMetadataCache.refresh(app, absent);
+            assertEquals("Temporary", cached(absentDoc).title);
+            assertEquals("Neighbor", cached(neighborDoc).title);
+            assertEquals("Private", cached(restrictedDoc).title);
+
+            absent = createSafSpectrum(parent, absentName, "Temporary returned");
+            Document returnedDoc = SpectrogramMetadataCache.stat(app, absent, null);
+            assertNotNull(returnedDoc);
+            owned.add(returnedDoc);
+            assertNotEquals(absentDoc.size, returnedDoc.size);
+            assertNull(cached(returnedDoc));
+            Update reread = SpectrogramMetadataCache.read(app, returnedDoc, null);
+            assertNotNull(reread);
+            assertEquals("Temporary returned", reread.header.title);
+            SpectrogramMetadataCache.store(app, Collections.singletonList(reread), null);
+            assertEquals("Temporary returned", cached(returnedDoc).title);
+            assertNull(cached(absentDoc));
+            assertEquals("Neighbor", cached(neighborDoc).title);
+
+            // Revoking the tree grant makes the provider unreadable without touching other entries.
+            app.revokeUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            assertNull(SpectrogramMetadataCache.stat(app, restricted, null));
+            assertNull(SpectrogramMetadataCache.read(app, restrictedDoc, null));
+            SpectrogramMetadataCache.refresh(app, restricted);
+            assertNull(SpectrogramMetadataCache.stat(app, restricted, null));
+            assertEquals("Private", cached(restrictedDoc).title);
+            assertEquals("Temporary returned", cached(returnedDoc).title);
+            assertEquals("Neighbor", cached(neighborDoc).title);
+
+            SpectrogramTestDocuments.grant(app);
+            Document restoredDoc = SpectrogramMetadataCache.stat(app, restricted, null);
+            assertNotNull(restoredDoc);
+            assertEquals("Private", cached(restoredDoc).title);
+            SpectrogramMetadataCache.refresh(app, restricted);
+            assertEquals("Private", cached(restoredDoc).title);
+            assertEquals("Neighbor", cached(neighborDoc).title);
+        } finally {
+            SpectrogramTestDocuments.grant(app);
+            deleteSaf(absent);
+            deleteSaf(neighbor);
+            deleteSaf(restricted);
+            SpectrogramMetadataCache.lookup(app, owned, true);
+        }
+    }
+
+    @Test public void refusedBatchEntriesDoNotReplaceNeighborMetadata() throws Exception {
+        File acceptedFile = File.createTempFile("accepted", ".txt", app.getCacheDir());
+        File staleFile = File.createTempFile("stale", ".txt", app.getCacheDir());
+        File unknownFile = File.createTempFile("unknown", ".txt", app.getCacheDir());
+        File neighborFile = File.createTempFile("neighbor", ".txt", app.getCacheDir());
+        List<File> files = Arrays.asList(acceptedFile, staleFile, unknownFile, neighborFile);
+        List<Document> owned = new ArrayList<>();
+        try {
+            write(acceptedFile, "Alpha");
+            write(staleFile, "Bravo");
+            write(unknownFile, "Charlie");
+            write(neighborFile, "Delta");
+            Document accepted = SpectrogramMetadataCache.stat(app, Uri.fromFile(acceptedFile), null);
+            Document stale = SpectrogramMetadataCache.stat(app, Uri.fromFile(staleFile), null);
+            Document unknown = SpectrogramMetadataCache.stat(app, Uri.fromFile(unknownFile), null);
+            Document neighbor = SpectrogramMetadataCache.stat(app, Uri.fromFile(neighborFile), null);
+            assertNotNull(accepted);
+            assertNotNull(stale);
+            assertNotNull(unknown);
+            assertNotNull(neighbor);
+            owned.addAll(Arrays.asList(accepted, stale, unknown, neighbor));
+            SpectrogramMetadataCache.refresh(app, accepted.uri);
+            SpectrogramMetadataCache.refresh(app, stale.uri);
+            SpectrogramMetadataCache.refresh(app, neighbor.uri);
+            assertEquals("Alpha", cached(accepted).title);
+            assertEquals("Bravo", cached(stale).title);
+            assertNull(cached(unknown));
+            assertEquals("Delta", cached(neighbor).title);
+
+            // A failed clear leaves the table on disk but invalidates Documents from the old epoch.
+            Context noCache = new android.content.ContextWrapper(app) {
+                @Override public File getCacheDir() {
+                    throw new SecurityException("cache directory unavailable during clear");
+                }
+            };
+            assertFalse(SpectrogramMetadataCache.clear(noCache));
+            assertNull(cached(accepted));
+            assertNull(cached(stale));
+            assertNull(cached(neighbor));
+            Document currentAccepted = SpectrogramMetadataCache.stat(app, accepted.uri, null);
+            Document currentStale = SpectrogramMetadataCache.stat(app, stale.uri, null);
+            Document currentUnknown = SpectrogramMetadataCache.stat(app, unknown.uri, null);
+            Document currentNeighbor = SpectrogramMetadataCache.stat(app, neighbor.uri, null);
+            assertNotNull(currentAccepted);
+            assertNotNull(currentStale);
+            assertNotNull(currentUnknown);
+            assertNotNull(currentNeighbor);
+            owned.addAll(Arrays.asList(currentAccepted, currentStale, currentUnknown, currentNeighbor));
+            assertEquals("Alpha", cached(currentAccepted).title);
+            assertNull(cached(currentUnknown));
+            Update currentRead = SpectrogramMetadataCache.read(app, currentAccepted, null);
+            assertNotNull(currentRead);
+            assertEquals("Alpha", currentRead.header.title);
+            assertNull(SpectrogramMetadataCache.read(app, accepted, null));
+
+            Document refusedUnknown = new Document(unknown.uri, -1, currentUnknown.modified);
+            SpectrogramMetadataCache.store(app, Arrays.asList(
+                    new Update(currentAccepted, new SpectrogramMetadata(3, "Alpha accepted", 1470000000000L)),
+                    new Update(stale, new SpectrogramMetadata(3, "Bravo refused", 1470000000000L)),
+                    new Update(refusedUnknown, new SpectrogramMetadata(3, "Charlie refused", 1470000000000L)),
+                    new Update(currentNeighbor, new SpectrogramMetadata(3, "Delta current", 1470000000000L))
+            ), null);
+            assertEquals("Alpha accepted", cached(currentAccepted).title);
+            assertEquals(1470000000000L, cached(currentAccepted).time);
+            assertEquals("Delta current", cached(currentNeighbor).title);
+            assertEquals("Bravo", cached(currentStale).title);
+            assertNull(cached(stale));
+            assertNull(cached(currentUnknown));
+
+            CancellationSignal cancelled = new CancellationSignal();
+            cancelled.cancel();
+            SpectrogramMetadataCache.store(app, Collections.singletonList(
+                    new Update(currentStale, new SpectrogramMetadata(3, "Bravo cancelled", 1470000000000L))),
+                    cancelled);
+            SpectrogramMetadataCache.store(app, Collections.emptyList(), null);
+            assertEquals("Alpha accepted", cached(currentAccepted).title);
+            assertEquals("Delta current", cached(currentNeighbor).title);
+            assertEquals("Bravo", cached(currentStale).title);
+        } finally {
+            for (File file : files) if (file.exists()) assertTrue(file.delete());
+            SpectrogramMetadataCache.lookup(app, owned, true);
+        }
+    }
+
+    @Test public void staleCleanupAndFailedRefreshPreserveNeighbor() throws Exception {
+        File staleFile = File.createTempFile("stale-entry", ".txt", app.getCacheDir());
+        File neighborFile = File.createTempFile("neighbor-entry", ".txt", app.getCacheDir());
+        Uri staleUri = Uri.fromFile(staleFile);
+        List<Document> owned = new ArrayList<>();
+        try {
+            write(staleFile, "Old title");
+            write(neighborFile, "Neighbor");
+            Document stale = SpectrogramMetadataCache.stat(app, staleUri, null);
+            Document neighbor = SpectrogramMetadataCache.stat(app, Uri.fromFile(neighborFile), null);
+            assertNotNull(stale);
+            assertNotNull(neighbor);
+            owned.addAll(Arrays.asList(stale, neighbor));
+            SpectrogramMetadataCache.refresh(app, staleUri);
+            SpectrogramMetadataCache.refresh(app, neighbor.uri);
+            assertEquals("Old title", cached(stale).title);
+            assertEquals("Neighbor", cached(neighbor).title);
+
+            // Same byte count, changed timestamp: read must retry once and return only the new header.
+            write(staleFile, "New title");
+            assertTrue(staleFile.setLastModified(stale.modified + 2000L));
+            Document changed = SpectrogramMetadataCache.stat(app, staleUri, null);
+            assertNotNull(changed);
+            owned.add(changed);
+            assertEquals(stale.size, changed.size);
+            assertNotEquals(stale.modified, changed.modified);
+            assertEquals("Old title", cached(stale).title);
+            assertNull(cached(changed));
+            Update reread = SpectrogramMetadataCache.read(app, stale, null);
+            assertNotNull(reread);
+            assertEquals("New title", reread.header.title);
+            assertEquals(changed.size, reread.file.size);
+            assertEquals(changed.modified, reread.file.modified);
+            assertEquals("Neighbor", cached(neighbor).title);
+
+            // Forced cleanup removes only the stale key; its neighbor remains available.
+            SpectrogramMetadataCache.lookup(app, Collections.singletonList(stale), true);
+            assertNull(cached(stale));
+            assertNull(cached(changed));
+            assertEquals("Neighbor", cached(neighbor).title);
+
+            // An unreadable replacement and a missing file must not poison or evict the neighbor.
+            try (FileOutputStream out = new FileOutputStream(staleFile)) {
+                out.write("ASWF9not-a-header".getBytes(StandardCharsets.UTF_8));
+            }
+            Document corrupt = SpectrogramMetadataCache.stat(app, staleUri, null);
+            assertNotNull(corrupt);
+            owned.add(corrupt);
+            assertTrue(corrupt.known());
+            assertNull(SpectrogramMetadataCache.read(app, corrupt, null));
+            SpectrogramMetadataCache.refresh(app, staleUri);
+            assertNull(cached(corrupt));
+            assertEquals("Neighbor", cached(neighbor).title);
+
+            assertTrue(staleFile.delete());
+            assertNull(SpectrogramMetadataCache.stat(app, staleUri, null));
+            SpectrogramMetadataCache.refresh(app, staleUri);
+            assertEquals("Neighbor", cached(neighbor).title);
+        } finally {
+            if (staleFile.exists()) assertTrue(staleFile.delete());
+            if (neighborFile.exists()) assertTrue(neighborFile.delete());
+            SpectrogramMetadataCache.lookup(app, owned, true);
+        }
+    }
+
+    private void seedLocalRecording(File file, String id) throws Exception {
+        assertTrue(file.getParentFile().isDirectory() || file.getParentFile().mkdirs());
+        try (InputStream source = InstrumentationRegistry.getInstrumentation().getContext()
+                .getAssets().open("aswf/v8/demo.aswf"); OutputStream out = new FileOutputStream(file)) {
+            byte[] buffer = new byte[4096];
+            int n;
+            while ((n = source.read(buffer)) != -1) out.write(buffer, 0, n);
+        }
+        SpectrogramCatalog.register(app, file, id);
+    }
+
+    private void removeLocalRecording(File file, String id) throws Exception {
+        Document doc = SpectrogramMetadataCache.stat(app, Uri.fromFile(file), null);
+        if (doc != null) SpectrogramMetadataCache.lookup(app, Collections.singletonList(doc), true);
+        assertTrue(app.getSharedPreferences("aswf-series", Context.MODE_PRIVATE).edit().remove(id).commit());
+        if (file.exists()) assertTrue(file.delete());
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    private void selectFolderWithResult(ActivityScenario<AtomSpectraSpectrogram> screen,
+                                        int resultCode, Intent data) throws Exception {
+        android.app.Instrumentation test = InstrumentationRegistry.getInstrumentation();
+        android.app.Instrumentation.ActivityMonitor monitor = test.addMonitor(
+                new android.content.IntentFilter(Intent.ACTION_OPEN_DOCUMENT_TREE),
+                new android.app.Instrumentation.ActivityResult(resultCode, data), true);
+        try {
+            screen.onActivity(a -> assertTrue(picker().findViewById(R.id.pickerFolder).performClick()));
+            test.waitForIdleSync();
+            assertEquals(1, monitor.getHits());
+        } finally {
+            test.removeMonitor(monitor);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void pickerRecoversFromVanishedSubfolderAndReopensWithCleanSelection() throws Exception {
+        String token = UUID.randomUUID().toString();
+        String group = "Group" + token;
+        String localPrefix = "Local" + token;
+        long modified = 1700000000000L;
+        File working = new File(app.getCacheDir(), "working-" + token);
+        File vanished = new File(working, group + "Folder");
+        File alpha = new File(working, group + "Alpha.txt");
+        File bravo = new File(working, group + "Bravo.txt");
+        File local = new File(new File(app.getFilesDir(), "spectrograms"), localPrefix + ".aswf");
+        String localId = "test-" + token;
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String old = prefs.getString(key, null);
+        try {
+            assertTrue(working.mkdir());
+            write(alpha, "Alpha");
+            write(bravo, "Bravo");
+            assertTrue(alpha.setLastModified(modified));
+            assertTrue(bravo.setLastModified(modified));
+            assertTrue(vanished.mkdir());
+            seedLocalRecording(local, localId);
+            assertTrue(prefs.edit().putString(key, working.getAbsolutePath()).commit());
+            try (ActivityScenario<AtomSpectraSpectrogram> screen =
+                         ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> a.findViewById(R.id.spgOpen).performClick());
+                awaitLoaded();
+                setQuery(group);
+                awaitRows("▸ " + vanished.getName(), "Alpha", "Bravo");
+                assertOpen(false);
+                clickFile("Alpha");
+                awaitTitle("Alpha", true);
+                assertOpen(true);
+
+                // The listed subfolder disappears before the working-folder transition.
+                assertTrue(vanished.delete());
+                clickFile("▸ " + vanished.getName());
+                awaitLoaded();
+                setQuery(localPrefix);
+                awaitTitle("ASWF 8 demo", false);
+                assertOpen(true);
+
+                // Cancelling the replacement folder chooser returns to the device fallback.
+                selectFolderWithResult(screen, android.app.Activity.RESULT_CANCELED, null);
+                awaitLoaded();
+                awaitTitle("ASWF 8 demo", false);
+                assertOpen(true);
+
+                Intent picked = new Intent().setData(Uri.fromFile(working))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                selectFolderWithResult(screen, android.app.Activity.RESULT_OK, picked);
+                awaitLoaded();
+                setQuery(group);
+                awaitRows("Alpha", "Bravo");
+                awaitTitle("Alpha", true);
+                awaitTitle("Bravo", false);
+                assertOpen(true);
+                clickFile("Alpha");
+                awaitTitle("Alpha", false);
+                assertOpen(false);
+                clickFile("Bravo");
+                awaitTitle("Bravo", true);
+                assertOpen(true);
+
+                // Cancelling and opening the picker again starts without the abandoned selection.
+                screen.onActivity(a -> {
+                    assertNotNull(picker());
+                    assertTrue(picker().findViewById(R.id.pickerCancel).performClick());
+                });
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> assertNull(picker()));
+                screen.onActivity(a -> assertTrue(a.findViewById(R.id.spgOpen).performClick()));
+                awaitLoaded();
+                setQuery(group);
+                awaitRows("Alpha", "Bravo");
+                awaitTitle("Alpha", false);
+                awaitTitle("Bravo", false);
+                assertOpen(false);
+            }
+        } finally {
+            prefs.edit().putString(key, old).commit();
+            removeLocalRecording(local, localId);
+            for (File leftover : Arrays.asList(alpha, bravo, vanished, working))
+                if (leftover.exists()) assertTrue(leftover.delete());
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void pickerRecoversFromDeletedSafSubfolderAndRestoresSelectionOnReselection() throws Exception {
+        long run = System.nanoTime() & Long.MAX_VALUE;
+        String rootPrefix = "Run" + run;
+        String group = rootPrefix + "Keep";
+        String folderName = rootPrefix + "Folder";
+        String localPrefix = "Local" + UUID.randomUUID();
+        File local = new File(new File(app.getFilesDir(), "spectrograms"), localPrefix + ".aswf");
+        String localId = "test-" + UUID.randomUUID();
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        ContentResolver resolver = app.getContentResolver();
+        Uri fixtures = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        List<Document> owned = new ArrayList<>();
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String old = prefs.getString(key, null);
+        Uri folder = null, alpha = null, bravo = null, child = null;
+        try {
+            seedLocalRecording(local, localId);
+            assertTrue(prefs.edit().putString(key, tree.toString()).commit());
+            folder = DocumentsContract.createDocument(resolver, fixtures,
+                    DocumentsContract.Document.MIME_TYPE_DIR, folderName);
+            assertNotNull(folder);
+            alpha = createSafSpectrumAt(fixtures, group + "Alpha.txt", "Alpha", 1470000000000L);
+            bravo = createSafSpectrumAt(fixtures, group + "Bravo.txt", "Bravo", 1470000000000L);
+            child = createSafSpectrumAt(folder, rootPrefix + "Inside.txt", "Inside", 1470000001000L);
+            for (Uri uri : Arrays.asList(alpha, bravo, child)) {
+                Document doc = SpectrogramMetadataCache.stat(app, uri, null);
+                assertNotNull(doc);
+                owned.add(doc);
+            }
+            try (ActivityScenario<AtomSpectraSpectrogram> screen =
+                         ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> a.findViewById(R.id.spgOpen).performClick());
+                awaitLoaded();
+                setQuery(rootPrefix);
+                awaitRows("▸ " + folderName, "Alpha", "Bravo");
+                clickFile("Alpha");
+                awaitTitle("Alpha", true);
+                assertOpen(true);
+                clickFile("▸ " + folderName);
+                awaitLoaded();
+                awaitRows("↑ " + app.getString(R.string.spg_picker_up), "Inside");
+                assertOpen(true);
+
+                // The subfolder currently shown by the picker is removed.
+                assertTrue(DocumentsContract.deleteDocument(resolver, child));
+                assertTrue(DocumentsContract.deleteDocument(resolver, folder));
+                screen.onActivity(a -> assertTrue(picker().findViewById(R.id.pickerRefresh).performClick()));
+                awaitLoaded();
+                setQuery(localPrefix);
+                awaitTitle("ASWF 8 demo", false);
+                assertOpen(true);
+
+                selectFolderWithResult(screen, android.app.Activity.RESULT_CANCELED, null);
+                awaitLoaded();
+                awaitTitle("ASWF 8 demo", false);
+                assertOpen(true);
+
+                Intent picked = new Intent().setData(tree)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                selectFolderWithResult(screen, android.app.Activity.RESULT_OK, picked);
+                awaitLoaded();
+                setQuery(rootPrefix);
+                awaitRows("Alpha", "Bravo");
+                awaitTitle("Alpha", true);
+                awaitTitle("Bravo", false);
+                assertOpen(true);
+                clickFile("Bravo");
+                awaitTitle("Bravo", true);
+                assertOpen(true);
+                clickFile("Alpha");
+                awaitTitle("Alpha", false);
+                assertOpen(true);
+                clickFile("Bravo");
+                awaitTitle("Bravo", false);
+                assertOpen(false);
+            }
+        } finally {
+            prefs.edit().putString(key, old).commit();
+            removeLocalRecording(local, localId);
+            deleteSaf(child);
+            deleteSaf(folder);
+            deleteSaf(alpha);
+            deleteSaf(bravo);
+            SpectrogramMetadataCache.lookup(app, owned, true);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void pickerRejectsMalformedFolderResultAndKeepsWorkingSelection() throws Exception {
+        String token = UUID.randomUUID().toString();
+        String group = "Keep" + token;
+        long modified = 1700000000000L;
+        File working = new File(app.getCacheDir(), "malformed-" + token);
+        File alpha = new File(working, group + "Alpha.txt");
+        File bravo = new File(working, group + "Bravo.txt");
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String old = prefs.getString(key, null);
+        try {
+            assertTrue(working.mkdir());
+            write(alpha, "Alpha");
+            write(bravo, "Bravo");
+            assertTrue(alpha.setLastModified(modified));
+            assertTrue(bravo.setLastModified(modified));
+            assertTrue(prefs.edit().putString(key, working.getAbsolutePath()).commit());
+            try (ActivityScenario<AtomSpectraSpectrogram> screen =
+                         ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> a.findViewById(R.id.spgOpen).performClick());
+                awaitLoaded();
+                setQuery(group);
+                awaitRows("Alpha", "Bravo");
+                clickFile("Alpha");
+                awaitTitle("Alpha", true);
+                assertOpen(true);
+
+                Intent malformed = new Intent().setData(Uri.parse(
+                        "content://org.fe57.atomspectra.test.documents/document/fixtures"));
+                selectFolderWithResult(screen, android.app.Activity.RESULT_OK, malformed);
+                awaitLoaded();
+                awaitRows("Alpha", "Bravo");
+                awaitTitle("Alpha", true);
+                awaitTitle("Bravo", false);
+                assertOpen(true);
+
+                selectFolderWithResult(screen, android.app.Activity.RESULT_CANCELED, null);
+                awaitLoaded();
+                awaitRows("Alpha", "Bravo");
+                awaitTitle("Alpha", true);
+                assertOpen(true);
+
+                Intent picked = new Intent().setData(Uri.fromFile(working))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                selectFolderWithResult(screen, android.app.Activity.RESULT_OK, picked);
+                awaitLoaded();
+                setQuery(group);
+                awaitRows("Alpha", "Bravo");
+                awaitTitle("Alpha", true);
+                awaitTitle("Bravo", false);
+                assertOpen(true);
+                clickFile("Bravo");
+                awaitTitle("Bravo", true);
+                assertOpen(true);
+                clickFile("Alpha");
+                awaitTitle("Alpha", false);
+                assertOpen(true);
+                clickFile("Bravo");
+                awaitTitle("Bravo", false);
+                assertOpen(false);
+            }
+        } finally {
+            prefs.edit().putString(key, old).commit();
+            for (File leftover : Arrays.asList(alpha, bravo, working))
+                if (leftover.exists()) assertTrue(leftover.delete());
+        }
+    }
+
+    private static android.app.Instrumentation.ActivityMonitor monitorFolderChoice(
+            android.app.Instrumentation test, int resultCode, Intent data) {
+        return test.addMonitor(new android.content.IntentFilter(Intent.ACTION_OPEN_DOCUMENT_TREE),
+                new android.app.Instrumentation.ActivityResult(resultCode, data), true);
+    }
+
+    private static void awaitFolderRequest(android.app.Instrumentation test,
+                                           android.app.Instrumentation.ActivityMonitor monitor) {
+        long limit = SystemClock.uptimeMillis() + 10000;
+        while (monitor.getHits() == 0 && SystemClock.uptimeMillis() < limit) {
+            test.waitForIdleSync();
+            Thread.yield();
+        }
+        assertEquals("Folder chooser was not requested", 1, monitor.getHits());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void restorePreference(SharedPreferences.Editor editor, String key, Object value) {
+        if (value instanceof String) editor.putString(key, (String) value);
+        else if (value instanceof Boolean) editor.putBoolean(key, (Boolean) value);
+        else if (value instanceof Integer) editor.putInt(key, (Integer) value);
+        else if (value instanceof Long) editor.putLong(key, (Long) value);
+        else if (value instanceof Float) editor.putFloat(key, (Float) value);
+        else if (value instanceof Set) editor.putStringSet(key, (Set<String>) value);
+        else throw new AssertionError("Unsupported catalog preference: " + key);
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void emptyDeviceListOpensFolderChooserAndRetriesIntoPickedSafTree() throws Exception {
+        long run = System.nanoTime() & Long.MAX_VALUE;
+        String prefix = "Run" + run + "DeviceFallback";
+        String title = "SafRetry" + run;
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        Uri document = null;
+        List<Document> owned = new ArrayList<>();
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String oldWorkingDir = prefs.getString(key, null);
+        SharedPreferences catalog = app.getSharedPreferences("aswf-series", Context.MODE_PRIVATE);
+        Map<String, ?> oldCatalog = null;
+        android.app.Instrumentation test = InstrumentationRegistry.getInstrumentation();
+        android.app.Instrumentation.ActivityMonitor cancelMonitor = null, successMonitor = null;
+        try {
+            document = createSafSpectrumAt(parent, prefix + ".txt", title, 1470000000000L);
+            Document doc = SpectrogramMetadataCache.stat(app, document, null);
+            assertNotNull(doc);
+            owned.add(doc);
+
+            // Complete the one-time catalog recovery before isolating its preferences.
+            SpectrogramCatalog.localFiles(app);
+            oldCatalog = catalog.getAll();
+            if (!oldCatalog.isEmpty()) {
+                // Never delete foreign catalog entries or files: hide them for this test only.
+                SharedPreferences.Editor hide = catalog.edit();
+                for (String id : oldCatalog.keySet()) hide.putString(id, "");
+                assertTrue(hide.commit());
+            }
+            assertTrue(prefs.edit().remove(key).commit());
+
+            try (ActivityScenario<AtomSpectraSpectrogram> screen =
+                         ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                cancelMonitor = monitorFolderChoice(test, android.app.Activity.RESULT_CANCELED, null);
+                try {
+                    screen.onActivity(a -> a.findViewById(R.id.spgOpen).performClick());
+                    awaitFolderRequest(test, cancelMonitor);
+                    test.waitForIdleSync();
+                    test.runOnMainSync(() -> assertNull(picker()));
+                } finally {
+                    test.removeMonitor(cancelMonitor);
+                    cancelMonitor = null;
+                }
+
+                Intent picked = new Intent().setData(tree)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                successMonitor = monitorFolderChoice(test, android.app.Activity.RESULT_OK, picked);
+                try {
+                    screen.onActivity(a -> a.findViewById(R.id.spgOpen).performClick());
+                    awaitFolderRequest(test, successMonitor);
+                    test.waitForIdleSync();
+
+                    awaitLoaded();
+                    setQuery(prefix);
+                    awaitTitle(title, false);
+                    assertOpen(false);
+                    clickFile(title);
+                    awaitTitle(title, true);
+                    assertOpen(true);
+                } finally {
+                    test.removeMonitor(successMonitor);
+                    successMonitor = null;
+                }
+            }
+        } finally {
+            if (cancelMonitor != null) test.removeMonitor(cancelMonitor);
+            if (successMonitor != null) test.removeMonitor(successMonitor);
+            if (oldCatalog != null && !oldCatalog.isEmpty()) {
+                SharedPreferences.Editor restore = catalog.edit();
+                for (Map.Entry<String, ?> entry : oldCatalog.entrySet())
+                    restorePreference(restore, entry.getKey(), entry.getValue());
+                assertTrue(restore.commit());
+            }
+            assertTrue(prefs.edit().putString(key, oldWorkingDir).commit());
+            deleteSaf(document);
+            SpectrogramMetadataCache.lookup(app, owned, true);
+        }
+    }
+
+    // Inspect the entire adapter without a search filter. Other tests may own local recordings.
+    private void checkPickerEntries(String folder, boolean present, boolean selected, boolean select) {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            View root = picker();
+            assertNotNull(root);
+            assertEquals("", ((EditText) root.findViewById(R.id.pickerSearch)).getText().toString());
+            ListView list = root.findViewById(R.id.pickerList);
+            boolean foundFolder = false, foundDemo = false;
+            for (int i = 0; i < list.getAdapter().getCount(); i++) {
+                View row = list.getAdapter().getView(i, null, list);
+                String title = ((TextView) row.findViewById(R.id.pickerTitle)).getText().toString();
+                if (title.equals("▸ " + folder)) foundFolder = true;
+                if (!title.equals("ASWF 8 demo")) continue;
+                assertFalse("Ambiguous demo recording", foundDemo);
+                foundDemo = true;
+                assertEquals(selected, ((android.widget.CheckBox) row.findViewById(R.id.pickerChecked)).isChecked());
+                if (select) assertTrue(list.performItemClick(row, i, list.getItemIdAtPosition(i)));
+            }
+            assertEquals("Unexpected folder after refresh", present, foundFolder);
+            assertTrue("The demo recording must remain visible", foundDemo);
+        });
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    private void awaitRowWhileLoading(String title) throws Exception {
+        AtomicBoolean found = new AtomicBoolean();
+        long limit = SystemClock.uptimeMillis() + 10000;
+        while (!found.get() && SystemClock.uptimeMillis() < limit) {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                View root = picker();
+                if (root == null || !root.findViewById(R.id.pickerLoading).isShown()) return;
+                ListView list = root.findViewById(R.id.pickerList);
+                for (int i = 0; i < list.getChildCount(); i++) {
+                    View row = list.getChildAt(i);
+                    if (title.contentEquals(((TextView) row.findViewById(R.id.pickerTitle)).getText())) {
+                        found.set(true);
+                        return;
+                    }
+                }
+            });
+            if (!found.get()) InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        }
+        assertTrue(title, found.get());
+    }
+
+    private static void copyDemoAswf(OutputStream out) throws IOException {
+        try (InputStream source = InstrumentationRegistry.getInstrumentation().getContext()
+                .getAssets().open("aswf/v8/demo.aswf")) {
+            byte[] buffer = new byte[4096];
+            int n;
+            while ((n = source.read(buffer)) != -1) out.write(buffer, 0, n);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void pickerFallsBackWhenAswfSubfolderVanishesDuringLoading() throws Exception {
+        long run = System.nanoTime() & Long.MAX_VALUE;
+        String folderName = "Run" + run + "Folder";
+        String childName = "Run" + run + "Inside.aswf";
+        String localPrefix = "Local" + UUID.randomUUID();
+        File local = new File(new File(app.getFilesDir(), "spectrograms"), localPrefix + ".aswf");
+        String localId = "test-" + UUID.randomUUID();
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        ContentResolver resolver = app.getContentResolver();
+        Uri fixtures = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String old = prefs.getString(key, null);
+        Uri folder = null, child = null;
+        List<Document> owned = new ArrayList<>();
+        try {
+            seedLocalRecording(local, localId);
+            assertTrue(prefs.edit().putString(key, tree.toString()).commit());
+            folder = DocumentsContract.createDocument(resolver, fixtures,
+                    DocumentsContract.Document.MIME_TYPE_DIR, folderName);
+            assertNotNull(folder);
+            child = DocumentsContract.createDocument(resolver, folder,
+                    "application/octet-stream", childName);
+            assertNotNull(child);
+            try (OutputStream out = resolver.openOutputStream(child)) {
+                assertNotNull(out);
+                copyDemoAswf(out);
+            }
+            Document doc = SpectrogramMetadataCache.stat(app, child, null);
+            assertNotNull(doc);
+            assertTrue(doc.known());
+            owned.add(doc);
+            final Uri loadingFolder = folder, loadingChild = child;
+            try (ActivityScenario<AtomSpectraSpectrogram> screen =
+                         ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> a.findViewById(R.id.spgOpen).performClick());
+                awaitLoaded();
+                checkPickerEntries(folderName, true, false, true);
+                checkPickerEntries(folderName, true, true, false);
+                assertOpen(true);
+
+                // Remove the folder and its real ASWF before the opened listener can finish.
+                screen.onActivity(a -> {
+                    View root = picker();
+                    assertNotNull(root);
+                    ListView list = root.findViewById(R.id.pickerList);
+                    boolean entered = false;
+                    for (int i = 0; i < list.getChildCount(); i++) {
+                        View row = list.getChildAt(i);
+                        if (("▸ " + folderName).contentEquals(
+                                ((TextView) row.findViewById(R.id.pickerTitle)).getText())) {
+                            entered = list.performItemClick(row, i, list.getItemIdAtPosition(i));
+                            break;
+                        }
+                    }
+                    assertTrue(entered);
+                    assertTrue(root.findViewById(R.id.pickerLoading).isShown());
+                    try {
+                        assertTrue(DocumentsContract.deleteDocument(resolver, loadingChild));
+                        assertTrue(DocumentsContract.deleteDocument(resolver, loadingFolder));
+                    } catch (FileNotFoundException e) {
+                        throw new AssertionError(e);
+                    }
+                    assertTrue(root.findViewById(R.id.pickerRefresh).performClick());
+                });
+                awaitLoaded();
+                checkPickerEntries(folderName, false, true, false);
+                assertOpen(true);
+
+                screen.onActivity(a -> assertTrue(picker().findViewById(R.id.pickerCancel).performClick()));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> assertNull(picker()));
+                screen.onActivity(a -> assertTrue(a.findViewById(R.id.spgOpen).performClick()));
+                awaitLoaded();
+                checkPickerEntries(folderName, false, false, false);
+                assertOpen(false);
+            }
+        } finally {
+            prefs.edit().putString(key, old).commit();
+            removeLocalRecording(local, localId);
+            deleteSaf(child);
+            deleteSaf(folder);
+            SpectrogramMetadataCache.lookup(app, owned, true);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void pickerDropsVanishedSubfolderWhileStreamingAswfIsStillLoading() throws Exception {
+        long run = System.nanoTime() & Long.MAX_VALUE;
+        String folderName = "Run" + run + "Folder";
+        String streamName = "Run" + run + "StreamPipe-" + run + ".aswf";
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        ContentResolver resolver = app.getContentResolver();
+        Uri fixtures = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String old = prefs.getString(key, null);
+        Uri folder = null, stream = null;
+        OutputStream writer = null;
+        List<Document> owned = new ArrayList<>();
+        try {
+            assertTrue(prefs.edit().putString(key, tree.toString()).commit());
+            folder = DocumentsContract.createDocument(resolver, fixtures,
+                    DocumentsContract.Document.MIME_TYPE_DIR, folderName);
+            assertNotNull(folder);
+            stream = DocumentsContract.createDocument(resolver, fixtures,
+                    "application/octet-stream", streamName);
+            assertNotNull(stream);
+            writer = resolver.openOutputStream(stream);
+            assertNotNull(writer);
+            copyDemoAswf(writer);
+            writer.flush();
+            Document doc = SpectrogramMetadataCache.stat(app, stream, null);
+            assertNotNull(doc);
+            assertTrue(doc.known());
+            owned.add(doc);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen =
+                         ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> a.findViewById(R.id.spgOpen).performClick());
+                awaitRowWhileLoading("▸ " + folderName);
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                    assertEquals("", ((EditText) picker().findViewById(R.id.pickerSearch)).getText().toString());
+                    assertTrue(picker().findViewById(R.id.pickerLoading).isShown());
+                });
+
+                // The provider's pipe keeps the real ASWF header read unfinished until the writer closes.
+                assertTrue(DocumentsContract.deleteDocument(resolver, folder));
+                screen.onActivity(a -> assertTrue(picker().findViewById(R.id.pickerRefresh).performClick()));
+                writer.close();
+                writer = null;
+                awaitLoaded();
+                checkPickerEntries(folderName, false, false, true);
+                checkPickerEntries(folderName, false, true, false);
+                assertOpen(true);
+
+                screen.onActivity(a -> assertTrue(picker().findViewById(R.id.pickerCancel).performClick()));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> assertNull(picker()));
+                screen.onActivity(a -> assertTrue(a.findViewById(R.id.spgOpen).performClick()));
+                awaitLoaded();
+                checkPickerEntries(folderName, false, false, false);
+                assertOpen(false);
+            }
+        } finally {
+            if (writer != null) writer.close();
+            deleteSaf(stream);
+            deleteSaf(folder);
+            SpectrogramMetadataCache.lookup(app, owned, true);
+            prefs.edit().putString(key, old).commit();
         }
     }
 }

@@ -99,7 +99,8 @@ public final class AswfReader implements AutoCloseable {
     boolean previousClose() { return reader.previousClose(); }
     boolean needsCheckpoint() { return reader.needsCheckpoint(); }
     public long incompleteTailBytes() { return reader.incompleteTailBytes(); }
-    void validateRecoveryTail() throws IOException {
+    /** Check whether the snapshot's unfinished suffix can safely be discarded during recovery. */
+    public void validateRecoveryTail() throws IOException {
         try { reader.validateRecoveryTail(); }
         catch (JSONException e) { throw new IOException("invalid live fields", e); }
     }

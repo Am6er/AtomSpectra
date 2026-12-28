@@ -53,23 +53,23 @@ public class AtomSpectraSpectrogramPreviewView extends View {
 
     void inspectPoint() {
         int count = count();
-        if (count < 1 || status != null || missingReference && mode != SpectrogramComparison.Mode.SLICE) return;
+        if (count < 1 || unavailable()) return;
         int left = axisMargin(), width = Math.max(1, getWidth() - left - dpToPx(MARGIN_RIGHT_DP));
         float fraction = tapX < 0 ? .5f : limit((tapX - left) / width, 0, 1);
         int start = firstChannel(count), stop = lastChannel(count, start);
         if (stop < start) return;
         int i = start + Math.round(fraction * (stop - start));
-        if (i < 0 || i >= count || hideLast && i == count - 1) return;
+        if (i < 0 || i >= count || hideLast && count > 1 && i == count - 1) return;
         String value;
         if (foreground == null || mode == SpectrogramComparison.Mode.BACKGROUND) {
             if (background == null) return;
-            value = formatTick(background[i]);
-        } else if (background == null || mode == SpectrogramComparison.Mode.SLICE) {
-            value = formatTick(foreground[i]);
+            value = formatCps(background[i]);
+        } else if (background == null || mode == SpectrogramComparison.Mode.SLICE || i >= background.length) {
+            value = formatCps(foreground[i]);
         } else if (mode == SpectrogramComparison.Mode.DIFFERENCE) {
-            value = formatTick(foreground[i] - background[i]);
+            value = formatCps(foreground[i] - background[i]);
         } else {
-            value = getResources().getString(R.string.water_values, formatTick(foreground[i]), formatTick(background[i]));
+            value = getResources().getString(R.string.water_values, formatCps(foreground[i]), formatCps(background[i]));
         }
         String unit = getResources().getString(energies == null ? R.string.spg_channel : R.string.spg_kev);
         probeChannel = i;
@@ -81,12 +81,32 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         invalidate();
     }
 
+    // Draw, probe and retain the same whole channels. Rounding the edges
+    // outwards while saving a rounded width shifts the probe after rotation.
+    private int zoomWidth(int count) {
+        return Math.min(count, Math.max(1, Math.round((zoomRight - zoomLeft) * count)));
+    }
+
+    private int zoomStart(int count) {
+        return Math.min(count - zoomWidth(count), Math.round(zoomLeft * count));
+    }
+
+    private void setHorizontalZoom(float left, float span, int count) {
+        float maxLeft = 1f - span;
+        // A one-channel window must not move past the last drawable channel.
+        // Clamp the actual pan position so reversing a drag moves immediately.
+        if (hideLast && count > 1 && Math.round(span * count) <= 1)
+            maxLeft = Math.min(maxLeft, (count - 2f) / count);
+        zoomLeft = limit(left, 0, maxLeft);
+        zoomRight = zoomLeft + span;
+    }
+
     private int firstChannel(int count) {
-        return interactive ? Math.min(count - 1, (int) (zoomLeft * count)) : Math.max(0, visibleStartChannel);
+        return interactive ? zoomStart(count) : Math.max(0, visibleStartChannel);
     }
 
     private int lastChannel(int count, int start) {
-        return interactive ? Math.min(count - 1, Math.max(start, (int) Math.ceil(zoomRight * count) - 1))
+        return interactive ? start + zoomWidth(count) - 1
                 : visibleEndChannel < 0 ? count - 1 : Math.min(count - 1, visibleEndChannel);
     }
 
@@ -196,7 +216,16 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     private SpectrogramComparison.Mode mode = SpectrogramComparison.Mode.OVERLAY;
     private boolean hideLast;
     private boolean missingReference;
-    boolean canCombine() { return !missingReference && foreground != null && background != null; }
+    boolean canCombine() {
+        return !missingReference && foreground != null && background != null
+                && foreground.length == background.length;
+    }
+
+    private boolean unavailable() {
+        return status != null || missingReference && mode != SpectrogramComparison.Mode.SLICE
+                || mode == SpectrogramComparison.Mode.DIFFERENCE && foreground != null && background != null
+                && foreground.length != background.length;
+    }
     private double[] energies;
     private int[] channels;
     private String scale = AtomSpectraSpectrogramView.SCALE_LIN;
@@ -206,9 +235,9 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     private String updating;
     private boolean interactive;
     private float zoomLeft, zoomRight = 1f, verticalZoom = 1f;
-    private float downX, downY, lastX, lastY, initialSpanX, initialSpanY, initialLeft, initialRight, initialVertical;
+    private float downX, downY, lastX, initialSpanX, initialSpanY, initialLeft, initialRight, initialVertical;
     private int pinchAxis;
-    private boolean multiTouch;
+    private boolean multiTouch, dragged, pinchEnded;
 
     void setInteractive(boolean enabled) {
         interactive = enabled;
@@ -224,11 +253,17 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     }
 
     private int count() {
-        return foreground != null ? foreground.length : background != null ? background.length : 0;
+        // Match the horizontal axis used by onDraw, including an independently sized reference.
+        if (mode == SpectrogramComparison.Mode.BACKGROUND || foreground == null)
+            return background == null ? 0 : background.length;
+        return foreground.length;
     }
 
-    int zoomFirst() { return zoomRight - zoomLeft >= .999f ? -1 : Math.round(zoomLeft * count()); }
-    int zoomWidth() { return Math.round((zoomRight - zoomLeft) * count()); }
+    int zoomFirst() {
+        int count = count();
+        return zoomWidth(count) == count ? -1 : zoomStart(count);
+    }
+    int zoomWidth() { return zoomWidth(count()); }
     float zoomVertical() { return verticalZoom; }
 
     void restoreZoom(int first, int count, int width, float vertical) {
@@ -240,8 +275,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             if (width <= 0) width = Math.min(count, Math.max(32, count / 8));
             width = Math.min(count, width);
             first = Math.max(0, Math.min(count - width, first));
-            zoomLeft = first / (float) count;
-            zoomRight = (first + width) / (float) count;
+            setHorizontalZoom(first / (float) count, width / (float) count, count);
         }
         verticalZoom = limit(vertical > 0 ? vertical : 1f, .25f, 32f);
         invalidate();
@@ -376,7 +410,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         if (viewWidth <= 0 || viewHeight <= 0) {
             return;
         }
-        if (status != null || missingReference && mode != SpectrogramComparison.Mode.SLICE) {
+        if (unavailable()) {
             paintText.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(status != null ? status : getResources().getString(R.string.event_no_data), viewWidth / 2f,
                     (viewHeight - paintText.ascent() - paintText.descent()) / 2f, paintText);
@@ -478,12 +512,12 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         canvas.drawLine(plotLeft, plotTop, plotLeft, plotBottom, paintAxis);
         canvas.drawLine(plotLeft, plotBottom, plotRight, plotBottom, paintAxis);
         paintText.setTextAlign(Paint.Align.RIGHT);
-        canvas.drawText(formatTick(maxCpsValue), plotLeft - dpToPx(3), plotTop + paintText.getTextSize(), paintText);
+        canvas.drawText(formatCps(maxCpsValue), plotLeft - dpToPx(3), plotTop + paintText.getTextSize(), paintText);
         if (signed) {
             canvas.drawText("0", plotLeft - dpToPx(2), zero + paintText.getTextSize() / 3, paintText);
-            canvas.drawText("−" + formatTick(negative), plotLeft - dpToPx(2), plotBottom, paintText);
+            canvas.drawText("−" + formatCps(negative), plotLeft - dpToPx(2), plotBottom, paintText);
         } else {
-            canvas.drawText(formatTick(midpoint(scale, maxCpsValue, minNonZeroCpsValue)), plotLeft - dpToPx(3), plotTop + plotHeight / 2f, paintText);
+            canvas.drawText(formatCps(midpoint(scale, maxCpsValue, minNonZeroCpsValue)), plotLeft - dpToPx(3), plotTop + plotHeight / 2f, paintText);
             canvas.drawText("0", plotLeft - dpToPx(2), plotBottom, paintText);
         }
 
@@ -557,14 +591,26 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         return Math.max(low, Math.min(high, value));
     }
 
+    private boolean withinTapSlop(MotionEvent event) {
+        return Math.abs(event.getX() - downX) < dpToPx(5)
+                && Math.abs(event.getY() - downY) < dpToPx(5);
+    }
+
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (!interactive) return super.onTouchEvent(event);
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             downX = lastX = event.getX();
-            downY = lastY = event.getY();
-            multiTouch = false;
+            downY = event.getY();
+            multiTouch = dragged = pinchEnded = false;
             pinchAxis = 0;
+            return true;
+        }
+        // Once either finger leaves or a third joins, the next pair of
+        // indices no longer describes the original pinch.
+        if (pinchEnded) return true;
+        if (action == MotionEvent.ACTION_CANCEL || event.getPointerCount() > 2) {
+            pinchEnded = true;
             return true;
         }
         if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() == 2) {
@@ -579,7 +625,9 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             downY = (event.getY(0) + event.getY(1)) * .5f;
             return true;
         }
-        if (action == MotionEvent.ACTION_MOVE) {
+        // The last movement may arrive only with the two-pointer release.
+        if (action == MotionEvent.ACTION_POINTER_UP) pinchEnded = true;
+        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP || pinchEnded) {
             int width = Math.max(1, getWidth() - axisMargin() - dpToPx(MARGIN_RIGHT_DP));
             if (event.getPointerCount() >= 2 && multiTouch) {
                 float spanX = Math.abs(event.getX(1) - event.getX(0));
@@ -589,28 +637,27 @@ public class AtomSpectraSpectrogramPreviewView extends View {
                     pinchAxis = Math.abs(dx) >= Math.abs(dy) ? 1 : 2;
                 if (pinchAxis == 1) {
                     float factor = (spanX + dpToPx(14)) / (initialSpanX + dpToPx(14));
-                    float span = limit((initialRight - initialLeft) / factor, 1f / 1024, 1f);
+                    float minimum = 1f / Math.max(1, Math.min(1024, count()));
+                    float span = limit((initialRight - initialLeft) / factor, minimum, 1f);
                     float focus = limit((downX - axisMargin()) / width, 0f, 1f);
-                    zoomLeft = limit(initialLeft + (initialRight - initialLeft - span) * focus, 0f, 1f - span);
-                    zoomRight = zoomLeft + span;
+                    setHorizontalZoom(initialLeft + (initialRight - initialLeft - span) * focus, span, count());
                 } else if (pinchAxis == 2) {
                     verticalZoom = limit(initialVertical * (spanY + dpToPx(14)) /
                             (initialSpanY + dpToPx(14)), .25f, 32f);
                 }
             } else if (!multiTouch) {
+                // Commit to one gesture. A tap must not move its own axis, and
+                // returning to the starting point must not turn a pan into a tap.
+                if (!dragged && withinTapSlop(event)) {
+                    if (action == MotionEvent.ACTION_UP) performClick();
+                    return true;
+                }
+                dragged = true;
                 float span = zoomRight - zoomLeft;
-                zoomLeft = limit(zoomLeft - (event.getX() - lastX) / width * span, 0f, 1f - span);
-                zoomRight = zoomLeft + span;
+                setHorizontalZoom(zoomLeft - (event.getX() - lastX) / width * span, span, count());
                 lastX = event.getX();
-                lastY = event.getY();
             }
             invalidate();
-            return true;
-        }
-        if (action == MotionEvent.ACTION_UP) {
-            if (!multiTouch && Math.abs(event.getX() - downX) < dpToPx(5)
-                    && Math.abs(event.getY() - downY) < dpToPx(5)) performClick();
-            return true;
         }
         return true;
     }
@@ -720,14 +767,9 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     }
 
     private static String formatCps(double v) {
-        if (v >= 1000) {
-            return String.format(Locale.US, "%.0f", v);
-        } else if (v >= 10) {
-            return String.format(Locale.US, "%.1f", v);
-        } else if (v >= 1) {
-            return String.format(Locale.US, "%.2f", v);
-        }
-        return String.format(Locale.US, v > 0 && v < .001 ? "%.1g" : "%.3f", v);
+        // Use the same fallback as the spectrogram probe for nonzero rates
+        // too small to be represented with two decimal places.
+        return v != 0 && Math.abs(v) < .005 ? SpectrogramProbe.number(v, "0.##") : formatTick(v);
     }
 
     private int dpToPx(float dp) {

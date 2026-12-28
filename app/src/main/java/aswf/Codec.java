@@ -1,4 +1,7 @@
 package aswf;
+
+import aswf.common.MeasurementFields;
+
 import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -17,6 +20,7 @@ import org.json.JSONTokener;
 /** Internal binary decoder, CRC implementation and count codec shared by the public API. */
 final class Codec {
     static final int MAJOR = 7;
+    private static final MeasurementFields MEASUREMENTS = MAJOR == 8 ? MeasurementFields.V8 : MeasurementFields.V7;
     private static final byte[] MAGIC = ascii("ASW7");
     private static final byte[] END_MAGIC = ascii("END7");
     private static final int HEADER_SIZE = 32;
@@ -355,20 +359,271 @@ final class Codec {
             }
         }
 
-        private boolean possibleRawLength(int x) {
-            return x == 0 || (MAJOR == 8 && x >= 4 && x <= 65535);
+        private static boolean possibleFieldLength(int bytes, int required) {
+            // ASWF6 must contain flags and original data. Any additional TLV needs a header.
+            return bytes == required || (bytes >= required + 4 && bytes <= 65535);
+        }
+
+        // Each sparse entry occupies one byte, plus four bytes for an extended count.
+        // Among k with the required residue, the largest k leaves the fewest extended
+        // counts to fit in k new entries and the entries already promised by a descriptor.
+        private static boolean sparseLength(int bytes, int channels, int pending) {
+            int k = Math.min(channels, bytes);
+            k -= (k - bytes) & 3;
+            return k >= 0 && (bytes - k) / 4 <= k + pending;
+        }
+
+        static boolean possibleGroupSuffix(int bytes, int channels, int pending) {
+            int payload = bytes - (channels + 63) / 64 - pending;
+            if (sparseLength(payload, channels, pending)) return true;
+            // All packed widths of a full group also have a sparse representation
+            // of the same size. In a short last group, 16 and 32 bits may not.
+            int last = channels % 64;
+            return last != 0 && (sparseLength(payload - 2 * last, channels - last, pending)
+                    || sparseLength(payload - 4 * last, channels - last, pending));
+        }
+
+        private static void checkGroupSuffix(int bytes, int channels, int pending) throws IOException {
+            if (!possibleGroupSuffix(bytes, channels, pending))
+                throw new IOException("invalid partial G64 length");
+        }
+
+        private boolean possibleGroupLength(int length, int channels) {
+            return length > (channels + 63) / 64 && length < 4L * channels
+                    && possibleGroupSuffix(length, channels, 0);
+        }
+
+        private void checkPartialGroups(byte[] tail, int payload, int channels) throws IOException {
+            int p = 44, limit = 44 + payload, end = Math.min(tail.length, limit);
+            for (int base = 0; base < channels; base += 64) {
+                int later = (channels - base - 1) / 64;
+                if (limit - p < 1 + later) throw new IOException("invalid partial G64 length");
+                if (p >= end) {
+                    checkGroupSuffix(limit - p, channels - base, 0);
+                    return;
+                }
+                int m = Math.min(64, channels - base), d = tail[p++] & 255;
+                int following = channels - base - m;
+                if (d == 0) continue;
+                if (d == 1 || d == 2 || d == 4 || d == 8 || d == 16 || d == 32) {
+                    int n = (m * d + 7) / 8;
+                    if (p + n + later > limit || (later == 0 && p + n != limit))
+                        throw new IOException("invalid partial G64 length");
+                    if (p + n > end) {
+                        checkGroupSuffix(limit - p - n, following, 0);
+                        return;
+                    }
+                    int bits = m * d;
+                    if ((bits & 7) != 0 && ((tail[p + n - 1] & 255) >>> (bits & 7)) != 0)
+                        throw new IOException("invalid partial G64 padding");
+                    p += n;
+                } else if (d >= 129 && d <= 128 + m) {
+                    int last = -1;
+                    for (int i = 0; i < d - 128; i++) {
+                        int remaining = d - 128 - i;
+                        // A sparse entry stores one byte and optionally a four-byte count.
+                        int extra = limit - p - remaining;
+                        if (last + remaining >= m || extra < later
+                                || (later == 0 && (extra > remaining * 4 || (extra & 3) != 0)))
+                            throw new IOException("invalid partial G64 sparse length");
+                        if (p >= end) {
+                            checkGroupSuffix(limit - p, following, remaining);
+                            return;
+                        }
+                        int entry = tail[p++] & 255, index = entry & 63;
+                        if (index <= last || index + remaining - 1 >= m)
+                            throw new IOException("invalid partial G64 index");
+                        last = index;
+                        if ((entry >>> 6) == 3) {
+                            if (extra < 4 + later)
+                                throw new IOException("invalid partial G64 length");
+                            if (p + 4 > end) {
+                                checkGroupSuffix(limit - p - 4, following, remaining - 1);
+                                return;
+                            }
+                            if (u32(tail, p) < 4) throw new IOException("invalid partial G64 value");
+                            p += 4;
+                        }
+                    }
+                } else throw new IOException("invalid partial G64 descriptor");
+            }
+            if (p != 44 + payload) throw new IOException("invalid partial G64 length");
+        }
+
+        // Before the length field is complete, test whether any legal TLV
+        // length with the observed low byte can leave a possible G64 payload.
+        private boolean possibleGroupedFields(int total, int channels, int low, int exact, int required) {
+            int minPayload = (channels + 63) / 64 + 1;
+            long maxPayload = 4L * channels - 1;
+            if (exact >= 0)
+                return possibleFieldLength(exact, required) && possibleGroupLength(total - exact, channels);
+            if ((low < 0 || low == required) && possibleGroupLength(total - required, channels)) return true;
+            long min = Math.max(required + 4L, total - maxPayload);
+            long max = Math.min(65535L, (long) total - minPayload);
+            if (low >= 0) min += (low - min) & 255;
+            for (long length = min; length <= max; length += low < 0 ? 1 : 256)
+                if (possibleGroupLength(total - (int) length, channels)) return true;
+            return false;
+        }
+
+        private void checkPartialFields(byte[] tail, int start, int stop, boolean segment, int channels)
+                throws IOException, JSONException {
+            int p = start, previous = 0;
+            boolean narrowSaturation = false;
+            boolean inline = channels == 0;
+            // Until tag 9 supplies the actual grid, only the wire limit is known.
+            if (inline) channels = 65536;
+            boolean legacy = "aswf6".equals(h.metadata.optString("source"));
+            while (p < stop) {
+                if (stop - p < 4) throw new IOException("invalid partial TLV space");
+                // Legacy records begin with 4, optionally 5, then 6. The low byte
+                // alone can rule out every legal continuation of this prefix.
+                if (legacy && previous < 6) {
+                    int next = tail.length > p ? tail[p] & 255 : -1;
+                    int remaining = 4 + FIELD_SIZES[6];
+                    if (previous == 0) {
+                        if (next != -1 && next != 4) throw new IOException("invalid ASWF6 fields");
+                        remaining += 4 + FIELD_SIZES[4];
+                    } else if (previous == 4 && next == 5) remaining += 4 + FIELD_SIZES[5];
+                    else if (next != -1 && next != 6) throw new IOException("invalid ASWF6 fields");
+                    if (!possibleFieldLength(stop - p, remaining)) throw new IOException("invalid ASWF6 fields");
+                }
+                if (tail.length < p + 2) break;
+                int tag = u16(tail, p), id = tag & 0x7fff;
+                if (legacy ? previous < 6 && tag > 6 : tag == 6)
+                    throw new IOException("invalid ASWF6 fields");
+                if (inline && previous < 9 && id > 9) throw new IOException("invalid partial inline grid");
+                boolean special = h.minor > 0 && (id == 9 || id == 10);
+                if (id <= previous || (special ? h.mask == 0 || tag == id : tag != id)
+                        || (tag == 0x8009 && !inline)
+                        || (tag == 0x800a && (channels != 65536 || narrowSaturation
+                            || "aswf6".equals(h.metadata.optString("source"))))
+                        || (id >= 16384 && (h.metadata.optJSONObject("fields") == null
+                        || !h.metadata.optJSONObject("fields").has(Integer.toString(id)))))
+                    throw new IOException("invalid partial TLV tag");
+                int available = stop - p - 4;
+                if (inline && id < 9) available -= 9;
+                int low = tail.length > p + 2 ? tail[p + 2] & 255 : -1;
+                if (tag == 0x8009) {
+                    if (tail.length < p + 4) {
+                        if (available < 5 || low >= 0 && (low & 7) != 5)
+                            throw new IOException("invalid partial inline grid");
+                    } else channels = partialInlineChannels(tail, start, p, available);
+                }
+                int fixed = id < FIELD_SIZES.length ? FIELD_SIZES[id] : tag == 0x800a ? 10
+                        : MEASUREMENTS.fixedSize(id);
+                if (fixed >= 0 && (fixed > available || (low >= 0 && low != (fixed & 255))
+                        || (available != fixed && available - fixed < 4)))
+                    throw new IOException("invalid partial TLV length");
+                if (tail.length < p + 4) {
+                    // For variable length fields the smallest possible length is the low
+                    // byte. The rest must fit either zero bytes or another TLV header.
+                    if (low >= 0 && (low > available || (available != low && available - low < 4)))
+                        throw new IOException("invalid partial TLV length");
+                    break;
+                }
+                int length = u16(tail, p + 2);
+                if (length > available || (available != length && available - length < 4)
+                        || (fixed >= 0 && length != fixed))
+                    throw new IOException("invalid partial TLV length");
+                if (tag == 1 && tail.length >= p + 12 && !(Math.abs(f64(tail, p + 4)) <= 90))
+                    throw new IOException("invalid GPS");
+                // A missing suffix cannot repair a saturation count or segment flag already on disk.
+                if (tag == 4 || tag == 0x800a) {
+                    int value = p + 4;
+                    if (segment && h.rowCount != 0 && tail.length > value && (tail[value] & 0xb0) != 0)
+                        throw new IOException("segment flags after first row");
+                    if (tag == 4) {
+                        narrowSaturation = true;
+                        // Missing high bytes can only increase the little-endian count.
+                        int count = tail.length > value + 2 ? tail[value + 2] & 255 : 0;
+                        if (tail.length > value + 3) count |= (tail[value + 3] & 255) << 8;
+                        if (count > channels) throw new IOException("sat_ch");
+                    } else {
+                        // The only valid wide count is 65536, even for an incomplete prefix.
+                        for (int i = 0; i < 4 && value + 2 + i < tail.length; i++)
+                            if (tail[value + 2 + i] != (byte) (65536 >>> (8 * i)))
+                                throw new IOException("wide sat_ch");
+                    }
+                }
+                if (tail.length < p + 4 + length) break;
+                previous = id;
+                p += 4 + length;
+            }
+            // Later fields have higher IDs. They cannot repair a completed field or
+            // supply a missing prerequisite for a measurement already on disk.
+            int pending = tail.length >= p + 2 ? u16(tail, p) : 0;
+            if (p > start || pending != 0) {
+                Row prefix = new Row();
+                prefix.channels = channels;
+                if (inline && previous >= 9) prefix.grid = 255;
+                prefix.durationUs = little(tail).getLong(24);
+                parseTlvs(tail, start, p, prefix, h, false, pending);
+                if (prefix.telemetry != null) checkUnits(new java.util.HashMap<>(recoveredState.units), prefix);
+            }
+        }
+
+        private static int partialInlineChannels(byte[] tail, int payloadEnd, int tag, int available)
+                throws IOException {
+            int length = u16(tail, tag + 2);
+            if (length < 5 || length > 5 + 8 * 33 || (length & 7) != 5 || !possibleFieldLength(available, length))
+                throw new IOException("invalid partial inline grid");
+            int code = tail[40] & 255;
+            int channels;
+            if (code != 0 && code != 64) {
+                // Raw payload length fixes the count. Even the low byte can contradict it.
+                channels = (payloadEnd - 44) / code;
+                for (int i = 0; i < 4 && tag + 4 + i < tail.length; i++)
+                    if (tail[tag + 4 + i] != (byte) (channels >>> (8 * i)))
+                        throw new IOException("invalid partial inline grid");
+            } else {
+                if (tail.length < tag + 8) return 65536;
+                channels = little(tail).getInt(tag + 4);
+                if (channels < 1 || channels > 65536) throw new IOException("invalid partial inline grid");
+                if (code == 64) decode(code, tail, 44, payloadEnd, channels);
+            }
+            if (tail.length >= tag + 9 && (tail[tag + 8] & 255) != (length - 5) / 8)
+                throw new IOException("invalid partial inline grid");
+            for (int i = tag + 9; i + 8 <= Math.min(tail.length, tag + 4 + length); i += 8)
+                if (!finite(f64(tail, i))) throw new IOException("invalid partial inline grid");
+            return channels;
+        }
+
+        private static void checkPartialInlineGrid(int total, int code, int low, int exact, int required)
+                throws IOException {
+            // Tag 9 needs its header, channel count and coefficient count even for an
+            // uncalibrated row. Its coefficients each occupy another eight bytes.
+            int minimum = required + 9;
+            int minPayload = code == 64 ? 2 : code;
+            if (total < minimum + minPayload) throw new IOException("invalid partial inline grid");
+            int maxPayload = code == 64 ? 4 * 65536 - 1 : code * 65536;
+            int first = Math.max(minimum, total - maxPayload);
+            int last = Math.min(65535, total - minPayload);
+            if (exact >= 0) {
+                first = Math.max(first, exact);
+                last = Math.min(last, exact);
+            } else if (low >= 0) first += (low - first) & 255;
+            for (int length = first; length <= last; length += low < 0 ? 1 : 256) {
+                if (possibleFieldLength(length, minimum)
+                        && (code == 0 || code == 64 || (total - length) % code == 0)) return;
+            }
+            throw new IOException("invalid partial inline grid");
         }
 
         private void checkPartialRow(long pos, long size, boolean segment) throws IOException, JSONException {
             if (size-pos > ROW_LIMIT) throw new IOException("invalid partial row length");
             byte[] tail = readPartialHeader(file, pos, size, h.rowCount);
             if (tail.length < 7) return;
+            int required = "aswf6".equals(h.metadata.optString("source"))
+                    ? 4 + FIELD_SIZES[4] + 4 + FIELD_SIZES[6] : 0;
             if (tail.length <= 40) {
-                // No codec yet. Require a possible plain row on the default grid.
+                // No codec yet. Require a possible row on the default grid.
                 int payload = u16(tail, 4) + ((tail[6] & 255) << 16) - 48;
                 int channels = h.grids.get(0);
-                if (!possibleRawLength(payload) && !possibleRawLength(payload - channels)
-                    && !possibleRawLength(payload - 2*channels) && !possibleRawLength(payload - 4*channels))
+                if (!possibleFieldLength(payload, required) && !possibleFieldLength(payload - channels, required)
+                    && !possibleFieldLength(payload - 2*channels, required)
+                    && !possibleFieldLength(payload - 4*channels, required)
+                    && !possibleGroupedFields(payload, channels, -1, -1, required))
                     throw new IOException("unverified partial row size");
                 if (tail.length < 8) return;
             }
@@ -393,15 +648,33 @@ final class Codec {
                 checkUnits(new java.util.HashMap<>(recoveredState.units), row);
             } else if (tail.length > 40) {
                 int code = tail[40] & 255;
-                int payload = code * h.grids.get(0), x = n - 48 - payload;
-                if ((code != 0 && code != 1 && code != 2 && code != 4) ||
-                    !possibleRawLength(x) || tail.length > 44 + payload)
-                    throw new IOException("unverified partial payload");
-                if (tail.length > 41 && tail[41] != 0 || tail.length > 42 && tail[42] != (byte)x ||
-                    tail.length > 43 && tail[43] != (byte)(x >> 8))
+                int grid = tail.length > 41 ? tail[41] & 255 : 0;
+                if (h.mask == 31 && grid != 0)
                     throw new IOException("unverified partial grid or fields");
+                if (code != 0 && code != 1 && code != 2 && code != 4 && code != 64)
+                    throw new IOException("unverified partial payload");
+                int low = tail.length > 42 ? tail[42] & 255 : -1;
+                int exact = tail.length >= 44 ? u16(tail, 42) : -1;
+                if (grid == 255) {
+                    checkPartialInlineGrid(n - 48, code, low, exact, required);
+                    int start = n - 4 - exact;
+                    if (tail.length > start) checkPartialFields(tail, start, n - 4, segment, 0);
+                    return;
+                }
+                Integer channels = h.grids.get(grid);
+                if (channels == null) throw new IOException("undeclared grid");
+                int payload = code == 64 ? n - 48 - Math.max(0, exact) : code * channels;
+                int x = n - 48 - payload;
+                if (code == 64 && !possibleGroupedFields(n - 48, channels, low, exact, required)
+                        || code != 64 && (!possibleFieldLength(x, required) || (low >= 0 && low != (x & 255))
+                        || (exact >= 0 && exact != x)))
+                    throw new IOException("unverified partial payload");
+                if (tail.length >= 44) {
+                    if (code == 64) checkPartialGroups(tail, payload, channels);
+                    if (tail.length > 44 + payload) checkPartialFields(tail, 44 + payload, n - 4, segment, channels);
+                }
             }
-            rejectAmbiguousRow(tail, 0);
+            if (h.mask == 31) rejectAmbiguousRow(tail, 0);
         }
 
         void validateFastResumeTail() throws IOException, JSONException {
@@ -440,6 +713,10 @@ final class Codec {
             if (ambiguousTail) throw new IOException("ambiguous tail");
             if (h.mask == 31 || !live || incompleteTailBytes == 0) return;
             if (incompleteTailBytes > WriterState.MAX_BYTES + 32 + ROW_LIMIT) throw new IOException("recovery tail exceeds STA7 limit");
+            // A read-only recovery preview has no writer replay. Reconstruct the same
+            // confirmed state before deciding which repairs may be offered.
+            if (h.mask == 15 && recoveredState == null)
+                recoveredState = restoreFastState(confirmed, rowCount);
             byte[] tail = new byte[(int) incompleteTailBytes];
             file.seek(liveEnd);
             readFully(file, tail);
@@ -470,7 +747,13 @@ final class Codec {
                     if (tail[start+i] != expected[i]) throw new IOException("incorrect partial state");
                 start += bytes;
             }
+            // Check for a hidden intact row before interpreting a possibly corrupted length.
             rejectAmbiguousRow(tail, start);
+            // A live writer can change grids. The grid byte fixes the interpretation
+            // of the payload even when the remaining row has not reached disk.
+            if (h.mask == 15 && tail.length - start >= 42) {
+                checkPartialRow(liveEnd + start, liveEnd + tail.length, "segment".equals(h.metadata.optString("kind")));
+            }
         }
 
         private static void rejectAmbiguousRow(byte[] tail, int start) throws IOException {
@@ -1260,6 +1543,11 @@ final class Codec {
     }
 
     private static void parseTlvs(byte[] bytes, int p, int end, Row row, Header h) throws IOException, JSONException {
+        parseTlvs(bytes, p, end, row, h, true, 0);
+    }
+
+    private static void parseTlvs(byte[] bytes, int p, int end, Row row, Header h, boolean complete, int pending)
+            throws IOException, JSONException {
         int previous = 0;
         boolean inline = false;
         while (p < end) {
@@ -1308,8 +1596,8 @@ final class Codec {
             && (sat != null || wide.length != 10 || row.channels != 65536 || u32(wide, 2) != 65536
                 || "aswf6".equals(h.metadata.optString("source"))))
             throw new IOException("wide sat_ch");
-        checkTlvValues(row.tlvs, "aswf6".equals(h.metadata.optString("source")));
-        if (MAJOR == 8) checkMeasurements(row.tlvs, row.durationUs);
+        checkTlvValues(row.tlvs, "aswf6".equals(h.metadata.optString("source")), complete);
+        MEASUREMENTS.validate(row.tlvs, row.durationUs, pending);
         StringBuilder text = new StringBuilder();
         byte[] temp = row.tlvs.get(3);
         if (temp != null)
@@ -1860,28 +2148,7 @@ final class Codec {
     private static byte[] ascii(String s) {
         return s.getBytes(StandardCharsets.US_ASCII);
     }
-    private static void checkMeasurements(java.util.Map<Integer, byte[]> tlvs, long duration) throws IOException {
-        for (int id = 11; id <= 20; id++) {
-            byte[] b = tlvs.get(id);
-            if (b == null) continue;
-            if (b.length != (id == 14 ? 8 : id == 20 ? 1 : 4))
-                throw new IOException("invalid v8 field length");
-            if (id != 14 && id != 20) {
-                float v = little(b).getFloat(0);
-                if (Float.isInfinite(v) || Float.isNaN(v) || (id != 16 && v < 0) || (id == 18 && v == 0))
-                    throw new IOException("invalid v8 value");
-            }
-        }
-        if (tlvs.containsKey(11) && (!tlvs.containsKey(2) || little(tlvs.get(2)).getFloat(0) <= 0)
-            || tlvs.containsKey(12) && duration == 0
-            || tlvs.containsKey(13) && (!tlvs.containsKey(12) || little(tlvs.get(12)).getFloat(0) <= 0)
-            || (tlvs.containsKey(14) || tlvs.containsKey(15) || tlvs.containsKey(20)) && !tlvs.containsKey(1)
-            || tlvs.containsKey(14) && little(tlvs.get(14)).getLong(0) == Long.MIN_VALUE
-            || tlvs.containsKey(19) && !tlvs.containsKey(17))
-            throw new IOException("invalid v8 field relationship");
-    }
-
-    private static void checkTlvValues(java.util.Map<Integer, byte[]> tlvs, boolean aswf6) throws java.io.IOException {
+    private static void checkTlvValues(java.util.Map<Integer, byte[]> tlvs, boolean aswf6, boolean complete) throws java.io.IOException {
         byte[] gps = tlvs.get(1);
         if (gps != null) {
             double lat = f64(gps, 0), lon = f64(gps, 8);
@@ -1900,7 +2167,8 @@ final class Codec {
             if (little(ticks).getLong(0) == Long.MIN_VALUE) throw new java.io.IOException("invalid start ticks");
         }
         if (aswf6) {
-            if (!tlvs.containsKey(4) || !tlvs.containsKey(6) || tlvs.containsKey(1) || tlvs.containsKey(2) || tlvs.containsKey(3))
+            if (complete && (!tlvs.containsKey(4) || !tlvs.containsKey(6))
+                    || tlvs.containsKey(1) || tlvs.containsKey(2) || tlvs.containsKey(3))
                 throw new java.io.IOException("invalid ASWF6 fields");
         } else if (tlvs.containsKey(6)) {
             throw new java.io.IOException("invalid ASWF6 fields");

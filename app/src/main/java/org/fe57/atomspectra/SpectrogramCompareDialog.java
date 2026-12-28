@@ -250,14 +250,18 @@ final class SpectrogramCompareDialog {
         if (state.background != null && !referenceAvailable && mode != SpectrogramComparison.Mode.SLICE) {
             description = activity.getString(R.string.event_bad_grid);
         } else if (state.backgroundOnly || mode == SpectrogramComparison.Mode.BACKGROUND) {
+            String baseline = SpectrogramProbe.rate(state.backgroundOnly ? values[1] : values[0]);
             description = activity.getString(R.string.event_interval, activity.getString(R.string.event_bg),
-                    activity.getString(R.string.spg_rate_value, state.backgroundOnly ? values[1] : values[0]));
+                    activity.getString(R.string.spg_rate_value, baseline));
         } else if (mode == SpectrogramComparison.Mode.DIFFERENCE) {
-            description = activity.getString(R.string.spg_net_rate, values[1] - values[0], activity.getString(R.string.spg_cps));
+            description = activity.getString(R.string.spg_net_rate,
+                    SpectrogramProbe.netRate(values[1] - values[0]), activity.getString(R.string.spg_cps));
         } else if (mode == SpectrogramComparison.Mode.SLICE) {
-            description = activity.getString(R.string.spg_slice_rate, values[1], activity.getString(R.string.spg_cps));
+            description = activity.getString(R.string.spg_slice_rate,
+                    SpectrogramProbe.rate(values[1]), activity.getString(R.string.spg_cps));
         } else if (state.hit != null) description = SpectrogramSearchDialog.rates(activity, state.hit);
-        else description = activity.getString(R.string.event_rates, activity.getString(R.string.event_rate_total), values[0], values[1], activity.getString(R.string.spg_cps));
+        else description = activity.getString(R.string.event_rates, activity.getString(R.string.event_rate_total),
+                SpectrogramProbe.rate(values[0]), SpectrogramProbe.rate(values[1]), activity.getString(R.string.spg_cps));
         rates.setText(description);
     }
 

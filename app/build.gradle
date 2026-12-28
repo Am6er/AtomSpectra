@@ -1,3 +1,7 @@
+if (project.hasProperty('spectrogramE2E')) {
+    // A selected instrumentation run must not replace the complete suite's XML or coverage files.
+    layout.buildDirectory.set(layout.projectDirectory.dir('build/spectrogramE2E'))
+}
 apply plugin: "com.android.application"
 
 android {
@@ -31,7 +35,8 @@ android {
 // SDK 8.0.0 ships a shared Java codec. Mirror sdk/generate-v8.py so that
 // the two wire versions always receive the same API 21 compatibility fixes.
 def generateAswf8 = tasks.register('generateAswf8', Sync) {
-    from 'src/main/java/aswf'
+    // Only the two format packages differ. Both use the same aswf.common field rules.
+    from('src/main/java/aswf') { include '*.java' }
     into layout.buildDirectory.dir('generated/source/aswf8/aswf8')
     filteringCharset = 'UTF-8'
     filter { String line ->
@@ -41,6 +46,28 @@ def generateAswf8 = tasks.register('generateAswf8', Sync) {
             .replace('0x37574f52', '0x38574f52')
     }
 }
+// Run the same package-private writer contracts against both generated wire versions.
+def generateAswf8Tests = tasks.register('generateAswf8Tests', Sync) {
+    from('src/test/java/aswf') {
+        include 'WriterStateTest.java', 'WriterBoundaryTest.java', 'LiveArchiveTest.java', 'CodecRecoveryBoundaryTest.java'
+    }
+    into layout.buildDirectory.dir('generated/source/aswf8Tests/aswf8')
+    filteringCharset = 'UTF-8'
+    filter { String line -> line.replace('package aswf;', 'package aswf8;') }
+}
+android.sourceSets.test.java.srcDir(layout.buildDirectory.dir('generated/source/aswf8Tests'))
+tasks.matching { it.name ==~ /pre.+UnitTestBuild/ }.configureEach { dependsOn generateAswf8Tests }
+
+// POSIX descriptor reuse is Android-specific and cannot be exercised by the Windows JVM.
+def generateAswf8DeviceTests = tasks.register('generateAswf8DeviceTests', Sync) {
+    from('src/androidTest/java/aswf') { include 'LiveFilesDeviceTest.java', 'MetadataDeviceTest.java' }
+    into layout.buildDirectory.dir('generated/source/aswf8DeviceTests/aswf8')
+    filteringCharset = 'UTF-8'
+    filter { String line -> line.replace('package aswf;', 'package aswf8;') }
+}
+android.sourceSets.androidTest.java.srcDir(layout.buildDirectory.dir('generated/source/aswf8DeviceTests'))
+tasks.matching { it.name ==~ /pre.+AndroidTestBuild/ }.configureEach { dependsOn generateAswf8DeviceTests }
+
 android.sourceSets.androidTest.assets.srcDir('src/test/resources')
 android.sourceSets.main.java.srcDir(layout.buildDirectory.dir('generated/source/aswf8'))
 tasks.named('preBuild').configure { dependsOn generateAswf8 }
@@ -65,3 +92,5 @@ android {
         buildConfig = true
     }
 }
+
+apply from: 'spectrogram-coverage.gradle'

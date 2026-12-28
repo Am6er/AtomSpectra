@@ -191,30 +191,63 @@ public class AtomSpectraSpectrogramData {
         }
     }
 
-    void resumePart(Context context, File file, String detector, long existingRows, String seriesId)
-            throws IOException {
+    static final class ResumePage {
+        final SpectrogramArchive history;
+        final AtomSpectraSpectrogramData page;
+        final long first, lastTicks;
+
+        ResumePage(SpectrogramArchive history, AtomSpectraSpectrogramData page, long first, long lastTicks) {
+            this.history = history;
+            this.page = page;
+            this.first = first;
+            this.lastTicks = lastTicks;
+        }
+    }
+
+    static ResumePage prepareResume(Context context, List<File> parts, String seriesId, String detector,
+                                    File staged) throws IOException {
         SpectrogramMemory.configure(context);
         SpectrogramArchive history = new SpectrogramArchive();
-        history.id = seriesId == null ? history.id : seriesId;
+        history.id = history.tailSeries = seriesId;
         history.live = true;
-        history.tailSeries = history.id;
-        SpectrogramCatalog.register(context, file, history.id);
         CancellationToken token = new CancellationToken();
-        for (File prior : SpectrogramCatalog.files(context, history.id)) {
-            if (prior.equals(file)) break;
+        for (int i = 0; i < parts.size() - 1; i++) {
+            File prior = parts.get(i);
             history.append(new SpectrogramArchive.Part(prior, SpectrogramReader.version(prior),
-                    token, ignored -> {}, null, true));
+                    token, ignored -> {}, null, true, detector));
         }
-        try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
-            if (reader.rows != existingRows) throw new IOException("ASWF history changed");
-            history.append(new SpectrogramArchive.Part(file, detector, reader.channels, existingRows));
+        File file = staged == null ? parts.get(parts.size() - 1) : SpectrogramCatalog.recoveryTarget(context, staged);
+        long lastTicks;
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open((staged == null ? file : staged).getPath())) {
+            if (!detector.equals(SpectrogramRecovery.nativeIdentity(reader)))
+                throw new IOException(context.getString(R.string.spg_resume_unavailable));
+            // Once the catalog changes the original path no longer owns this series.
+            long count = reader.rowCount();
+            lastTicks = staged != null && count > 0 ? reader.readRow(count - 1).endTicks : 0;
+            history.append(new SpectrogramArchive.Part(file, detector, reader.channels(), count));
         }
         int rows = Math.max(1, windowLimit());
         long first = Math.max(0, history.total - rows);
-        AtomSpectraSpectrogramData tail = history.window(first, rows, token, ignored -> {});
-        if (existingRows == 0) tail.addWindowSegment(Uri.fromFile(file), 8, 0, detector);
-        if (history.parts.size() > 1) SpectrogramOverview.prepare(context.getApplicationContext(), history);
-        replace(tail, history, first);
+        AtomSpectraSpectrogramData tail = history.window(first, rows, token, ignored -> {}, null, staged, detector);
+        if (history.tail().count == 0) tail.addWindowSegment(Uri.fromFile(file), 8, 0, detector);
+        return new ResumePage(history, tail, first, lastTicks);
+    }
+
+    void resumePart(Context context, File file, String detector, long existingRows, String seriesId)
+            throws IOException {
+        String id = seriesId == null ? java.util.UUID.randomUUID().toString() : seriesId;
+        SpectrogramCatalog.register(context, file, id);
+        List<File> parts = SpectrogramCatalog.files(context, id);
+        if (parts.isEmpty() || !file.equals(parts.get(parts.size() - 1))) throw new IOException("ASWF history changed");
+        ResumePage prepared = prepareResume(context, parts, id, detector, null);
+        if (prepared.history.tail().count != existingRows) throw new IOException("ASWF history changed");
+        resumePart(context, prepared);
+    }
+
+    void resumePart(Context context, ResumePage prepared) {
+        if (prepared.history.parts.size() > 1)
+            SpectrogramOverview.prepare(context.getApplicationContext(), prepared.history);
+        replace(prepared.page, prepared.history, prepared.first);
     }
 
     SpectrogramArchive archive() {
@@ -520,9 +553,9 @@ public class AtomSpectraSpectrogramData {
         }
     }
 
-    void discardUnusedCopy(File file, String proof) {
+    void discardUnusedCopy(File file, String proof, android.system.StructStat verified) throws IOException {
         synchronized (spectrogramSync) {
-            if (!usesFile(file)) SpectrogramStorage.discardVerified(file, proof);
+            if (!usesFile(file)) SpectrogramStorage.discardVerified(file, proof, verified);
         }
     }
 
@@ -657,16 +690,19 @@ public class AtomSpectraSpectrogramData {
             while (end > from && chart.get(end - 1).matches(band)) end--;
             if (from == end || spectrogramFileName == null) return;
             try (SpectrogramReader reader = new SpectrogramReader(new File(spectrogramFileName.getPath()), version)) {
-                if (reader.rows < offset + end) throw new IOException("ASWF history changed");
+                // Chart indices count display groups. Validate the original rows
+                // needed by the last group, which may be partial.
+                long stop = offset + Math.min(rawRows, (long) end * stride);
+                if (reader.rows < stop) throw new IOException("ASWF history changed");
                 int[] index = {from};
                 if (stride > 1) {
-                    SpectrogramBins.scanBand(reader, offset + from * stride, offset + Math.min(rawRows, end * stride),
+                    SpectrogramBins.scanBand(reader, offset + (long) from * stride, stop,
                             stride, token, (counts, duration, calibration, start, last, telemetry, dose, compensated,
                                             gap, n, peaks, tail, peakCps, peakOffset) ->
                                     chart.get(index[0]++).update(band, counts, duration, calibration));
                     return;
                 }
-                reader.readRange(offset + from, offset + end, row -> {
+                reader.readRange(offset + from, stop, row -> {
                     token.check();
                     chart.get(index[0]++).update(band, row.counts, SpectrogramReader.seconds(row.micros), row.calibration);
                 });
@@ -1047,7 +1083,8 @@ public class AtomSpectraSpectrogramData {
                     fromSegmentRow = Constants.MinMax(fromSegmentRow, 0, segment.getRowCount() - 1);
                     toSegmentRow = Constants.MinMax(toSegmentRow, 0, segment.getRowCount() - 1);
                     ranges.add(new SegmentExportRange(segment.spectrogramFileName, segment.version,
-                            fromSegmentRow + segment.offset, toSegmentRow + segment.offset));
+                            fromSegmentRow + segment.offset, toSegmentRow + segment.offset,
+                            segment.offset + segment.getRowCount()));
                 }
             }
 
@@ -1063,7 +1100,12 @@ public class AtomSpectraSpectrogramData {
 
         final int version;
 
-        SegmentExportRange(Uri spectrogramFileName, int version, long fileFromDelta, long fileToDelta) {
+        // A selected prefix alone cannot detect a file truncated beyond the selection.
+        final long minimumFileRows;
+
+        SegmentExportRange(Uri spectrogramFileName, int version, long fileFromDelta, long fileToDelta,
+                           long minimumFileRows) {
+            this.minimumFileRows = minimumFileRows;
             this.version = version;
             this.spectrogramFileName = spectrogramFileName;
             this.fileFromDelta = fileFromDelta;

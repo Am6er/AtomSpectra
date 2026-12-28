@@ -70,7 +70,7 @@ final class SpectrogramTrendView extends View {
             ticks[i] = dated ? tick.format(new Date(data.starts[i] + (data.ends[i] - data.starts[i]) / 2))
                     : elapsed((edges[i] + edges[i + 1]) / 2);
             descriptions[i] = context.getString(R.string.search_graph_value, from + " – " + to,
-                    data.rates[i], context.getString(R.string.spg_cps));
+                    SpectrogramProbe.rate(data.rates[i], true), context.getString(R.string.spg_cps));
         }
         select(point < 0 ? n - 1 : Math.min(n - 1, point));
     }

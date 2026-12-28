@@ -1,7 +1,7 @@
 <resources>
     <string name="spg_rate_mean">Сред.</string>
     <string name="spg_rate_peak">Пик</string>
-    <string name="spg_rate_value">%1$.2f имп/с</string>
+    <string name="spg_rate_value">%1$s имп/с</string>
     <string name="spg_clear_bg">Убрать фон</string>
     <string name="spg_window_limit">Запись слишком велика для одного экрана. Выбери участок по номеру строки.</string>
     <string name="search_title">Найти события</string>
@@ -36,8 +36,8 @@
     <string name="search_drift">Возможный дрейф</string>
     <string name="search_early">Начало</string>
     <string name="search_late">Конец</string>
-    <string name="search_band_rate">%1$s  ·  %2$.3f → %3$.3f %4$s</string>
-    <string name="search_rates">%1$s  ·  %2$.2f → %3$.2f %4$s</string>
+    <string name="search_band_rate">%1$s  ·  %2$s → %3$s %4$s</string>
+    <string name="search_rates">%1$s  ·  %2$s → %3$s %4$s</string>
     <string name="search_compare_tip">Сравнить с фоном</string>
     <string name="search_trend_tip">Начало и конец</string>
     <string name="search_order">Сначала самые выраженные</string>
@@ -67,7 +67,7 @@
     <string name="search_return">К списку событий</string>
     <string name="search_graph">Динамика</string>
     <string name="search_graph_title">Динамика линии</string>
-    <string name="search_graph_value">%1$s   ·   %2$.3f %3$s</string>
+    <string name="search_graph_value">%1$s   ·   %2$s %3$s</string>
     <string name="search_graph_hint">Веди по графику, чтобы увидеть средний счёт за интервал</string>
     <string name="search_graph_summary">Средние за первую и последнюю трети</string>
     <string name="search_graph_step">%1$d ч  ·  %2$d интервалов</string>

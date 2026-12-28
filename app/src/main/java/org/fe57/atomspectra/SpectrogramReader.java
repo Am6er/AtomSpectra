@@ -178,6 +178,10 @@ final class SpectrogramReader implements Closeable {
         return original != null && original.optBoolean("gap_before", false);
     }
 
+    String nativeIdentity() throws IOException {
+        return eight != null && complete ? SpectrogramRecovery.nativeIdentity(eight) : null;
+    }
+
     String detector() {
         String detector = metadata.optString("serial", metadata.optString("model", ""));
         JSONObject original = metadata.optJSONObject("original");

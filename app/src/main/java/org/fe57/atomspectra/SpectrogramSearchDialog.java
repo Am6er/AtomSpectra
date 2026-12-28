@@ -367,10 +367,9 @@ final class SpectrogramSearchDialog {
 
     private void customGap(Runnable update) {
         EditText input = new EditText(activity);
-        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        SpectrogramDialogs.numberInput(input, android.text.InputType.TYPE_CLASS_NUMBER);
         input.setText(String.format(Locale.getDefault(), "%d", state.interval));
         input.setSelectAllOnFocus(true);
-        input.setSingleLine();
         LinearLayout box = column();
         box.setPadding(dp(18), dp(8), dp(18), 0);
         box.addView(input, MATCH, WRAP);
@@ -430,7 +429,7 @@ final class SpectrogramSearchDialog {
         double maximum = plot.visiblePeakRate();
         if (peakRow < 0 || maximum < 0) peak.setVisibility(View.GONE);
         else {
-            peak.setText(str(R.string.search_peak_rate, str(R.string.spg_rate_value, maximum)));
+            peak.setText(str(R.string.search_peak_rate, str(R.string.spg_rate_value, SpectrogramProbe.rate(maximum))));
             peak.setOnClickListener(v -> {
                 close(false);
                 if (archive == AtomSpectraSpectrogramData.instance.archive()) activity.openPeak(peakRow);
@@ -611,7 +610,8 @@ final class SpectrogramSearchDialog {
         String band = h.high - h.low + 1 == h.channels ? context.getString(R.string.event_rate_total)
                 : context.getString(R.string.event_band, h.low, h.high);
         return context.getString(h.growth ? R.string.search_band_rate : R.string.search_rates,
-                band, h.fromRate, h.toRate, context.getString(R.string.spg_cps));
+                band, SpectrogramProbe.rate(h.fromRate, h.growth), SpectrogramProbe.rate(h.toRate, h.growth),
+                context.getString(R.string.spg_cps));
     }
 
     private void open(Hit hit) {

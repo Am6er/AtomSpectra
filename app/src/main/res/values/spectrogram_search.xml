@@ -1,7 +1,7 @@
 <resources>
     <string name="spg_rate_mean">Mean</string>
     <string name="spg_rate_peak">Peak</string>
-    <string name="spg_rate_value">%1$.2f cps</string>
+    <string name="spg_rate_value">%1$s cps</string>
     <string name="spg_clear_bg">Clear background selection</string>
     <string name="spg_window_limit">Recording too large for one screen. Select a range by row number.</string>
     <string name="search_title">Find events</string>
@@ -36,8 +36,8 @@
     <string name="search_drift">Possible drift</string>
     <string name="search_early">Start</string>
     <string name="search_late">End</string>
-    <string name="search_band_rate">%1$s  ·  %2$.3f → %3$.3f %4$s</string>
-    <string name="search_rates">%1$s  ·  %2$.2f → %3$.2f %4$s</string>
+    <string name="search_band_rate">%1$s  ·  %2$s → %3$s %4$s</string>
+    <string name="search_rates">%1$s  ·  %2$s → %3$s %4$s</string>
     <string name="search_compare_tip">Compare to background</string>
     <string name="search_trend_tip">Start vs end</string>
     <string name="search_order">Strongest first</string>
@@ -67,7 +67,7 @@
     <string name="search_return">Return to events</string>
     <string name="search_graph">Trend</string>
     <string name="search_graph_title">Line trend</string>
-    <string name="search_graph_value">%1$s   ·   %2$.3f %3$s</string>
+    <string name="search_graph_value">%1$s   ·   %2$s %3$s</string>
     <string name="search_graph_hint">Drag over the graph to see the mean rate for each interval</string>
     <string name="search_graph_summary">First and last third averages</string>
     <string name="search_graph_step">%1$d h  ·  %2$d intervals</string>

@@ -112,7 +112,7 @@ final class MapArchivePayload {
             token.check();
             try (SpectrogramReader reader = new SpectrogramReader(new File(part.spectrogramFileName.getPath()), part.version)) {
                 if (part.fileFromDelta == 0 && reader.gapBefore()) { flush(); run++; }
-                if (reader.rows <= part.fileToDelta) throw new IOException("Map history changed");
+                if (reader.rows < part.minimumFileRows) throw new IOException("Map history changed");
                 final long[] index = {global};
                 reader.readRange(part.fileFromDelta, part.fileToDelta + 1, row -> {
                     token.check();
@@ -187,6 +187,8 @@ final class MapArchivePayload {
             long rowIndex = part.fileFromDelta + offset;
             return json(w -> {
                 try (SpectrogramReader reader = new SpectrogramReader(new File(part.spectrogramFileName.getPath()), part.version)) {
+                    // Reject a shortened part even if this particular index still exists.
+                    if (reader.rows < part.minimumFileRows) throw new IOException("Map history changed");
                     reader.readRange(rowIndex, rowIndex + 1, r -> {
                         Point p = new Point(index, 0, r);
                         w.beginObject();

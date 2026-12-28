@@ -323,6 +323,7 @@ public class AtomSpectraSpectrogramView extends View {
 
     // vertical/horizontal drag
     private int draggingSelectionHandle = HANDLE_NONE;
+    private String handleRecordingId;
     private int verticalOffsetPx = 0;
     private int horizontalOffsetPx = 0;
     private final android.widget.OverScroller inertia = new android.widget.OverScroller(getContext());
@@ -497,7 +498,7 @@ public class AtomSpectraSpectrogramView extends View {
     private int predictedTimeBin;
 
     int predictedTimeBin() { return predictedTimeBin; }
-    private boolean pinchX, pinching, pinchTail;
+    private boolean pinchX, pinching, ignoreGestureTail;
     private boolean pinchAxisLocked;
     private float pinchInitialX, pinchInitialY, pinchCenterX, pinchCenterY;
     private float downX, downY;
@@ -639,15 +640,32 @@ public class AtomSpectraSpectrogramView extends View {
         pinching = true;
     }
 
+    enum PinchAxis { UNDECIDED, CHANNELS, TIME }
+
+    private PinchAxis pinchAxis(float x, float y, boolean chart, float dx, float dy, boolean pending) {
+        boolean moved = Math.hypot(dx, dy) >= android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        // The pending page can translate even at constant span. Respect an axis
+        // chosen at DOWN before considering such a translation.
+        if (!moved && !pending) return PinchAxis.UNDECIDED;
+        if (chart || x < TIME_AXIS_WIDTH_PX) return PinchAxis.TIME;
+        if (y >= spectrogramPlotBottomYpx(getHeight())) return PinchAxis.CHANNELS;
+        if (!moved) return PinchAxis.UNDECIDED;
+        return Math.abs(dx) >= Math.abs(dy) ? PinchAxis.CHANNELS : PinchAxis.TIME;
+    }
+
+    PinchAxis pendingAxis(MotionEvent down, MotionEvent start, MotionEvent sample) {
+        float dx = Math.abs(sample.getX(1) - sample.getX()) - Math.abs(start.getX(1) - start.getX());
+        float dy = Math.abs(sample.getY(1) - sample.getY()) - Math.abs(start.getY(1) - start.getY());
+        return pinchAxis(down.getX(), down.getY(), ratePlot.contains(down.getX(), down.getY()), dx, dy, true);
+    }
+
     private void movePinch(MotionEvent e) {
         if (!pinchAxisLocked) {
             float dx = Math.abs(e.getX(1)-e.getX()) - pinchInitialX;
             float dy = Math.abs(e.getY(1)-e.getY()) - pinchInitialY;
-            if (Math.max(Math.abs(dx), Math.abs(dy)) < android.view.ViewConfiguration
-                    .get(getContext()).getScaledTouchSlop()) return;
-            boolean timeAxis = chartGesture || downX < TIME_AXIS_WIDTH_PX;
-            boolean energyAxis = downY >= spectrogramPlotBottomYpx(getHeight());
-            pinchX = !timeAxis && (energyAxis || Math.abs(dx) >= Math.abs(dy));
+            PinchAxis axis = pinchAxis(downX, downY, chartGesture, dx, dy, false);
+            if (axis == PinchAxis.UNDECIDED) return;
+            pinchX = axis == PinchAxis.CHANNELS;
             float focus = pinchX ? (pinchCenterX - TIME_AXIS_WIDTH_PX)/plotWidth()
                     : (pinchCenterY - PADDING_TOP_PX)/Math.max(1, spectrogramPlotHeightPx(getHeight()));
             pinchFocus = Math.max(0, Math.min(1, focus));
@@ -749,17 +767,17 @@ public class AtomSpectraSpectrogramView extends View {
 
     // The preview may not cover the requested viewport. Compose a second time
     // gesture in source rows, without treating its DOWN as a tap on the new page.
-    boolean continueTimeZoom(MotionEvent start, MotionEvent end, int bin, long center, TimeAnchor pending) {
+    boolean continueTimeZoom(MotionEvent start, MotionEvent end, PinchAxis axis,
+                             int bin, long center, TimeAnchor pending) {
         if (stateChangedListener == null || !fileGestures() || !drawableWindow || start.getPointerCount() != 2
-                || start.getY() >= spectrogramPlotBottomYpx(getHeight())) return false;
+                || axis == PinchAxis.CHANNELS) return false;
         float initial = Math.abs(start.getY(1) - start.getY());
         float span = Math.abs(end.getY(1) - end.getY());
-        float horizontal = Math.abs(end.getX(1) - end.getX()) - Math.abs(start.getX(1) - start.getX());
         float translation = ((end.getY() - start.getY()) + (end.getY(1) - start.getY(1))) * .5f;
         int slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
         boolean moved = Math.abs(translation) >= slop;
         float vertical = Math.max(Math.abs(span - initial), Math.abs(translation));
-        if (vertical <= Math.abs(horizontal) || vertical < slop) return false;
+        if (vertical < slop) return false;
         int pad = dpToPx(28);
         // The finest page contains one source row per bin, just as in movePinch().
         float factor = Math.min(bin, Math.max(.125f, Math.min(8, (span + pad) / (initial + pad))));
@@ -1255,6 +1273,15 @@ public class AtomSpectraSpectrogramView extends View {
         sliceChanged();
     }
 
+    private void dragSliceTo(float y) {
+        // A fast drag can cross the threshold on UP without an intermediate MOVE.
+        if (!slice.creating && !movedHandle && Math.abs(y - lastTouchY)
+                < android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop()) return;
+        movedHandle = true;
+        dragY = y + grabOffset;
+        moveSlice();
+    }
+
     private void moveSlice() {
         SelectionBound row = touchYToBinStartRow(dragY);
         if (row == null) return;
@@ -1301,15 +1328,34 @@ public class AtomSpectraSpectrogramView extends View {
     public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) {
-            pinchTail = false;
+            ignoreGestureTail = false;
             zoomFade.clear();
         }
-        if (pinchTail) return true;
+        if (ignoreGestureTail) return true;
         if (action != MotionEvent.ACTION_MOVE) removeCallbacks(hold);
         if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) cancelSlice();
+        if (draggingSelectionHandle != HANDLE_NONE && (action == MotionEvent.ACTION_CANCEL
+                || action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_DOWN
+                || !handleRecordingId.equals(boundViewState.recordingId))) {
+            draggingSelectionHandle = HANDLE_NONE;
+            restoreHandles();
+            updateViewport();
+            invalidate();
+            if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_CANCEL) {
+                ignoreGestureTail = true;
+                return true;
+            }
+        }
         if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_DOWN && pinchFactor != 1) {
             if (!pinching && stateChangedListener != null) stateChangedListener.onStopPan();
             endPinch();
+        }
+        // With three contacts Android can replace either pinch pointer without
+        // moving any finger. Never compare the new pair with the original span.
+        if (pinching && event.getPointerCount() > 2) {
+            endPinch();
+            ignoreGestureTail = true;
+            return true;
         }
         if (previewLine != 0) return true;
         if (ratePlot.touch(event)) return true;
@@ -1326,7 +1372,7 @@ public class AtomSpectraSpectrogramView extends View {
                 if (action == MotionEvent.ACTION_MOVE && event.getPointerCount() == 2) movePinch(event);
                 if (action == MotionEvent.ACTION_POINTER_UP && event.getPointerCount() == 2) {
                     movePinch(event);
-                    pinchTail = true;
+                    ignoreGestureTail = true;
                     finishPinch();
                 }
                 return true;
@@ -1372,6 +1418,8 @@ public class AtomSpectraSpectrogramView extends View {
                         return true;
                     }
                     draggingSelectionHandle = hitHandle;
+                    handleRecordingId = boundViewState.recordingId;
+                    movedHandle = false;
                     return true;
                 }
 
@@ -1379,14 +1427,9 @@ public class AtomSpectraSpectrogramView extends View {
                 velocity.addMovement(event);
                 if (snapshot.source != null && isTouchInContentArea(lastTouchX, lastTouchY)
                         && rowAt(lastTouchY) != null) postDelayed(hold, 350);
-                if (chartGesture || lastTouchX < TIME_AXIS_WIDTH_PX) {
-                    isDragging = true;
-                    lockHorizontalMove = true;
-                }
-                if (!lockHorizontalMove && lastTouchY > spectrogramPlotBottomYpx(getHeight())) {
-                    isDragging = true;
-                    lockVerticalMove = true;
-                }
+                // The axis chooses a direction, but a tap must still stay inside touch slop.
+                lockHorizontalMove = chartGesture || lastTouchX < TIME_AXIS_WIDTH_PX;
+                lockVerticalMove = !lockHorizontalMove && lastTouchY >= spectrogramPlotBottomYpx(getHeight());
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:
                 stopMotion();
@@ -1403,62 +1446,20 @@ public class AtomSpectraSpectrogramView extends View {
                 movedSinceDown |= Math.hypot(event.getX()-downX, event.getY()-downY)
                         >= android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
                 if (slice != null) {
-                    if (slice.creating || movedHandle || Math.abs(event.getY() - lastTouchY)
-                            >= android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop()) {
-                        movedHandle = true;
-                        dragY = event.getY() + grabOffset;
-                        moveSlice();
-                    }
+                    dragSliceTo(event.getY());
                     return true;
                 }
                 // selection
                 if (draggingSelectionHandle != HANDLE_NONE) {
-                    SelectionBound row = touchYToBinStartRow(event.getY());
-                    if (row != null) {
-                        setSelectionHandleRow(draggingSelectionHandle, row);
-                        updateViewport();
-                        invalidate();
-                    }
+                    previewLiveHandle(event.getY());
                     return true;
                 }
 
-                // Let taps and pinch gestures win until a one-finger drag has a clear direction.
-                if (event.getPointerCount() != 1) return true;
-                if (!isDragging) {
-                    float dx = Math.abs(event.getX() - lastTouchX);
-                    float dy = Math.abs(event.getY() - lastTouchY);
-                    if (Math.max(dx, dy) < android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop())
-                        return true;
-                    isDragging = true;
-                    lockHorizontalMove = dy >= dx;
-                    removeCallbacks(hold);
-                    lockVerticalMove = !lockHorizontalMove;
-                }
-                if (isDragging) {
-                    float currentY = event.getY();
-                    float currentX = event.getX();
-                    int dy = Math.round(lastTouchY - currentY);
-                    int dx = Math.round(lastTouchX - currentX);
-                    if (dy != 0 || dx != 0) {
-                        if (!lockHorizontalMove) {
-                            if (dx != 0) boundViewState.energyRequest = null;
-                            horizontalOffsetPx += dx;
-                            lastTouchX -= dx;
-                            updateViewport();
-                            invalidate();
-                        }
-                        if (!lockVerticalMove && dy != 0) {
-                            lastTouchY -= dy;
-                            scrollTime(dy);
-                        }
-                    }
-                }
+                if (event.getPointerCount() == 1) panTo(event.getX(), event.getY());
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
-                if (action == MotionEvent.ACTION_UP && stateChangedListener != null && !movedSinceDown
-                        && Math.hypot(event.getX()-downX, event.getY()-downY)
-                        < android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop()) {
+                if (action == MotionEvent.ACTION_UP && stateChangedListener != null && isTapRelease(event)) {
                     if (chartGesture) {
                         SelectionBound row = rowAt(downY);
                         if (row != null) ratePlot.inspect(downX, downY, event.getEventTime() - downTime
@@ -1471,25 +1472,24 @@ public class AtomSpectraSpectrogramView extends View {
                     }
                 }
                 if (slice != null) {
-                    if (slice.creating || movedHandle) {
-                        dragY = event.getY() + grabOffset;
-                        moveSlice();
-                    }
+                    dragSliceTo(event.getY());
                     finishSlice();
                     return true;
                 }
                 if (draggingSelectionHandle != HANDLE_NONE) {
+                    previewLiveHandle(event.getY());
                     draggingSelectionHandle = HANDLE_NONE;
+                    if (!movedHandle) return true;
                     syncSelectionToViewState();
                     if (stateChangedListener != null) {
                         stateChangedListener.onRowSelectionChanged();
                     }
                     return true;
                 }
-                if (isDragging && lockHorizontalMove && velocity != null
-                        && event.getActionMasked() == MotionEvent.ACTION_UP) {
-                    int remainingDy = Math.round(lastTouchY - event.getY());
-                    if (remainingDy != 0) scrollTime(remainingDy);
+                // The final sample can be the only one outside touch slop.
+                if (action == MotionEvent.ACTION_UP && velocity != null)
+                    panTo(event.getX(), event.getY());
+                if (action == MotionEvent.ACTION_UP && isDragging && lockHorizontalMove && velocity != null) {
                     velocity.computeCurrentVelocity(1000,
                             android.view.ViewConfiguration.get(getContext()).getScaledMaximumFlingVelocity());
                     int speed = Math.round(-velocity.getYVelocity());
@@ -1509,6 +1509,38 @@ public class AtomSpectraSpectrogramView extends View {
                 return true;
         }
         return super.onTouchEvent(event);
+    }
+
+    boolean isTapRelease(MotionEvent event) {
+        return !movedSinceDown && Math.hypot(event.getX() - downX, event.getY() - downY)
+                < android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+    }
+
+    private void panTo(float x, float y) {
+        float dx = lockHorizontalMove ? 0 : lastTouchX - x;
+        float dy = lockVerticalMove ? 0 : lastTouchY - y;
+        if (!isDragging) {
+            if (Math.hypot(dx, dy) < android.view.ViewConfiguration
+                    .get(getContext()).getScaledTouchSlop()) return;
+            isDragging = true;
+            lockHorizontalMove = Math.abs(dy) >= Math.abs(dx);
+            lockVerticalMove = !lockHorizontalMove;
+            removeCallbacks(hold);
+        }
+        if (lockHorizontalMove) {
+            int pixels = Math.round(dy);
+            if (pixels == 0) return;
+            lastTouchY -= pixels;
+            scrollTime(pixels);
+        } else {
+            int pixels = Math.round(dx);
+            if (pixels == 0) return;
+            boundViewState.energyRequest = null;
+            horizontalOffsetPx += pixels;
+            lastTouchX -= pixels;
+            updateViewport();
+            invalidate();
+        }
     }
 
     // hit-tests every draggable handle (selection grips + color bar min/max) with the same
@@ -1570,9 +1602,20 @@ public class AtomSpectraSpectrogramView extends View {
         }
     }
 
+    // The view previews a drag. Only release publishes the pair to the saved selection.
+    private void previewLiveHandle(float y) {
+        if (!movedHandle && Math.abs(y - downY)
+                < android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop()) return;
+        movedHandle = true;
+        restoreHandles();
+        SelectionBound row = touchYToBinStartRow(y);
+        if (row != null && y != downY) setSelectionHandleRow(draggingSelectionHandle, row);
+        updateViewport();
+        invalidate();
+    }
+
     private void setSelectionHandleRow(int handle, SelectionBound row) {
         boolean background = handle == HANDLE_BG_LEFT || handle == HANDLE_BG_RIGHT;
-        if (boundViewState != null) boundViewState.selectRegion(background);
         switch (handle) {
             case HANDLE_BG_LEFT:
                 bgLeftHandleRow = row;
@@ -1589,13 +1632,15 @@ public class AtomSpectraSpectrogramView extends View {
         }
 
         alignSelection(background);
-        syncSelectionToViewState();
-        pinHandles();
     }
 
     private void pinHandles() {
         if (snapshot.source == null || boundViewState == null) return;
         boundViewState.pin(snapshot);
+        restoreHandles();
+    }
+
+    private void restoreHandles() {
         bgLeftHandleRow = boundViewState.bgLeftBound;
         bgRightHandleRow = boundViewState.bgRightBound;
         fgLeftHandleRow = boundViewState.fgLeftBound;
@@ -1810,6 +1855,11 @@ public class AtomSpectraSpectrogramView extends View {
         boolean regroup = viewState.sbin != spectrumBinning || viewState.fitChannels != fitChannels
                 || nextChannels != channelBinning;
         if (this.snapshot != null && (reset || spectrumBinning != viewState.sbin)) cancelSlice();
+        if (draggingSelectionHandle != HANDLE_NONE && (reset || boundViewState != viewState
+                || spectrumBinning != viewState.sbin || !handleRecordingId.equals(viewState.recordingId))) {
+            draggingSelectionHandle = HANDLE_NONE;
+            ignoreGestureTail = true;
+        }
         int formerLines = selectionLines;
         // A held page gets a new total on each append, but keeps the same immutable rows.
         boolean pageChanged = snapshot.getSegments() != segmentsData;
@@ -1845,20 +1895,14 @@ public class AtomSpectraSpectrogramView extends View {
         String scale = viewState.scale;
         String palette = viewState.palette;
         SelectionBound bgLeftBound = viewState.bgLeftBound;
-        SelectionBound bgRightBound = viewState.bgRightBound;
         SelectionBound fgLeftBound = viewState.fgLeftBound;
-        SelectionBound fgRightBound = viewState.fgRightBound;
 
         // Treat "no delta rows yet" the same as "no segments": a segment can exist with a base
         // spectrum but zero rows (recording just started). In that case the caller passes null
         // bounds, so we must not fall through to the handle logic. See AtomSpectraSpectrogram
         // .updateSpectrogram, which keys emptiness off the snapshot's total row count, not segment count.
         boolean hasRows = snapshotRowCount > 0;
-        // TODO: cap handles?
-        this.bgLeftHandleRow = bgLeftBound; // Math.min(bgLeftBound, maxRow);
-        this.bgRightHandleRow = bgRightBound; // Math.min(bgRightBound, maxRow);
-        this.fgLeftHandleRow = fgLeftBound; // Math.min(fgLeftBound, maxRow);
-        this.fgRightHandleRow = fgRightBound; // Math.min(fgRightBound, maxRow);
+        restoreHandles();
         if (!hasRows) {
             displayFrame = null;
             maximumKnown = false;
@@ -2172,6 +2216,17 @@ public class AtomSpectraSpectrogramView extends View {
         if (anchor == null) return;
         restoreViewportCenter(anchor);
         verticalOffsetPx += extraPixels;
+        applyScrollPosition();
+    }
+
+    void alignTop(SelectionBound anchor) {
+        if (anchor == null || virtualRowsMeta == null) return;
+        boundViewState.pinchOffset = 0;
+        verticalOffsetPx = virtualIndex(anchor) * lineHeight;
+        applyScrollPosition();
+    }
+
+    private void applyScrollPosition() {
         updateViewport();
         syncViewportToViewState();
         invalidate();
@@ -3332,8 +3387,8 @@ public class AtomSpectraSpectrogramView extends View {
 
         VirtualRowMeta rowEndMeta = virtualRowsMeta[virtualRowEnd];
         if (rowEndMeta.gapIndex >= 0) {
-            // move backward until segment or boundary found
-            while (--virtualRowEnd >= virtualRowStart && virtualRowEnd > 0) {
+            // The first visible row can be the only measured row above the gap, including index zero.
+            while (--virtualRowEnd >= virtualRowStart) {
                 rowEndMeta = virtualRowsMeta[virtualRowEnd];
                 if (rowEndMeta.segmentIndex >= 0) {
                     break;

@@ -195,6 +195,23 @@ final class AtomTxtConverter implements Closeable {
         }
     }
 
+    private void verifyHeader(JSONObject metadata) throws IOException {
+        JSONObject original = metadata.optJSONObject("original");
+        JSONArray lines = original == null ? null : original.optJSONArray("lines");
+        if (!baseUs.equals(metadata.optString("base_us")) || lines == null || lines.length() != header.length)
+            throw new IOException("Invalid converted header");
+        for (int i = 0; i < header.length; i++)
+            if (!header[i].equals(lines.opt(i))) throw new IOException("Invalid converted header");
+        // An empty TXT has no rows on which to verify the energy scale.
+        if (index == 0) {
+            JSONArray scale = metadata.optJSONArray("calibration");
+            if (scale == null || scale.length() != calibration.length)
+                throw new IOException("Invalid converted calibration");
+            for (int i = 0; i < calibration.length; i++)
+                if (scale.optDouble(i) != calibration[i]) throw new IOException("Invalid converted calibration");
+        }
+    }
+
     /** The caller owns a fresh staging directory. Never remove an existing destination. */
     static SpectrogramReader.Bounds convert(File txt, File destination, CancellationToken token,
                         ProgressCallback<Long> progress) throws IOException {
@@ -251,6 +268,7 @@ final class AtomTxtConverter implements Closeable {
                     if (source.index % 100 == 0) progress.verifying(source.index, total);
                 });
                 if (source.next() != null) throw new IOException("Missing converted rows");
+                source.verifyHeader(reader.metadata());
                 bounds.rounded = source.rounded;
                 token.check();
             }
