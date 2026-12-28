@@ -796,6 +796,29 @@ public class SpectrogramEndToEndTest {
         });
     }
 
+    @Test public void roundedEnergyFieldsKeepUntouchedBoundsExact() throws Exception {
+        double low = -5.64597364938, high = 3284.5215849853525;
+        writeRecording("PreciseGrid", 0, ROWS, i -> 0L, i -> new double[]{low, (high - low) / 1023});
+        open("PreciseGrid");
+        button(R.id.spgMore);
+        label(R.string.smenu_energy);
+        fields(2, edits -> {
+            assertEquals("-5.65", edits.get(0).getText().toString());
+            assertEquals("3284.52", edits.get(1).getText().toString());
+        });
+        label(android.R.string.ok);
+        waitFor("exact limits", () -> activity.hasWindowFocus() && state.energyRequest != null);
+        assertEquals(low, state.energyRequest.low, 1e-10);
+        assertEquals(high, state.energyRequest.high, 1e-10);
+        button(R.id.spgMore);
+        label(R.string.smenu_energy);
+        fields(2, edits -> edits.get(0).setText("101,23456"));
+        label(android.R.string.ok);
+        waitFor("only lower limit changed", () -> activity.hasWindowFocus()
+                && state.energyRequest != null && state.energyRequest.low == 101.23456);
+        assertEquals(high, state.energyRequest.high, 1e-10);
+    }
+
     @Test public void decimalCommaInEnergyRangeKeepsTheRequestedChannelsAfterRotation() throws Exception {
         open("First");
         button(R.id.spgMore);
@@ -1595,6 +1618,75 @@ public class SpectrogramEndToEndTest {
         waitFor("retry export", () -> activity.hasWindowFocus()
                 && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
         assertFile(prefix + "Restored", 20, 40);
+    }
+
+    private void pickIntervalTime(int field, int hour, int minute) {
+        String clock = activity.getString(R.string.time_pick, activity.getString(field));
+        use(clock, v -> clock.contentEquals(String.valueOf(v.getContentDescription())), this::click);
+        use("time picker", v -> v instanceof android.widget.TimePicker, v -> {
+            android.widget.TimePicker picker = (android.widget.TimePicker) v;
+            picker.setHour(hour);
+            picker.setMinute(minute);
+        });
+        button(android.R.id.button1);
+    }
+
+    @Test public void timePickerRevalidatesOnlyTheEditedBoundaryBeforeApply() throws Exception {
+        open("First");
+        button(R.id.spgLocation);
+        pickIntervalTime(R.string.water_from, 12, 5);
+        pickIntervalTime(R.string.water_to, 12, 6);
+        label(android.R.string.ok);
+        String bounds = activity.getString(R.string.time_bounds, "10:00", "10:02");
+        fields(2, edits -> {
+            assertEquals(bounds, edits.get(0).getError().toString());
+            assertEquals(bounds, edits.get(1).getError().toString());
+        });
+        pickIntervalTime(R.string.water_from, 10, 1);
+        fields(2, edits -> {
+            assertEquals("10:01", edits.get(0).getText().toString());
+            assertNull(edits.get(0).getError());
+            assertEquals(bounds, edits.get(1).getError().toString());
+        });
+        pickIntervalTime(R.string.water_to, 10, 3);
+        fields(2, edits -> assertEquals(bounds, edits.get(1).getError().toString()));
+        pickIntervalTime(R.string.water_to, 10, 2);
+        fields(2, edits -> {
+            assertNull(edits.get(0).getError());
+            assertNull(edits.get(1).getError());
+            assertEquals(0, state.intervalLines);
+        });
+        label(android.R.string.ok);
+        waitFor("corrected last minute", () -> activity.hasWindowFocus() && state.intervalLines == 60
+                && plot().getSnapshot().globalRow(plot().getVisibleStartRow()) == 60
+                && plot().getSnapshot().globalRow(plot().getVisibleEndRow()) == 119);
+    }
+
+    @Test public void closingPreviewKeepsNewViewIntervalOutsideSlice() throws Exception {
+        open("First");
+        select(false, "10:00:25", "10:00:35", 25, 34);
+        checkPreviewInterval(37);
+        button(R.id.buttonPreviewToggle);
+        checkPreviewInterval(36);
+    }
+
+    private void checkPreviewInterval(int rows) {
+        waitFor("preview open", () -> state.previewVisible && plot().getHeight() > 0);
+        int height = plot().getHeight();
+        button(R.id.spgLocation);
+        input("10:01:10", "10:01:" + (10 + rows));
+        label(android.R.string.ok);
+        waitFor("new interval with preview", () -> activity.hasWindowFocus() && state.intervalLines == rows
+                && plot().getSnapshot().globalRow(plot().getVisibleStartRow()) == 70
+                && plot().getSnapshot().globalRow(plot().getVisibleEndRow()) == 69 + rows);
+        button(R.id.buttonPreviewToggle);
+        waitFor("plot expanded", () -> !state.previewVisible && plot().getHeight() > height);
+        screen.onActivity(a -> {
+            assertEquals(70, plot().getSnapshot().globalRow(plot().getVisibleStartRow()));
+            assertEquals(69 + rows, plot().getSnapshot().globalRow(plot().getVisibleEndRow()));
+            assertEquals(25, plot().regionEdge(false, true));
+            assertEquals(34, plot().regionEdge(false, false));
+        });
     }
 
     @Test public void visibleIntervalRetriesReadFailureAndDragsByExactRows() throws Exception {
@@ -3699,6 +3791,11 @@ public class SpectrogramEndToEndTest {
             assertEquals(1, picker.getDayOfMonth());
         });
         button(android.R.id.button1);
+        // The original 23:59 is outside the recording on the newly selected day.
+        fields(2, edits -> {
+            assertNotNull(edits.get(0).getError());
+            assertNull(edits.get(1).getError());
+        });
         String from = activity.getString(R.string.time_pick, activity.getString(R.string.water_from));
         use("start clock", v -> from.contentEquals(String.valueOf(v.getContentDescription())), this::click);
         use("time picker", v -> v instanceof android.widget.TimePicker, v -> {
@@ -5081,6 +5178,17 @@ public class SpectrogramEndToEndTest {
                 && Math.abs(plot().colorLow() - 10) < .001 && Math.abs(plot().colorHigh() - 90) < .001);
     }
 
+    private int referencePixel() {
+        AtomSpectraSpectrogramView view = plot();
+        Bitmap bitmap = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+        try {
+            view.draw(new Canvas(bitmap));
+            return bitmap.getPixel(view.getWidth() / 3, (int) view.probeY(40));
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
     @Test public void pendingDifferenceFollowsReplacedBackgroundAndNeverRevivesAfterHide() throws Exception {
         open("First");
         select(false, "10:01:00", "10:01:10", 60, 69);
@@ -5096,6 +5204,8 @@ public class SpectrogramEndToEndTest {
         field.setAccessible(true);
         SpectrogramSelectionPreview preview = (SpectrogramSelectionPreview) field.get(activity);
         for (boolean hide : new boolean[]{false, true}) {
+            int[] previous = new int[1];
+            screen.onActivity(a -> previous[0] = referencePixel());
             CountDownLatch release = new CountDownLatch(1);
             java.util.concurrent.Future<?> gate = preview.worker.submit(() -> {
                 assertTrue(release.await(30, TimeUnit.SECONDS));
@@ -5105,7 +5215,18 @@ public class SpectrogramEndToEndTest {
                 submitInterval(true, "10:00:15", "10:00:20");
                 waitFor("old reference removed while replacement loads", () -> state.wantDifference
                         && !state.projection.difference() && plot().regionEdge(true, true) == 15);
+                screen.onActivity(a -> {
+                    assertEquals("no flash of original values", previous[0], referencePixel());
+                    assertTrue(((TextView) a.findViewById(R.id.spgLow)).getText().toString().contains("−"));
+                });
                 if (hide) {
+                    button(R.id.spgMore);
+                    label(R.string.smenu_energy);
+                    input("101.25", "140.75");
+                    label(android.R.string.ok);
+                    waitFor("regrouped columns use their own scale", () -> state.energyRequest != null
+                            && !state.fitChannels && !plot().holdingDifference()
+                            && !((TextView) activity.findViewById(R.id.spgLow)).getText().toString().contains("−"));
                     option(R.id.action_spectrogram_show_background);
                     waitFor("pending subtraction cancelled", () -> !state.backgroundVisible && !state.wantDifference);
                 } else {
@@ -5129,6 +5250,7 @@ public class SpectrogramEndToEndTest {
                 waitFor("only latest reference is used", () -> state.projection.difference()
                         && state.projection.first == 20 && state.projection.last == 24);
                 assertEquals(23, state.projection.rates[10], 0);
+                screen.onActivity(a -> assertNotEquals("updated map", previous[0], referencePixel()));
             }
         }
         waitFor("signal still exportable", () -> activity.findViewById(R.id.buttonExportSpectrum).isEnabled());

@@ -118,6 +118,7 @@ final class SpectrogramNavigator {
 
     void showInterval(long first, long last) {
         if (archive == null || first < 0 || last < first || last >= archive.total) return;
+        plot.discardPreviewPosition();
         if (first == 0 && last == archive.total - 1) { fitRecording(); return; }
         cancel();
         plot.stopMotion();

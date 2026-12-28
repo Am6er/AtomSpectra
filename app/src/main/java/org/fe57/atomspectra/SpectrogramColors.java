@@ -83,6 +83,7 @@ final class SpectrogramColors {
             if (plot.getSnapshot() == null || editor.archive != plot.getSnapshot().source) sheet.cancel();
             else editor.updateMode();
         }
+        if (plot.holdingDifference()) return;
         TextView low = activity.findViewById(R.id.spgLow), high = activity.findViewById(R.id.spgHigh);
         View ramp = activity.findViewById(R.id.spgRamp);
         View control = activity.findViewById(R.id.spgScaleInfo);
@@ -150,6 +151,7 @@ final class SpectrogramColors {
     }
 
     private boolean fitVisible() {
+        if (plot.holdingDifference()) return false;
         double maximum = plot.visibleMaximum();
         if (!(maximum > 0) || Double.isInfinite(maximum)) return false;
         state.colorFirst = navigator.visibleFirst();

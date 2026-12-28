@@ -219,10 +219,10 @@ final class SpectrogramIntervals {
         TextView time, pickDate;
         Runnable changed;
 
-        Boundary(SpectrogramSheet sheet, int title, boolean clock, boolean dates, long initial, long row) {
+        Boundary(SpectrogramSheet sheet, int title, boolean clock, boolean dates, long[] times, String bounds, long row) {
             this.clock = clock;
-            this.initial = initial;
             int side = title == R.string.water_from ? 0 : 1;
+            initial = times[2 + side];
             this.day = editing.days[side];
             original = clock ? SpectrogramTime.clock(initial) : Long.toString(row + 1);
             input = sheet.field(title, original, clock ? InputType.TYPE_CLASS_TEXT
@@ -239,9 +239,10 @@ final class SpectrogramIntervals {
                 Calendar date = Calendar.getInstance();
                 try { date.setTimeInMillis(value()); }
                 catch (IllegalArgumentException ex) { date.setTimeInMillis(day); }
-                pick(new TimePickerDialog(activity, (picker, h, m) ->
-                        input.setText(String.format(Locale.US, "%02d:%02d", h, m)),
-                        date.get(Calendar.HOUR_OF_DAY), date.get(Calendar.MINUTE), true), side * 2);
+                pick(new TimePickerDialog(activity, (picker, h, m) -> {
+                    input.setText(String.format(Locale.US, "%02d:%02d", h, m));
+                    checked(times[0], times[1], bounds);
+                }, date.get(Calendar.HOUR_OF_DAY), date.get(Calendar.MINUTE), true), side * 2);
             });
             if (dates) {
                 SimpleDateFormat fmt = new SimpleDateFormat("dd.MM.yyyy", Locale.getDefault());
@@ -256,6 +257,7 @@ final class SpectrogramIntervals {
                         date.set(year, month, d, 12, 0, 0);
                         editing.days[side] = day = date.getTimeInMillis();
                         pick.setText(activity.getString(R.string.spg_dropdown, fmt.format(new Date(day))));
+                        checked(times[0], times[1], bounds);
                         if (changed != null) changed.run();
                     }, date.get(Calendar.YEAR), date.get(Calendar.MONTH), date.get(Calendar.DAY_OF_MONTH)), side * 2 + 1);
                 });
@@ -299,8 +301,8 @@ final class SpectrogramIntervals {
                 prefix + SpectrogramTime.clock(t[0]), suffix + SpectrogramTime.clock(t[1]))
                 : activity.getString(R.string.water_date_missing) + " 1–" + source.total;
         sheet.note((clock && sameDay ? date + " · " : "") + bounds);
-        Boundary lo = new Boundary(sheet, R.string.water_from, clock, !sameDay, t[2], from);
-        Boundary hi = new Boundary(sheet, R.string.water_to, clock, !sameDay, t[3], to);
+        Boundary lo = new Boundary(sheet, R.string.water_from, clock, !sameDay, t, bounds, from);
+        Boundary hi = new Boundary(sheet, R.string.water_to, clock, !sameDay, t, bounds, to);
         TextView status = sheet.note("");
         Runnable refresh = () -> {
             status.setText("");

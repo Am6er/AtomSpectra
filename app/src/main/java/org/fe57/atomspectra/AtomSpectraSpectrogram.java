@@ -413,6 +413,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     private boolean repeatProbe;
 
     private void showProbe(AtomSpectraSpectrogramView plot, AtomSpectraSpectrogramView.SelectionBound row, int column) {
+        if (plot.holdingDifference()) return;
         AtomSpectraSpectrogramData.Snapshot page = plot.getSnapshot();
         SpectrogramProbe reading = plot.inspectPoint(row, column);
         View bar = findViewById(R.id.probeBar), controls = findViewById(R.id.spgControlPanel);
@@ -1183,8 +1184,15 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         return new java.text.DecimalFormat("0.##").format(value);
     }
 
-    private Double energyInput(EditText field) {
+    private static String energyFieldText(double value) {
+        return java.math.BigDecimal.valueOf(value).setScale(2, java.math.RoundingMode.HALF_UP)
+                .stripTrailingZeros().toPlainString();
+    }
+
+    private Double energyInput(EditText field, double original) {
         field.setError(null);
+        // Rounding is for display only. Preserve each unedited channel boundary.
+        if (energyFieldText(original).contentEquals(field.getText())) return original;
         try {
             double value = SpectrogramDialogs.decimal(field);
             if (!Double.isNaN(value) && !Double.isInfinite(value)) return value;
@@ -1204,10 +1212,9 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         double[] calibration = plot.visibleCalibration();
         if (request != null && !java.util.Arrays.equals(request.calibration, calibration))
             request = state.energyRequest = null;
-        EditText lo = sheet.field(R.string.water_low,
-                SpectrogramDialogs.editableNumber(request == null ? min : request.low), type);
-        EditText hi = sheet.field(R.string.water_high,
-                SpectrogramDialogs.editableNumber(request == null ? max : request.high), type);
+        double low = request == null ? min : request.low, high = request == null ? max : request.high;
+        EditText lo = sheet.field(R.string.water_low, energyFieldText(low), type);
+        EditText hi = sheet.field(R.string.water_high, energyFieldText(high), type);
         if (request != null && (Math.abs(request.low - min) >= .005 || Math.abs(request.high - max) >= .005))
             sheet.note(getString(R.string.energy_actual, energyText(min), energyText(max)));
         TextView error = sheet.note("");
@@ -1217,7 +1224,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         sheet.action(R.string.water_all_energy, () -> { sheet.dismiss(); fitAllChannels(); });
         sheet.accept(android.R.string.ok, () -> {
             error.setVisibility(View.GONE);
-            Double left = energyInput(lo), right = energyInput(hi);
+            Double left = energyInput(lo, low), right = energyInput(hi, high);
             if (left == null || right == null) {
                 (left == null ? lo : hi).requestFocus();
                 return;

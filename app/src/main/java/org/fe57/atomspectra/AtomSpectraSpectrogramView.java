@@ -346,7 +346,18 @@ public class AtomSpectraSpectrogramView extends View {
     void previewVisibilityChanged(boolean show) {
         stopMotion();
         fitSelectionOnLayout = show;
-        if (show) previewCenter = captureViewportCenterAnchor();
+        // The middle of an even interval lies on a row boundary. Rounding
+        // through pixels can move that boundary to the previous row.
+        if ((show || previewCenter == null) && drawableWindow && intervalLines() > 0
+                && boundViewState.pinchBin == 0)
+            previewCenter = nearestAnchor(firstLine + intervalLines() / 2);
+        else if (show) previewCenter = captureViewportCenterAnchor();
+    }
+
+    void discardPreviewPosition() {
+        previewCenter = null;
+        fitSelectionOnLayout = false;
+        selectionLines = 0;
     }
 
     int linePixels() { return Math.max(1, lineHeight); }
@@ -1544,7 +1555,7 @@ public class AtomSpectraSpectrogramView extends View {
                 if (action == MotionEvent.ACTION_UP && stateChangedListener != null && isTapRelease(event)) {
                     if (chartGesture) {
                         SelectionBound row = rowAt(downY);
-                        if (row != null) ratePlot.inspect(downX, downY, event.getEventTime() - downTime
+                        if (row != null && !holdingDifference()) ratePlot.inspect(downX, downY, event.getEventTime() - downTime
                                         >= android.view.ViewConfiguration.getLongPressTimeout(),
                                 displayFrame, virtualRowsMeta[virtualIndex(row)], row, sliceTime(snapshot.globalRow(row), true));
                     } else if (downX < TIME_AXIS_WIDTH_PX && downY < spectrogramPlotBottomYpx(getHeight())) {
@@ -2021,6 +2032,15 @@ public class AtomSpectraSpectrogramView extends View {
         syncSelectionToViewState();
         pinHandles();
 
+        // The old baseline is already detached. Keep only the last painted frame
+        // on the same grid until its replacement arrives, with the new handles.
+        if (!reset && !pageChanged && !regroup && !layoutChanged && holdingDifference()
+                && displayFrame.hideLast == viewState.hideLast && pageCenter == null && point == null
+                && !pinToBottom) {
+            updateViewport();
+            invalidate();
+            return;
+        }
         SpectrogramFrame frame = snapshot.frame(channelBinning, spectrumBinning);
         // Frame identity fixes all segment rows, devices and calibrations. Gap
         // heights depend only on those, compactGaps and this view's fixed metrics.
@@ -2127,6 +2147,12 @@ public class AtomSpectraSpectrogramView extends View {
     // Rebinning only columns of this same snapshot preserves all row indices,
     // timestamps, gaps, slice bounds and the current colour scale.
     void applyChannelFrame(SpectrogramFrame frame, boolean fit) {
+        if (displayFrame != null && displayFrame.projection != frame.projection) {
+            // A replacement baseline can still be loading. The installed frame
+            // needs its own palette and limits, not the held frame's signed LUT.
+            renderSpectrogram(snapshot, boundViewState, false);
+            return;
+        }
         zoomFade.commit();
         ratePlot.clearPoint();
         maximumKnown = false;
@@ -2142,13 +2168,18 @@ public class AtomSpectraSpectrogramView extends View {
         invalidate();
     }
 
+    boolean holdingDifference() {
+        return displayFrame != null && displayFrame.projection.difference()
+                && boundViewState.wantDifference && !boundViewState.projection.difference();
+    }
+
     double colorLow() { return minValue; }
     double colorHigh() { return maxValue; }
 
     /** Apply a contrast or palette edit without rebuilding the source frame. */
     void refreshColors() {
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
-        if (boundViewState == null) return;
+        if (boundViewState == null || holdingDifference()) return;
         scale = state.scale;
         palette = state.palette;
         spectrogramMaxCps = state.colorCeiling;

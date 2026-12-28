@@ -139,6 +139,7 @@ adb devices -l
 | P1 | Смена пальцев на неподвижном ползунке сохраняет автоматический диапазон | SpectrogramEndToEndTest.replacingAStationaryColorHandleFingerCannotTurnOffAutomaticRange |
 | P1 | Ползунок шкалы учитывает точку отпускания без промежуточных событий | SpectrogramEndToEndTest.colorLimitUsesTheReleasePointWithoutIntermediateMoves |
 | P1 | Поворот во время изменения шкалы возвращает черновик до начала движения ползунка | SpectrogramEndToEndTest.rotationDuringColorDragKeepsTheDraftThatPrecededTheTouch |
+| P1 | Диалог энергии округляет значения до сотых, подтверждение и правка одного поля сохраняют точность нетронутых границ | SpectrogramEndToEndTest.roundedEnergyFieldsKeepUntouchedBoundsExact |
 | P1 | Вставка энергии с десятичной запятой сохраняет исходные границы и видимые каналы при повороте | SpectrogramEndToEndTest.decimalCommaInEnergyRangeKeepsTheRequestedChannelsAfterRotation |
 | P1 | Дробные пределы осей среднего и пикового счёта принимают запятую, переживают пересоздание и не влияют друг на друга | SpectrogramEndToEndTest.decimalCommaInRateAxisPersistsExactLimitsWithoutChangingTheOtherTrace |
 | P1 | Полоса от −0,5 до 3,25 кэВ после вставки и пересоздания включает только каналы 0, 1 и 2 | SpectrogramEndToEndTest.decimalCommaInBandIncludesOnlyOriginalChannelsBetweenTheEnteredEnergies |
@@ -158,7 +159,7 @@ adb devices -l
 | P1 | Каждое неверное поле пределов цвета отмечается отдельно. При округлении разных значений до одного float шкала не сохраняется | SpectrogramEndToEndTest.colorLimitsMarkOnlyInvalidFieldsAndRejectValuesThatCollapseAtFloatPrecision |
 | P1 | Для нулевой записи допустима исходная шкала с совпадающими границами, обратный диапазон отклоняется | SpectrogramEndToEndTest.flatZeroRecordingAcceptsOriginalScaleAndRejectsAnInvertedDraft |
 | P1 | Для знаковой шкалы проверяется порядок пределов. Возврат к сигналу восстанавливает его собственную ручную шкалу | SpectrogramEndToEndTest.signedColorScaleKeepsOnlyUpperErrorAndRestoresManualSignalRange |
-| P1 | После замены и скрытия фона запоздавший расчёт разности не возвращает проекцию, экспорт содержит выбранный сигнал | SpectrogramEndToEndTest.pendingDifferenceFollowsReplacedBackgroundAndNeverRevivesAfterHide |
+| P1 | При замене фона карта и шкала не мигают, при смене сетки шкала соответствует данным. После скрытия фона запоздавший расчёт не возвращает разность, экспорт содержит выбранный сигнал | SpectrogramEndToEndTest.pendingDifferenceFollowsReplacedBackgroundAndNeverRevivesAfterHide |
 | P1 | URI файла с именем хоста не раскрывает одноимённую локальную папку. Выборщик открывает запись устройства и сохраняет настройку | SpectrogramEndToEndTest.fileUriWithHostCannotRedirectPickerToALocalPath |
 | P1 | После перехода к другой калибровке редактор показывает действительные границы. Диапазон 2000–2200 кэВ принимается только на второй шкале | SpectrogramEndToEndTest.timeWindowAcrossCalibrationChangeDropsOldEnergyRequest |
 | P1 | Редактор отмечает каждый канал вне диапазона в соответствующем поле, после исправления пересчитывает график и возвращает полный диапазон | SpectrogramEndToEndTest.bandEditorMarksEachInvalidChannelAndAppliesOnlyCorrectedLimits |
@@ -199,7 +200,7 @@ adb devices -l
 | P1 | Сортировка, предпросмотр и ручной порядок нескольких записей | SpectrogramEndToEndTest.sortAndPreviewPreserveManualOrderAcrossCancelAndRotation |
 | P1 | Интервал записи и видимость фона в быстром меню | SpectrogramEndToEndTest.quickRecordingIntervalAndBackgroundToggleSurviveRecreation |
 | P1 | Настройки записи, кэш и возвращение к открытому файлу | SpectrogramEndToEndTest.recordingSettingsRoundTripThroughTheMenuAndKeepTheArchive |
-| P1 | Выбор времени на границе года с поворотом обоих диалогов | SpectrogramEndToEndTest.midnightSelectionRetainsDateAndTimePickersAcrossRotation |
+| P1 | Выбор времени на границе года с проверкой при смене даты и поворотом обоих диалогов | SpectrogramEndToEndTest.midnightSelectionRetainsDateAndTimePickersAcrossRotation |
 | P1 | Ручная группировка времени, масштаб, сброс и точный экспорт | SpectrogramEndToEndTest.timeMenuZoomDetailAndResetPreserveExactExportAcrossRotation |
 | P1 | Ручная группировка каналов, подгонка и информация о файле | SpectrogramEndToEndTest.manualChannelGroupingThenFitKeepsTheOpenedRecording |
 | P1 | Ограничение энергии и сброс после пересоздания экрана | SpectrogramEndToEndTest.invalidEnergyThenPreciseBoundsAndResetAcrossRecreation |
@@ -239,6 +240,8 @@ adb devices -l
 | P1 | Последний выбор группировки 2 → 3 → 2 отменяет ожидающий кадр для трёх каналов и сохраняет настройку после пересоздания | SpectrogramEndToEndTest.reselectingCurrentChannelGroupSupersedesPendingChange |
 | P1 | При потере файла во время подгонки остаются текущая страница и выделение. После восстановления файла работают повторная подгонка и экспорт | SpectrogramEndToEndTest.failedOverviewKeepsTheLastPageAndRetryRestoresRawRows |
 | P1 | Смена масштаба при загрузке страницы и перехват ожидающей подгонки прокруткой одним пальцем | SpectrogramZoomTest.offCenterPinchKeepsSourceRowWhileWaitingForWiderPage |
+| P1 | Выбор времени через часы снимает ошибку исправленного поля до ОК, сохраняет ошибку другой границы и оставляет интервал без изменений до подтверждения | SpectrogramEndToEndTest.timePickerRevalidatesOnlyTheEditedBoundaryBeforeApply |
+| P1 | Закрытие превью сохраняет выбранное в диалоге окно вне среза для чётного и нечётного числа строк, границы среза остаются прежними | SpectrogramEndToEndTest.closingPreviewKeepsNewViewIntervalOutsideSlice |
 | P1 | Границы видимого интервала, повтор после недоступности файла и прокрутка ровно на семь строк в обе стороны без сдвига среза | SpectrogramEndToEndTest.visibleIntervalRetriesReadFailureAndDragsByExactRows |
 | P1 | Переход из неполной последней группы к исходным строкам с проверкой границ группы и сохранением среза | SpectrogramEndToEndTest.partialGroupDetailOpensTheFirstRawRowWithoutLosingSelection |
 | P1 | После уменьшения высоты окна и отмены прокрутки новый файл появляется выше видимой области без сдвига списка. Ранее отмеченная запись открывается с исходными данными | SpectrogramEndToEndTest.shortPickerPreservesScrolledRowAndCheckedFileWhenANewNameSortsAboveIt |
