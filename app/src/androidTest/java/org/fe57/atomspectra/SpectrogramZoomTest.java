@@ -1108,6 +1108,105 @@ public class SpectrogramZoomTest {
         }
     }
 
+    // Capture only the rate strokes. The hardware flag is assigned after
+    // Canvas has initialized its native backing for the other draw calls.
+    private static final class RateStrokes extends Canvas {
+        final Bitmap image = Bitmap.createBitmap(640, 2000, Bitmap.Config.ARGB_8888);
+        final Canvas result = new Canvas(image);
+        final Bitmap[] layers = new Bitmap[2];
+        final boolean hardware;
+        int count, paths;
+
+        RateStrokes(boolean hardware) { this.hardware = hardware; }
+
+        @Override public boolean isHardwareAccelerated() { return hardware; }
+
+        @Override public void drawPath(android.graphics.Path path, Paint p) {
+            if (p.getStyle() == Paint.Style.STROKE) {
+                paths++;
+                result.drawPath(path, p);
+            }
+        }
+
+        @Override public void drawBitmap(Bitmap b, float x, float y, Paint p) {
+            assertTrue(b.getWidth() <= 64);
+            if (layers[count] == null) layers[count] = b;
+            else assertSame(layers[count], b);
+            count++;
+            result.drawBitmap(b, x, y, p);
+        }
+
+        void capture(View plot) {
+            count = paths = 0;
+            image.eraseColor(0);
+            plot.draw(this);
+        }
+    }
+
+    @Test public void compressingShortRecordingReusesExactRateStrokesAcrossPause() throws Exception {
+        AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+        File first = SpectrogramStorage.newRecording(app), last = SpectrogramStorage.newRecording(app);
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        int mask = state.chartMask;
+        boolean fromZero = state.chartsFromZero;
+        SpectrogramEventFrame.RateAxis mean = state.meanAxis, peak = state.peakAxis;
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        int memory = prefs.getInt(SpectrogramMemory.KEY, -1);
+        try {
+            prefs.edit().putInt(SpectrogramMemory.KEY, 0).apply();
+            SpectrogramMemory.reset();
+            SpectrogramMemory.configure(app);
+            for (int part = 0; part < 2; part++) {
+                data.startPart(app, new Spectrum(128), Uri.fromFile(part == 0 ? first : last),
+                        "live", part == 0 ? null : data.getRecordingId());
+                long[] row = new long[128];
+                for (int i = 1; i <= 150; i++) {
+                    row[0] = 100 + i % 5;
+                    data.addDelta(row, 1, (part * 210 + i) * 1000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+                }
+            }
+            AtomSpectraSpectrogramData.Snapshot page = data.takeSnapshot();
+            state.onNewRecording(data.getRecordingId(), data.archive());
+            state.chartMask = SpectrogramChartsView.RATES;
+            state.chartsFromZero = true;
+            state.autoScroll = state.fitTime = false;
+            state.sbin = 1;
+            state.setSelection(page.atRow(0), page.atRow(0), page.atRow(0), page.atRow(0));
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                plot.layout(0, 0, 640, 2000);
+                plot.renderSpectrogram(page, state, false);
+                RateStrokes reference = new RateStrokes(false), projected = new RateStrokes(true);
+                for (float span : new float[]{.14f, .08f, .06f}) {
+                    if (span == .06f) SpectrogramMemory.trim();
+                    pinch(plot, false, false, span, () -> {
+                        reference.capture(plot);
+                        projected.capture(plot);
+                        assertEquals(2, reference.paths);
+                        assertEquals(span == .06f ? 0 : 2, projected.count);
+                        assertEquals(2, projected.count + projected.paths);
+                        assertNotSame(projected.layers[0], projected.layers[1]);
+                        assertTrue("Both curves and their gap must match the original paths",
+                                reference.image.sameAs(projected.image));
+                    }, () -> {});
+                }
+            });
+        } finally {
+            data.clear();
+            first.delete();
+            last.delete();
+            state.onNewRecording("");
+            state.chartMask = mask;
+            state.chartsFromZero = fromZero;
+            state.meanAxis = mean;
+            state.peakAxis = peak;
+            if (memory < 0) prefs.edit().remove(SpectrogramMemory.KEY).apply();
+            else prefs.edit().putInt(SpectrogramMemory.KEY, memory).apply();
+            SpectrogramMemory.reset();
+            SpectrogramMemory.configure(app);
+        }
+    }
+
     @Test public void stretchedRowsKeepPauseLabelsAtNativeHeightAndTapsAligned() {
         AtomSpectraSpectrogramData.Snapshot page = pausedData(12, 12, 12).takeSnapshot();
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;

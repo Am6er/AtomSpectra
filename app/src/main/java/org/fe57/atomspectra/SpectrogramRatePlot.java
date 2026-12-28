@@ -1,10 +1,12 @@
 package org.fe57.atomspectra;
 
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RectF;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 
@@ -21,6 +23,8 @@ final class SpectrogramRatePlot {
     final SpectrogramChartsView charts;
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path line = new Path(), fill = new Path();
+    private final RectF strokeBounds = new RectF();
+    private final StrokeStrip[] strips = new StrokeStrip[2];
     private final DashPathEffect dash;
     private final float d;
     private final String[] titles, units;
@@ -324,7 +328,7 @@ final class SpectrogramRatePlot {
             pen.setStyle(Paint.Style.STROKE);
             pen.setStrokeWidth(1.35f*d);
             pen.setStrokeJoin(Paint.Join.ROUND);
-            c.drawPath(line, pen);
+            drawStroke(c, j, height, step, to - from);
             pen.setStyle(Paint.Style.FILL);
             c.restore();
         }
@@ -347,6 +351,44 @@ final class SpectrogramRatePlot {
         else pen.setColor(0x352f5967);
         c.drawLine(left,y,plot.getWidth(),y,pen);
         pen.setPathEffect(null);
+    }
+
+    // A dense, almost vertical path can be much more expensive to stroke on
+    // the GPU than the entire heatmap. Rasterize only its narrow footprint
+    // during compression. Keep the original subpaths, joins and antialiasing.
+    private void drawStroke(Canvas canvas, int lane, int height, float step, int rows) {
+        if (step < plot.linePixels() && rows >= 64 && canvas.isHardwareAccelerated()
+                && height > 0 && height <= 4096 && SpectrogramMemory.profile() != 2) {
+            line.computeBounds(strokeBounds, true);
+            float margin = pen.getStrokeWidth() / 2 + 1;
+            int x = (int) Math.floor(strokeBounds.left - margin);
+            if (strokeBounds.right + margin <= x + StrokeStrip.WIDTH) {
+                // Both bitmaps can be referenced by the same hardware display list.
+                StrokeStrip strip = strips[lane];
+                if (strip == null || strip.bitmap.getHeight() < height)
+                    strips[lane] = strip = new StrokeStrip(height);
+                strip.bitmap.eraseColor(0);
+                strip.canvas.save();
+                strip.canvas.translate(-x, -top);
+                strip.canvas.drawPath(line, pen);
+                strip.canvas.restore();
+                canvas.drawBitmap(strip.bitmap, x, top, null);
+                return;
+            }
+        }
+        canvas.drawPath(line, pen);
+    }
+
+    private static final class StrokeStrip {
+        static final int WIDTH = 64;
+        final Bitmap bitmap;
+        final Canvas canvas;
+
+        StrokeStrip(int height) {
+            bitmap = Bitmap.createBitmap(WIDTH, height, Bitmap.Config.ARGB_8888);
+            bitmap.setDensity(Bitmap.DENSITY_NONE);
+            canvas = new Canvas(bitmap);
+        }
     }
 
     void drawProbe(Canvas c) {

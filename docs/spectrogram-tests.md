@@ -319,6 +319,7 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | 195a6be | При увеличении длинной живой записи остаётся одна исходная строка в группе, её высота растёт с сохранением фокуса | SpectrogramZoomTest.longLivePinchStretchesRawRowsAtTheTail |
 | 195a6be, 7196e46 | На короткой записи сжатие возвращает обычную высоту и затем увеличивает группировку. Обратный жест раскрывает группы до ×1 | SpectrogramZoomTest.shortLivePinchGroupsOnlyAfterReturningToNativePitch |
 | 7196e46 | Ручная группировка раскрывается до ×1 с сохранением опорной строки. Дальнейший жест увеличивает высоту исходных строк | SpectrogramZoomTest.manualGroupingLeavesRoomForIncomingRowsAtNativePitch |
+| 371b5dd | Сжатие 300 строк с паузой повторно использует две узкие полосы боковых графиков с попиксельным совпадением контуров и разрыва | SpectrogramZoomTest.compressingShortRecordingReusesExactRateStrokesAcrossPause |
 | 7196e46 | При растяжении обе полосы пауз сохраняют высоту, касание и отрисовка соответствуют исходным строкам | SpectrogramZoomTest.stretchedRowsKeepPauseLabelsAtNativeHeightAndTapsAligned |
 | 7196e46 | Жест на паузе сохраняет её положение, при перерисовке и добавлении строки нет скачка | SpectrogramZoomTest.livePinchOnPauseKeepsBothEdgesThroughRepaint |
 | 195a6be | После растяжения до загрузки ×1 и обратного жеста на готовой странице видны все 300 строк и часть следующей. Дальнейшее сжатие группирует строки попарно | SpectrogramEndToEndTest.reverseAfterPendingSpreadRestoresEvenAPartialBottomLine |
