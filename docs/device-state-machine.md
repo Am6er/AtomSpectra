@@ -239,6 +239,13 @@ once per episode and recovered once on the collecting status event, including
 after a busy handshake. Disconnect, readiness and terminal connect errors end
 the latch. There is no persistent recovered status.
 
+An eligible silent recovery does not suspend recording or close the current
+spectrogram part. Data received during the recovery handshake is ignored until
+collecting is confirmed. The next accepted snapshot must still pass the normal
+device identity, calibration, counter and acquisition-time continuity checks.
+An identical snapshot adds no counts. A reset or a different device cannot
+contribute a delta to the previous part.
+
 While the state is `RECOVERING` the service refuses Start, Stop, Clear all and
 Reset counts with a toast; the sources reject commands in that state as well.
 Stop is refused too, so the cancel-by-Stop path above is unreachable from the UI:
@@ -575,12 +582,17 @@ spectrogram worker. A silent transport return retains the screen and does not
 emit READY. A return to idle follows DISCONNECTED then READY. Neither event
 alone proves counter continuity.
 
-After a connection interruption the recorder compares the first returned
-snapshot with the last accepted snapshot. An identical counter, time,
-calibration and device identity permits continuation. Otherwise the old part
-is closed and a linked part starts with a new baseline. No delta spans the
-unverified interval. A failed local write stops the file recorder independently
-of device acquisition.
+During silent recovery the recorder retains its last accepted snapshot and
+continues the same ASWF when the returned device, calibration, counters and
+acquisition time remain continuous. Monotonic growth is included in the next
+delta. An identical snapshot adds no counts. A reset or device change closes
+the old part before a new baseline is established.
+
+A real recording suspension closes the old part and preserves its last
+accepted tail. The next snapshot starts a linked part with a new baseline and
+an explicit gap, even if its counters and time are identical to the last
+snapshot. A failed local write stops the file recorder independently of device
+acquisition.
 
 The recorder snapshots the working directory for each new part. A writable
 local path, local file URI or the primary volume of the system external

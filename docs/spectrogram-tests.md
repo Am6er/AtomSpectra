@@ -171,7 +171,10 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | 6713cab | Дедупликация URI и сохранение открытой копии до закрытия | SpectrogramStorageTest.sameDocumentThroughParentAndChildTreesKeepsOneSelection, SpectrogramStorageTest.activeModelKeepsVerifiedFileUntilClosed |
 | 7adefe6, 124311a | Сброс времени и счётчиков, перевод часов назад и сбой последнего кадра | SpectrogramRecorderTest.checksCounterAndTimeResets, SpectrogramDeviceTest.clockRollbackSplitsWithoutDroppingCounts, SpectrogramDeviceTest.invalidFrameStillFlushesLastAcceptedInterval |
 | 7adefe6, 124311a | Занятый писатель, превышение дельты и нехватка места сохраняют пригодные данные | SpectrogramDeviceTest.slowWriterMergesOnlyContinuousFramesAndKeepsLocalFile, SpectrogramDeviceTest.rejectedTailPublishesCompletedPrefixAndReportsOnce, SpectrogramDeviceTest.oversizedDeltaClosesPreviousRowsAndStopsGeneration, SpectrogramHistoryTest.reserveStopsBeforeUnsafeRowAndClosesVerifiedPrefix |
-| 60bd9a0, f43bafe | Восстановление процесса и продолжение на копии с проверкой прибора, шкалы и базы | SpectrogramRecoveryTest.resumeRequiresExactDeviceCalibrationAndCounters, SpectrogramHistoryTest.processRecovery, SpectrogramHistoryTest.lossBreaksContinuityButNotSeriesAndIdenticalCountersResume, SpectrogramHistoryTest.resumeOnCopyKeepsOriginalAndUsesOneBaseline |
+| 60bd9a0, f43bafe | Восстановление процесса и продолжение на копии с проверкой прибора, шкалы и базы | SpectrogramRecoveryTest.resumeRequiresExactDeviceCalibrationAndCounters, SpectrogramHistoryTest.processRecovery, SpectrogramHistoryTest.resumeOnCopyKeepsOriginalAndUsesOneBaseline |
+| 7196e46 | Приостановка разделяет части одной серии даже при совпадающих счётчиках. Завершение без возврата сохраняет хвост без пустой части | SpectrogramHistoryTest.actualSuspensionAlwaysStartsLinkedPartEvenForIdenticalCounters, SpectrogramHistoryTest.shutdownAfterSuspensionFlushesAcceptedTailWithoutEmptyPart |
+| 7196e46 | После краткого обрыва прирост учитывается один раз, повторный снимок не дублирует данные. При сбросе счётчиков новая часть начинается со своей базы | SpectrogramSessionTest.silentRecoveryWithGrowingCountersKeepsOneFileAndEveryDelta, SpectrogramSessionTest.silentRecoveryWithResetStartsNewBaseline |
+| 7196e46 | Три кратких обрыва USB при прямой записи дают один завершённый ASWF с точным временем и счётом | SpectrogramSessionTest.repeatedUsbRecoveryKeepsSingleDirectRecording |
 | 124311a | Общее имя драйвера USB не идентифицирует прибор, явное принятие разрешает продолжение | SpectrogramBandTest.usbDriverCannotIdentifyASpecificInstrument, SpectrogramSessionTest.explicitAcceptanceAdoptsUnidentifiedCollector |
 | f43bafe | Интервал и маркер на панели записи | SpectrogramScreenTest.recordingFooterSeparatesRowsIntervalAndMarker |
 
@@ -314,12 +317,15 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | 195a6be | После выбора ×16 в меню можно развести пальцы до ×8 и свести обратно до ×16 | SpectrogramEndToEndTest.manualCoarseGroupingIsReachableAgainWithFingers |
 | 195a6be | При сжатии от ×750 000 группировка ограничивается миллионом строк, в меню показан тот же предел | SpectrogramEndToEndTest.pinchAndMenuShareTheMillionRowLimit |
 | 195a6be | При увеличении длинной живой записи остаётся одна исходная строка в группе, её высота растёт с сохранением фокуса | SpectrogramZoomTest.longLivePinchStretchesRawRowsAtTheTail |
-| 195a6be | На короткой живой записи первый обратный жест восстанавливает обычную высоту строк, следующий увеличивает группировку | SpectrogramZoomTest.shortLivePinchGroupsOnlyAfterReturningToNativePitch |
+| 195a6be, 7196e46 | На короткой записи сжатие возвращает обычную высоту и затем увеличивает группировку. Обратный жест раскрывает группы до ×1 | SpectrogramZoomTest.shortLivePinchGroupsOnlyAfterReturningToNativePitch |
+| 7196e46 | Ручная группировка раскрывается до ×1 с сохранением опорной строки. Дальнейший жест увеличивает высоту исходных строк | SpectrogramZoomTest.manualGroupingLeavesRoomForIncomingRowsAtNativePitch |
+| 7196e46 | При растяжении обе полосы пауз сохраняют высоту, касание и отрисовка соответствуют исходным строкам | SpectrogramZoomTest.stretchedRowsKeepPauseLabelsAtNativeHeightAndTapsAligned |
+| 7196e46 | Жест на паузе сохраняет её положение, при перерисовке и добавлении строки нет скачка | SpectrogramZoomTest.livePinchOnPauseKeepsBothEdgesThroughRepaint |
 | 195a6be | После растяжения до загрузки ×1 и обратного жеста на готовой странице видны все 300 строк и часть следующей. Дальнейшее сжатие группирует строки попарно | SpectrogramEndToEndTest.reverseAfterPendingSpreadRestoresEvenAPartialBottomLine |
 | 195a6be | При нажатии на палитру, шкалу, значения ячеек и разовую подгонку нет сплошной жёлтой заливки. Выбранная палитра применяется | SpectrogramEndToEndTest.pressedDisplayChoicesDoNotFlashYellowBehindText |
 | 195a6be | Третий щипок до загрузки страницы ×1 увеличивает высоту строк уже в предпросмотре. После загрузки сохраняются ×1 и цветовая шкала | SpectrogramNavigationTest.openFittedZoomAndReachPartialLastGroup |
 | 195a6be | Точная страница ×1 приходит между движением и отпусканием пальцев. Строка под пальцами и высота сохраняются | SpectrogramEndToEndTest.rawPageArrivingDuringSpreadKeepsThePivotAndRowHeight |
-| 195a6be | Растяжение до готовности ×1 во второй части записи учитывает полосу паузы | SpectrogramEndToEndTest.pendingRawSpreadInSecondPartSkipsPauseBand |
+| 195a6be, 7196e46 | При растяжении до готовности ×1 во второй части записи компактная пауза сохраняет обычную высоту | SpectrogramEndToEndTest.pendingRawSpreadInSecondPartSkipsPauseBand |
 
 ## P0. Запись, продолжение и восстановление
 

@@ -563,12 +563,76 @@ public class SpectrogramZoomTest {
                     assertEquals(plot.probeY(0), plot.probeY(1), 0);
                     assertEquals(120, plot.getSnapshot().totalRows());
                     assertEquals(119, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    pinch(plot, false, true, .06f, .18f, focus, () -> {}, () -> {});
+                    assertEquals("Undo grouping before enlarging pixels", 1, state.sbin);
+                    assertEquals(pitch, plot.probeY(pivot + 1) - plot.probeY(pivot), .01f);
+                    assertEquals(0, state.intervalLines);
                 });
             }
         } finally {
             model.clear();
             file.delete();
             state.onNewRecording("");
+            state.setSbin(previous, prefs);
+        }
+    }
+
+    @Test public void livePinchOnPauseKeepsBothEdgesThroughRepaint() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        int previous = state.sbin;
+        boolean compact = state.compactGaps;
+        File first = SpectrogramStorage.newRecording(app), last = SpectrogramStorage.newRecording(app);
+        model.clear();
+        try {
+            for (int part = 0; part < 2; part++) {
+                model.startPart(app, new Spectrum(128), Uri.fromFile(part == 0 ? first : last),
+                        "live", part == 0 ? null : model.getRecordingId());
+                for (int i = 1; i <= 18; i++)
+                    model.addDelta(new long[128], 1, (part * 23 + i) * 1000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+            }
+            state.onNewRecording(model.getRecordingId(), model.archive());
+            state.setSbin(1, prefs);
+            state.compactGaps = false;
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    int pitch = plot.linePixels();
+                    int chrome = plot.getHeight() - plot.spectrogramPlotHeightPx(plot.getHeight());
+                    plot.layout(0, 0, plot.getWidth(), chrome + 110 * pitch);
+                    float middle = (plot.probeY(17) + plot.probeY(18)) / 2;
+                    float gap = plot.probeY(18) - plot.probeY(17) - pitch;
+                    assertTrue(gap > pitch);
+                    assertNull(plot.rowAt(middle));
+                    float focus = middle / plot.getHeight();
+                    float wide = .08f + testDp(28) * .5f / plot.getHeight();
+                    pinch(plot, false, true, .04f, wide, focus, () -> {
+                        assertEquals(middle, (projectedY(plot, 17) + projectedY(plot, 18)) / 2, 1);
+                    }, () -> {});
+                    assertEquals(middle, (plot.probeY(17) + plot.probeY(18)) / 2, 1);
+                    assertEquals(gap + 2 * pitch, plot.probeY(18) - plot.probeY(17), 1);
+                    assertEquals(18, plot.getSnapshot().globalRow(plot.rowAt(plot.probeY(18))));
+                    float translated = (middle + 34 * pitch) / plot.getHeight();
+                    float wider = .10f + testDp(28) * .125f / plot.getHeight();
+                    pinch(plot, false, true, .08f, wider, focus, translated, () -> {}, () -> {});
+                    assertEquals(middle + 34 * pitch, (plot.probeY(17) + plot.probeY(18)) / 2, 1);
+                    float edge = plot.probeY(35);
+                    assertTrue(edge > 0 && state.autoScroll);
+                    a.publishPage(-1, 0);
+                    assertEquals(edge, plot.probeY(35), 1);
+                    model.addDelta(new long[128], 1, 42000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+                    a.publishPage(-1, 0);
+                    assertEquals(edge, plot.probeY(35), 1);
+                    assertTrue(plot.probeY(36) > edge);
+                });
+            }
+        } finally {
+            model.clear();
+            first.delete();
+            last.delete();
+            state.onNewRecording("");
+            state.compactGaps = compact;
             state.setSbin(previous, prefs);
         }
     }
@@ -604,15 +668,20 @@ public class SpectrogramZoomTest {
                     assertEquals(99.5f * pitch, plot.probeY(299), .01f);
                     assertNull(plot.rowAt(100 * pitch));
                     float focus = 48.5f * pitch / plot.getHeight();
-                    Runnable anchored = () -> assertEquals(144, plot.getSnapshot().globalRow(plot.rowAt(48.5f * pitch)));
-                    pinch(plot, false, true, .022f, .068f, focus, () -> {}, anchored);
+                    // The centre of the group 144..146 corresponds to raw row 145.
+                    float wide = .045f + testDp(28) / (float) plot.getHeight();
+                    pinch(plot, false, true, .015f, wide, focus, () -> {}, () -> {});
                     assertTrue(drawnBottom(plot) > 100 * pitch);
-                    assertEquals(3, state.sbin);
-                    pinch(plot, false, false, .022f, .068f, focus, () -> {}, anchored);
+                    assertEquals(1, state.sbin);
+                    assertEquals(145, plot.getSnapshot().globalRow(plot.rowAt(48.5f * pitch)));
+                    assertEquals(pitch, plot.probeY(146) - plot.probeY(145), .01f);
+                    pinch(plot, false, false, .015f, wide, focus, () -> {}, () -> {});
                     assertEquals(100 * pitch, drawnBottom(plot), 1);
                     assertEquals(3, state.sbin);
-                    pinch(plot, false, true, .022f, .068f, focus, () -> {}, anchored);
+                    assertEquals(144, plot.getSnapshot().globalRow(plot.rowAt(48.5f * pitch)));
+                    pinch(plot, false, true, .015f, wide, focus, () -> {}, () -> {});
                     a.applySpectrumBin(3);
+                    a.publishPage(0, 0);
                     assertEquals(100 * pitch, drawnBottom(plot));
                     for (int i = 301; i <= 304; i++) {
                         model.addDelta(row, 5, i * 5000L, new double[]{0, 1}, RowTelemetry.EMPTY);
@@ -636,16 +705,22 @@ public class SpectrogramZoomTest {
                     assertNull(plot.rowAt(.35f * plot.getHeight()));
                     pinch(plot, false, true, () -> assertEquals(bottom, drawnBottom(plot), 1), () -> {});
                     assertEquals(bottom, drawnBottom(plot), 1);
-                    float zoomed = (plot.probeY(597) - plot.probeY(450)) / 49;
+                    assertEquals(1, state.sbin);
+                    assertEquals(pitch, plot.probeY(599) - plot.probeY(598), .01f);
+                    pinch(plot, false, true, () -> assertEquals(bottom, drawnBottom(plot), 1), () -> {});
+                    assertEquals(bottom, drawnBottom(plot), 1);
+                    float zoomed = (plot.probeY(599) - plot.probeY(550)) / 49;
                     assertTrue(zoomed > pitch && zoomed < 3 * pitch);
                     model.addDelta(row, 5, 601 * 5000L, new double[]{0, 1}, RowTelemetry.EMPTY);
                     a.publishPage(-1, 0); // Live append, without an explicit seek to row zero.
-                    assertEquals(zoomed, plot.probeY(600) - plot.probeY(597), 1);
+                    assertEquals(zoomed, plot.probeY(600) - plot.probeY(599), 1);
                     assertEquals(bottom + zoomed, drawnBottom(plot), 1);
                     pinch(plot, false, () -> {}, () -> {});
-                    assertEquals(201 * pitch, plot.probeY(600) - plot.probeY(0) + pitch, 1);
-                    assertEquals(3, state.sbin);
+                    assertEquals(1, state.sbin);
+                    assertEquals(pitch, plot.probeY(600) - plot.probeY(599), 1);
                     a.applySpectrumBin(3);
+                    a.publishPage(0, 0);
+                    assertEquals(201 * pitch, plot.probeY(600) - plot.probeY(0) + pitch, 1);
                     // Finish the last group, then append one row past the bottom.
                     // A negative center follows the normal live update path.
                     plot.layout(0, 0, plot.getWidth(), chrome + 201 * pitch);
@@ -1030,6 +1105,42 @@ public class SpectrogramZoomTest {
             MotionEvent event = MotionEvent.obtain(now, now + i * 16L, actions[i], x, ys[i], 0);
             try { assertTrue(plot.dispatchTouchEvent(event)); }
             finally { event.recycle(); }
+        }
+    }
+
+    @Test public void stretchedRowsKeepPauseLabelsAtNativeHeightAndTapsAligned() {
+        AtomSpectraSpectrogramData.Snapshot page = pausedData(12, 12, 12).takeSnapshot();
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        boolean compact = state.compactGaps;
+        try {
+            state.onNewRecording("");
+            state.autoScroll = state.fitTime = state.compactGaps = false;
+            state.sbin = 1;
+            state.setSelection(page.atRow(0), page.atRow(0), page.atRow(0), page.atRow(0));
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                plot.layout(0, 0, 900, 1200);
+                plot.renderSpectrogram(page, state, false);
+                int nativePitch = plot.linePixels();
+                float gap = plot.probeY(12) - plot.probeY(11) - nativePitch;
+                assertTrue(gap > nativePitch);
+                state.intervalBin = 1;
+                state.intervalLines = 50;
+                plot.renderSpectrogram(page, state, false);
+                float pitch = plot.probeY(1) - plot.probeY(0);
+                assertTrue(pitch > nativePitch);
+                for (int row : new int[]{12, 24}) {
+                    float before = plot.probeY(row - 1), after = plot.probeY(row);
+                    assertEquals("pause height", gap, after - before - pitch, 1);
+                    assertNull(plot.rowAt((before + after) / 2));
+                    assertEquals(row, page.globalRow(plot.rowAt(after)));
+                }
+                assertEquals(35, page.globalRow(plot.rowAt(plot.probeY(35))));
+                assertEquals(36 * pitch + 2 * gap, drawnBottom(plot), 1);
+            });
+        } finally {
+            state.compactGaps = compact;
+            state.onNewRecording("");
         }
     }
 

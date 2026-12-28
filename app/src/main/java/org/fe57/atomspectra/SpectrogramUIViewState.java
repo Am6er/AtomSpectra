@@ -39,9 +39,6 @@ public final class SpectrogramUIViewState {
     EnergyRequest energyRequest;
     // Explicit time windows can be shorter than a screen of ungrouped rows.
     int intervalLines, intervalBin;
-    // A pitch chosen by pinching a short recording can leave empty space.
-    // A time range selected by its endpoints must still allow data-level zoom.
-    boolean shortPitch;
     AtomSpectraSpectrogramView.TimeAnchor fitPoint;
 
     // A cached group can have a different pitch from the nominal pinch scale.
@@ -51,7 +48,6 @@ public final class SpectrogramUIViewState {
         intervalLines = intervalBin = pinchBin = 0;
         pinchOffset = 0;
         fitPoint = null;
-        shortPitch = false;
     }
     public volatile boolean backgroundVisible = true;
     static final String HIDE_LAST = "spg-hide-last-channel";

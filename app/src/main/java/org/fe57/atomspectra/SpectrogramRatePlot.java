@@ -293,7 +293,7 @@ final class SpectrogramRatePlot {
             for (int i=from; i<=to; i++) {
                 double v = i == to ? Double.NaN : values[i-from];
                 boolean valid = Double.isFinite(v);
-                float y = top + (i+.5f)*step - offset;
+                float y = top + plot.timeY(i + .5f) - offset;
                 if (previous >= 0 && (!valid || rows[i].segmentIndex != previous || at(frame,rows[i]).gap)) {
                     line.lineTo(lastX, lastY+step/2);
                     fill.lineTo(lastX, lastY+step/2);

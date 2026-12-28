@@ -1111,7 +1111,6 @@ public class AtomSpectraService extends Service {
                 if (nextStatus == SpectrumSource.STATUS_RECOVERING) {
                     snapshotSource = null;
                     if (!recoveryPending) {
-                        suspendSpectrogram();
                         recoveryStartedAt = SystemClock.elapsedRealtime();
                         AtomSpectraLog.warning(service_context, LogTag.SERVICE,
                                 getStringOrDefaultLocale(R.string.log_device_recovering, active.deviceId()));
@@ -1971,7 +1970,9 @@ public class AtomSpectraService extends Service {
 
     // the integration seam: a cumulative snapshot from the active source drives dose rate, spectrogram and search
     private void onSourceData(Intent intent) {
-        if (!isDeviceConnected() || connectDecisionPending) {
+        // A recovery handshake can still deliver queued data from before the
+        // collecting confirmation. Keep the last accepted snapshot until then.
+        if (!isDeviceConnected() || connectDecisionPending || recoveryPending) {
             return;
         }
         if (!is_recording) {

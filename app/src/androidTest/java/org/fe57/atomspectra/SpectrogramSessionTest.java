@@ -35,6 +35,7 @@ public class SpectrogramSessionTest {
     private AtomSpectraService service;
     private BroadcastReceiver receiver;
     private int starts, stops;
+    private String serial = "0000";
 
     private static class Session extends AtomSpectraService {
         Session(Context app) { attachBaseContext(app); }
@@ -66,7 +67,7 @@ public class SpectrogramSessionTest {
                 new Class[]{SpectrumSource.class}, (proxy, method, args) -> {
                     switch (method.getName()) {
                         case "instanceId": return 17;
-                        case "deviceId": return "0000";
+                        case "deviceId": return serial;
                         case "connectionPhase": return ConnectionPhase.NONE;
                         case "isAppendSource": return false;
                         case "requestStart": starts++; start.countDown(); break;
@@ -329,7 +330,101 @@ public class SpectrogramSessionTest {
         assertNotNull(AtomSpectraService.recordingResumedAt);
         assertEquals(returnedStatus == STATUS_CONNECTED_IDLE ? 1 : 0, starts);
         status(STATUS_CONNECTED_COLLECTING);
-        verifyContinuousFrames();
+        frame(15, 2);
+        frame(24, 3);
+        finishFrames();
+        SpectrogramArchive archive = AtomSpectraSpectrogramData.instance.archive();
+        assertEquals(2, archive.snapshot().size());
+        assertEquals(2, archive.total);
+        try (aswf8.AswfReader first = aswf8.AswfReader.open(archive.snapshot().get(0).file.getPath());
+             aswf8.AswfReader second = aswf8.AswfReader.open(archive.tail().file.getPath())) {
+            assertEquals(5, first.readRow(0).counts[0]);
+            assertEquals(9, second.readRow(0).counts[0]);
+        }
+    }
+
+    @Test public void silentRecoveryWithGrowingCountersKeepsOneFileAndEveryDelta() throws Exception {
+        startFrames();
+        status(STATUS_RECOVERING);
+        status(STATUS_RECOVERING);
+        frame(900, 50);
+        assertEquals(15, foreground.getDataArray()[0]);
+        status(STATUS_CONNECTED_EXECUTING_COMMAND);
+        status(STATUS_CONNECTED_COLLECTING);
+        assertFalse(AtomSpectraService.isRecordingSuspended);
+        assertEquals(0, starts);
+        frame(24, 3);
+        frame(24, 3);
+        frame(30, 4);
+        finishFrames();
+        SpectrogramArchive archive = AtomSpectraSpectrogramData.instance.archive();
+        assertEquals(1, archive.snapshot().size());
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(archive.tail().file.getPath())) {
+            assertEquals(3, reader.rowCount());
+            assertEquals(5, reader.readRow(0).counts[0]);
+            assertEquals(9, reader.readRow(1).counts[0]);
+            assertEquals(6, reader.readRow(2).counts[0]);
+            for (int i = 0; i < 3; i++) assertEquals(1000000, reader.readRow(i).durationUs);
+        }
+    }
+
+    @Test public void repeatedUsbRecoveryKeepsSingleDirectRecording() throws Exception {
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String previousFolder = prefs.getString(key, null);
+        File directory = new File(app.getCacheDir(), "usb-recovery-" + java.util.UUID.randomUUID());
+        assertTrue(directory.mkdir());
+        try {
+            assertTrue(prefs.edit().putString(key, directory.getAbsolutePath()).commit());
+            serial = "AB1234";
+            set("lockedDevice", new AtomSpectraService.LockedDevice(TYPE_SPECTRA_PRO, "usb", "test"));
+            startFrames();
+            for (int i = 1; i <= 3; i++) {
+                status(STATUS_RECOVERING);
+                status(STATUS_CONNECTED_EXECUTING_COMMAND);
+                status(STATUS_CONNECTED_COLLECTING);
+                frame(15 + 8 * i, 2 + 3 * i);
+            }
+            finishFrames();
+            SpectrogramArchive archive = AtomSpectraSpectrogramData.instance.archive();
+            assertEquals(1, archive.snapshot().size());
+            assertEquals(directory.getCanonicalFile(), archive.tail().file.getParentFile().getCanonicalFile());
+            assertArrayEquals(new File[]{archive.tail().file}, directory.listFiles());
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(archive.tail().file.getPath())) {
+                assertTrue(reader.isComplete());
+                assertEquals(4, reader.rowCount());
+                assertEquals(5, reader.readRow(0).counts[0]);
+                for (int i = 1; i <= 3; i++) {
+                    assertEquals(8, reader.readRow(i).counts[0]);
+                    assertEquals(3000000, reader.readRow(i).durationUs);
+                }
+            }
+        } finally {
+            prefs.edit().putString(key, previousFolder).commit();
+            AtomSpectraSpectrogramData.instance.clear();
+            File[] files = directory.listFiles();
+            if (files != null) for (File file : files) file.delete();
+            directory.delete();
+        }
+    }
+
+    @Test public void silentRecoveryWithResetStartsNewBaseline() throws Exception {
+        startFrames();
+        status(STATUS_RECOVERING);
+        status(STATUS_CONNECTED_COLLECTING);
+        frame(1, 1);
+        frame(7, 2);
+        finishFrames();
+        SpectrogramArchive archive = AtomSpectraSpectrogramData.instance.archive();
+        assertEquals(2, archive.snapshot().size());
+        try (aswf8.AswfReader first = aswf8.AswfReader.open(archive.snapshot().get(0).file.getPath());
+             aswf8.AswfReader second = aswf8.AswfReader.open(archive.tail().file.getPath())) {
+            assertEquals(5, first.readRow(0).counts[0]);
+            assertEquals(6, second.readRow(0).counts[0]);
+        }
+        try (SpectrogramReader reader = new SpectrogramReader(archive.tail().file, 8)) {
+            assertTrue(reader.gapBefore());
+        }
     }
 
     @Test public void recoveryKeepsExactBaselineAndRejectsLateSourceAndClear() throws Exception {

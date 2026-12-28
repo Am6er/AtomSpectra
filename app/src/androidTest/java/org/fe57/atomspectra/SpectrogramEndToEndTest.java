@@ -3930,8 +3930,10 @@ public class SpectrogramEndToEndTest {
             screen.onActivity(a -> a.applySpectrumBin(2));
             waitFor("pairs in both parts", () -> plot().getSnapshot().stride() == 2);
             float[] y = new float[1];
+            int[] nativePitch = new int[1];
             screen.onActivity(a -> {
                 AtomSpectraSpectrogramView view = plot();
+                nativePitch[0] = view.linePixels();
                 view.centerOn(view.getSnapshot().atRow(216));
                 assertTrue(view.probeY(199) > 0);
                 y[0] = view.probeY(216) - .25f * view.linePixels();
@@ -3943,7 +3945,7 @@ public class SpectrogramEndToEndTest {
             waitFor("enlarged second part", () -> state.intervalLines == 50 && plot().getSnapshot().stride() == 1);
             screen.onActivity(a -> {
                 assertEquals(216, plot().getSnapshot().globalRow(plot().rowAt(y[0])));
-                assertEquals(2 * plot().linePixels(), plot().probeY(200) - plot().probeY(199), 1);
+                assertEquals(plot().linePixels() + nativePitch[0], plot().probeY(200) - plot().probeY(199), 1);
             });
         });
     }

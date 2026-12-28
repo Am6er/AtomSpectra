@@ -176,7 +176,7 @@ public class SpectrogramHistoryTest {
         prefs.edit().clear().apply();
     }
 
-    @Test public void lossBreaksContinuityButNotSeriesAndIdenticalCountersResume() throws Exception {
+    @Test public void actualSuspensionAlwaysStartsLinkedPartEvenForIdenticalCounters() throws Exception {
         model.clear();
         AtomicReference<Exception> error = new AtomicReference<>();
         SpectrogramRecorder recorder = new SpectrogramRecorder(app, new SpectrogramRecorder.Listener() {
@@ -185,26 +185,60 @@ public class SpectrogramHistoryTest {
             public void updated() {}
             public void failed(Exception e) { error.set(e); }
         });
-        for (int i : new int[]{10, 11, 11, 12, 20, 21}) {
-            if (i == 20) recorder.suspended();
+        int[] frames = {10, 11, 11, 12, 20, 21};
+        for (int index = 0; index < frames.length; index++) {
+            int i = frames[index];
+            if (index == 2 || index == 4) recorder.suspended();
             recorder.frame(frame(i), "history", 1, false, null, Float.NaN, null, SensitivityProfile.NANO8);
-            if (i == 11) recorder.suspended();
         }
         CountDownLatch done = new CountDownLatch(1);
         recorder.shutdown(done::countDown);
         assertTrue(done.await(10, TimeUnit.SECONDS));
         if (error.get() != null) throw error.get();
         List<File> files = SpectrogramCatalog.files(app, model.getRecordingId());
-        // Changed counters after a suspension require a fresh baseline.
+        // Even identical counters cannot make a true suspension a silent recovery.
         assertEquals(3, files.size());
         SpectrogramArchive history = model.archive();
-        assertEquals(2, history.total);
-        assertEquals(2, history.range(0, 1).ranges.size());
+        assertEquals(3, history.total);
+        assertEquals(3, history.range(0, 2).ranges.size());
         model.clear();
         for (File file : files) assertTrue(file.exists());
-        try (SpectrogramReader reader = new SpectrogramReader(files.get(2), 8)) {
-            assertTrue(reader.gapBefore());
+        for (int i = 0; i < files.size(); i++) {
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(files.get(i).getPath())) {
+                assertEquals(1, reader.rowCount());
+                assertEquals(1, reader.readRow(0).counts[0]);
+            }
+            if (i > 0) try (SpectrogramReader reader = new SpectrogramReader(files.get(i), 8)) {
+                assertTrue(reader.gapBefore());
+            }
         }
+    }
+
+    @Test public void shutdownAfterSuspensionFlushesAcceptedTailWithoutEmptyPart() throws Exception {
+        model.clear();
+        AtomicReference<Exception> error = new AtomicReference<>();
+        SpectrogramRecorder recorder = new SpectrogramRecorder(app, new SpectrogramRecorder.Listener() {
+            public void opened() {}
+            public void closed() {}
+            public void updated() {}
+            public void failed(Exception e) { error.set(e); }
+        });
+        recorder.frame(frame(10), "history", 5, false, null, Float.NaN, null, SensitivityProfile.NANO8);
+        recorder.frame(frame(11), "history", 5, false, null, Float.NaN, null, SensitivityProfile.NANO8);
+        recorder.suspended();
+        CountDownLatch done = new CountDownLatch(1);
+        recorder.shutdown(done::countDown);
+        assertTrue(done.await(10, TimeUnit.SECONDS));
+        if (error.get() != null) throw error.get();
+        List<File> files = SpectrogramCatalog.files(app, model.getRecordingId());
+        assertEquals(1, files.size());
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(files.get(0).getPath())) {
+            assertTrue(reader.isComplete());
+            assertEquals(1, reader.rowCount());
+            assertEquals(1, reader.readRow(0).counts[0]);
+            assertEquals(1000000, reader.readRow(0).durationUs);
+        }
+        model.clear();
     }
 
     @Test public void reserveStopsBeforeUnsafeRowAndClosesVerifiedPrefix() throws Exception {

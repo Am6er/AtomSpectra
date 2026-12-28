@@ -27,6 +27,11 @@ adb devices -l
 
 | Приоритет | Маршрут и результат | Тест |
 | --- | --- | --- |
+| P0 | Три кратких потери USB при прямой записи в рабочую папку сохраняют один файл, все импульсы и время накопления | SpectrogramSessionTest.repeatedUsbRecoveryKeepsSingleDirectRecording |
+| P0 | Тихое восстановление не дублирует повторный снимок и сохраняет прирост в том же файле | SpectrogramSessionTest.silentRecoveryWithGrowingCountersKeepsOneFileAndEveryDelta |
+| P0 | После сброса времени и счётчиков в период восстановления следующая часть начинается с новой базы | SpectrogramSessionTest.silentRecoveryWithResetStartsNewBaseline |
+| P0 | После приостановки прибор продолжает сбор без второй команды запуска, запись идёт в новую часть | SpectrogramSessionTest.disconnectedCollectorReturnsWithoutASecondStartOrDoubleCounting |
+| P0 | После приостановки остановленный прибор получает одну команду запуска, предыдущий файл и данные сохраняются | SpectrogramSessionTest.disconnectedIdleDeviceRestartsOnceAndKeepsTheRecordedPrefix |
 | P0 | Полный выход из меню во время записи после подтверждения закрывает экран, завершает запись и снимает уведомление службы без повторного появления | SpectrogramStartupTest.exitCompletelyWhileRecordingRemovesTheServiceNotification |
 | P0 | Повторный запуск во время закрытия записи дожидается новой службы с работающей очередью ввода | SpectrogramStartupTest.immediateRelaunchWaitsForClosingRecorderAndBindsFreshService |
 | P1 | При обновлении недоступный TXT снимается с выбора, оставшийся ASWF можно открыть | SpectrogramMetadataCacheTest.unreadableCheckedTextDoesNotBlockTheRemainingSelection |
@@ -40,7 +45,9 @@ adb devices -l
 | P1 | После выбора ×16 в меню можно развести пальцы до ×8 и свести обратно до ×16 | SpectrogramEndToEndTest.manualCoarseGroupingIsReachableAgainWithFingers |
 | P1 | При сжатии от ×750 000 группировка ограничивается миллионом строк, в меню показан тот же предел | SpectrogramEndToEndTest.pinchAndMenuShareTheMillionRowLimit |
 | P1 | При увеличении длинной живой записи остаётся одна исходная строка в группе, её высота растёт с сохранением фокуса | SpectrogramZoomTest.longLivePinchStretchesRawRowsAtTheTail |
-| P1 | На короткой живой записи первый обратный жест восстанавливает обычную высоту строк, следующий увеличивает группировку | SpectrogramZoomTest.shortLivePinchGroupsOnlyAfterReturningToNativePitch |
+| P1 | На короткой живой записи сжатие возвращает обычную высоту и затем увеличивает группировку. Обратный жест раскрывает группы до ×1 | SpectrogramZoomTest.shortLivePinchGroupsOnlyAfterReturningToNativePitch |
+| P1 | После группировки через меню жест раскрывает исходные строки до растяжения. Новая строка сохраняет масштаб | SpectrogramZoomTest.manualGroupingLeavesRoomForIncomingRowsAtNativePitch |
+| P1 | При зуме с центром на паузе её границы и высота сохраняются при перерисовке и поступлении новых строк | SpectrogramZoomTest.livePinchOnPauseKeepsBothEdgesThroughRepaint |
 | P1 | После растяжения до загрузки ×1 и обратного жеста на готовой странице видны все 300 строк и часть следующей. Дальнейшее сжатие группирует строки попарно | SpectrogramEndToEndTest.reverseAfterPendingSpreadRestoresEvenAPartialBottomLine |
 | P2 | При нажатии на палитру, шкалу, значения ячеек и разовую подгонку нет сплошной жёлтой заливки. Выбранная палитра применяется | SpectrogramEndToEndTest.pressedDisplayChoicesDoNotFlashYellowBehindText |
 | P0 | Отложенная проверка обнаруживает замену файла при открытых настройках. Повтор доступен сразу, обе записи сохраняются и новый спектр открывается | SpectrogramEndToEndTest.delayedCleanupFailureOffersRetryInAlreadyOpenSettingsAndKeepsBothRecordings |

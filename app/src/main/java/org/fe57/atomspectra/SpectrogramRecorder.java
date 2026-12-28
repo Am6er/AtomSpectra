@@ -67,13 +67,13 @@ final class SpectrogramRecorder {
     private File pausedTail;
     private File resumeFile;
     private SpectrogramStorage.ReadLease resumeLease;
-    private boolean interrupted;
+    private boolean suspendedRecording;
     private boolean gapBefore;
 
     synchronized void suspended() {
         tail = null;
         lastSubmitted = null;
-        if (!worker.isShutdown()) enqueue(() -> interrupted = true);
+        if (!worker.isShutdown()) enqueue(() -> suspendedRecording = true);
     }
 
     synchronized void requestResume(File file) {
@@ -258,7 +258,7 @@ final class SpectrogramRecorder {
             pausedTail = pause && !clear && !failed && seriesId != null ? previous : null;
             seriesId = null;
             releaseResume();
-            interrupted = false;
+            suspendedRecording = false;
             gapBefore = false;
             failed = false;
             workerGeneration = nextGeneration;
@@ -309,15 +309,11 @@ final class SpectrogramRecorder {
             throw new InvalidFrame("Invalid device frame");
         for (long value : next.getDataArray())
             if (value < 0) throw new InvalidFrame("Negative device count");
-        if (interrupted) {
-            interrupted = false;
-            // A monotonic counter alone cannot prove that the device did not reset
-            // while disconnected. Only an identical snapshot establishes the baseline.
-            if (base != null && latest != null
-                    && (!java.util.Objects.equals(frame.source, detector)
-                    || Double.compare(latest.spectrum.getSpectrumTime(), next.getSpectrumTime()) != 0
-                    || !Arrays.equals(latest.spectrum.getDataArray(), next.getDataArray())
-                    || !continuous(latest.spectrum, next))) {
+        if (suspendedRecording) {
+            suspendedRecording = false;
+            // A real suspension ends the physical part even when the returned
+            // counters match. Flush the last accepted tail before rebasing.
+            if (base != null && latest != null) {
                 boolean changedDevice = !java.util.Objects.equals(frame.source, detector);
                 closeFile();
                 if (changedDevice) seriesId = null;
