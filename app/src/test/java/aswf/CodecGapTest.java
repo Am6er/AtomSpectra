@@ -1,0 +1,749 @@
+package aswf;
+
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.MappedByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.ReadableByteChannel;
+import java.nio.channels.WritableByteChannel;
+import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
+import java.util.BitSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.CRC32;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import static org.junit.Assert.*;
+
+public class CodecGapTest {
+    @Rule public TemporaryFolder tmp = new TemporaryFolder();
+
+    private static Method method(Class<?> type, String name, Class<?>... args) throws Exception {
+        Method result = type.getDeclaredMethod(name, args);
+        result.setAccessible(true);
+        return result;
+    }
+
+    private static Object invoke(Method method, Object target, Object... args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException error) {
+            throw error.getCause();
+        }
+    }
+
+    private File liveFile(String name) throws Exception {
+        File file = new File(tmp.getRoot(), name);
+        try (AswfWriter.WriterSession writer = AswfWriter.createLive(file.getPath(), 2)) {
+            writer.write(new long[]{1, 2}, 1000000);
+            writer.complete();
+        }
+        return file;
+    }
+
+    // Enumerate physical encodings independently of the reader's arithmetic shortcut.
+    private static BitSet sparseSizes(int channels, int pending) {
+        BitSet sizes = new BitSet();
+        for (int entries = 0; entries <= channels; entries++)
+            for (int wide = 0; wide <= entries + pending; wide++)
+                sizes.set(entries + 4 * wide);
+        return sizes;
+    }
+
+    private static BitSet groupSizes(int channels, int pending) {
+        BitSet sizes = new BitSet();
+        for (int wide = 0; wide <= pending; wide++) sizes.set(pending + 4 * wide);
+        for (int left = channels; left > 0; left -= 64) {
+            int count = Math.min(64, left);
+            BitSet payloads = sparseSizes(count, 0);
+            for (int bits : new int[]{1, 2, 4, 8, 16, 32}) payloads.set((count * bits + 7) / 8);
+            BitSet next = new BitSet();
+            for (int n = sizes.nextSetBit(0); n >= 0; n = sizes.nextSetBit(n + 1))
+                for (int p = payloads.nextSetBit(0); p >= 0; p = payloads.nextSetBit(p + 1))
+                    next.set(n + 1 + p); // one descriptor per group
+            sizes = next;
+        }
+        return sizes;
+    }
+
+    @Test public void directUtilityMethodsAndChannelAccessAreCovered() throws Throwable {
+        new Codec();
+        Method possible = method(Codec.Reader.class, "possibleFieldLength", int.class, int.class);
+        Method sparse = method(Codec.Reader.class, "sparseLength", int.class, int.class, int.class);
+        Method groupSuffix = method(Codec.Reader.class, "possibleGroupSuffix", int.class, int.class, int.class);
+        for (int required : new int[]{0, 4, 20, 36}) {
+            for (int bytes = -4; bytes <= 140; bytes++)
+                assertEquals(bytes == required || bytes - required >= 4, invoke(possible, null, bytes, required));
+        }
+        for (int channels : new int[]{1, 2, 16, 63, 64, 65, 128, 129, 300}) {
+            for (int pending : new int[]{0, 1, 2}) {
+                BitSet groups = groupSizes(channels, pending);
+                BitSet entries = sparseSizes(channels, pending);
+                for (int bytes = -4; bytes <= 400; bytes++) {
+                    String input = bytes + " bytes, " + channels + " channels, " + pending + " pending";
+                    assertEquals(input, bytes >= 0 && groups.get(bytes),
+                            invoke(groupSuffix, null, bytes, channels, pending));
+                    assertEquals(input, bytes >= 0 && entries.get(bytes),
+                            invoke(sparse, null, bytes, channels, pending));
+                }
+            }
+        }
+        assertTrue((Boolean) invoke(possible, null, 4, 4));
+        assertFalse((Boolean) invoke(possible, null, 5, 4));
+        assertTrue((Boolean) invoke(possible, null, 8, 4));
+        assertFalse((Boolean) invoke(possible, null, 65536, 4));
+
+        File raw = new File(tmp.getRoot(), "channel.bin");
+        Files.write(raw.toPath(), new byte[]{1, 7, 42});
+        try (FileChannel channel = FileChannel.open(raw.toPath(), StandardOpenOption.READ)) {
+            Class<?> access = Class.forName(Codec.class.getName() + "$ChannelAccess");
+            Constructor<?> constructor = access.getDeclaredConstructor(FileChannel.class);
+            constructor.setAccessible(true);
+            Object wrapped = constructor.newInstance(channel);
+            Method close = access.getDeclaredMethod("close");
+            close.setAccessible(true);
+            close.invoke(wrapped);
+            Method length = access.getDeclaredMethod("length");
+            length.setAccessible(true);
+            assertEquals(3L, length.invoke(wrapped));
+        }
+
+        // DocumentAccess keeps its own cursor and validates negative seeks.
+        Class<?> documentAccess = Class.forName(Codec.class.getName() + "$DocumentAccess");
+        Constructor<?> documentCtor = documentAccess.getDeclaredConstructor(AswfReader.Document.class);
+        documentCtor.setAccessible(true);
+        final int[] reads = {0};
+        AswfReader.Document document = new AswfReader.Document() {
+            @Override public long size() { return 5; }
+            @Override public int read(long position, byte[] bytes, int offset, int count) {
+                if (reads[0]++ == 0) return 0;
+                bytes[offset] = (byte) position;
+                return 1;
+            }
+        };
+        Object access = documentCtor.newInstance(document);
+        Method seek = documentAccess.getDeclaredMethod("seek", long.class);
+        seek.setAccessible(true);
+        Method pointer = documentAccess.getDeclaredMethod("getFilePointer");
+        pointer.setAccessible(true);
+        Method read = documentAccess.getDeclaredMethod("read", byte[].class, int.class, int.class);
+        read.setAccessible(true);
+        seek.invoke(access, 2L);
+        assertEquals(2L, pointer.invoke(access));
+        byte[] one = new byte[1];
+        assertEquals(0, read.invoke(access, one, 0, 1));
+        assertEquals(2L, pointer.invoke(access));
+        assertEquals(1, read.invoke(access, one, 0, 1));
+        assertEquals(3L, pointer.invoke(access));
+        assertEquals(2, one[0]);
+        try {
+            seek.invoke(access, -1L);
+            fail("negative document position accepted");
+        } catch (InvocationTargetException expected) {
+            assertTrue(expected.getCause() instanceof IOException);
+        }
+        Method documentClose = documentAccess.getDeclaredMethod("close");
+        documentClose.setAccessible(true);
+        documentClose.invoke(access);
+    }
+
+    @Test public void lowLevelIoAndCrcHelpersRejectOutOfBoundsValues() throws Throwable {
+        File file = liveFile("io.aswf");
+        try (Codec.Reader reader = new Codec.Reader(file.getPath())) {
+            Field accessField = Codec.Reader.class.getDeclaredField("file");
+            accessField.setAccessible(true);
+            Object access = accessField.get(reader);
+            Class<?> accessType = accessField.getType();
+            Method readBytes = method(Codec.class, "readBytes", accessType, int.class);
+            Method crc = method(Codec.class, "crc", accessType, long.class, long.class);
+            long length = file.length();
+            assertTrue(length > 40);
+            byte[] four = (byte[]) invoke(readBytes, null, access, 4);
+            assertEquals(4, four.length);
+            IOException negative = assertThrows(IOException.class, () -> invoke(readBytes, null, access, -1));
+            assertTrue(negative.getMessage().contains("negative"));
+            assertThrows(IOException.class, () -> invoke(crc, null, access, -1L, 1L));
+            assertThrows(IOException.class, () -> invoke(crc, null, access, 0L, -1L));
+            assertThrows(IOException.class, () -> invoke(crc, null, access, 0L, length + 1));
+            CRC32 expected = new CRC32();
+            expected.update(Files.readAllBytes(file.toPath()), 0, 4);
+            assertEquals(expected.getValue(), ((CRC32) invoke(crc, null, access, 0L, 4L)).getValue());
+        }
+    }
+
+    @Test public void strictJsonHelperEdgeCasesDoNotEscape() throws Throwable {
+        Method jsonString = method(Codec.class, "jsonString", String.class, int.class, StringBuilder.class);
+        Method jsonScalar = method(Codec.class, "jsonScalar", String.class, int.class);
+        Method objectView = method(Codec.class, "objectView", String.class);
+        Method parseObject = method(Codec.class, "parseObject", byte[].class);
+
+        String[][] validStrings = {
+                {"\"\"", ""}, {"\"plain\"", "plain"},
+                {"\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"", "\"\\/\b\f\n\r\t"},
+                {"\"\\u0041\\u00ef\\uD83D\\uDE00\"", "\u0041\u00ef\uD83D\uDE00"},
+                {"\"a\uD83D\uDE00b\"", "a\uD83D\uDE00b"}
+        };
+        for (String[] valid : validStrings) {
+            String text = valid[0];
+            StringBuilder key = new StringBuilder();
+            int end = (Integer) invoke(jsonString, null, text, 0, key);
+            assertEquals(text.length(), end);
+            assertEquals(valid[1], key.toString());
+        }
+        String[] badStrings = {
+                "", "x", "\"", "\"abc", "\"\\\"", "\"\\q\"", "\"\\u\"", "\"\\u12",
+                "\"\\u12xz\"", "\"\\uD800\"", "\"\\uD800\\u0041\"", "\"\\uDC00\"",
+                "\"\uD800\"", "\"\uDC00\"", "\"a\uD800x\"", "\"a\uDC00\""
+        };
+        for (String text : badStrings) {
+            try {
+                invoke(jsonString, null, text, 0, null);
+                fail("accepted " + text);
+            } catch (IOException expected) {
+                // expected
+            }
+        }
+
+        String[] validNumbers = {"0", "-0", "1", "123", "-123", "1.5", "0.0", "1e3", "1E+3", "1e-3", "-2.5E+10"};
+        for (String number : validNumbers) assertEquals(number.length(), (int) invoke(jsonScalar, null, number, 0));
+        String[] badNumbers = {"", "-", "-x", "1.", "1e", "1e+", "x", "t", "tru", "fals", "nul"};
+        for (String value : badNumbers) {
+            try {
+                invoke(jsonScalar, null, value, 0);
+                fail("accepted number " + value);
+            } catch (IOException expected) {
+                // expected
+            }
+        }
+        assertEquals(4, (int) invoke(jsonScalar, null, "true", 0));
+        assertEquals(5, (int) invoke(jsonScalar, null, "false", 0));
+        assertEquals(4, (int) invoke(jsonScalar, null, "null", 0));
+
+        assertNotNull(invoke(objectView, null, "{\"a\":1}"));
+        for (String bad : new String[]{"[]", "{}", "null", "{\"a\":1} x", "{\"a\":1"}) {
+            try {
+                invoke(objectView, null, bad);
+                fail("accepted view " + bad);
+            } catch (IOException | JSONException expected) {
+                // expected
+            }
+        }
+
+        assertNotNull(invoke(parseObject, null, "{\"a\":1}".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertNotNull(invoke(parseObject, null,
+                "{\"a\":1e9999,\"b\":[-1e9999]}".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        for (String bad : new String[]{"{}", "[]", "{\"a\":1}x", "{\"a\":"}) {
+            try {
+                invoke(parseObject, null, bad.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                fail("accepted object " + bad);
+            } catch (IOException | JSONException expected) {
+                // expected
+            }
+        }
+    }
+
+    @Test public void decodeRejectsUnknownCodesAndExercisesSparseGroups() throws Throwable {
+        assertThrows(IOException.class, () -> Codec.decode(0, new byte[0], 0, 0, 0));
+        assertArrayEquals(new long[]{0}, Codec.decode(0, new byte[1], 0, 0, 1));
+        assertThrows(IOException.class, () -> Codec.decode(0, new byte[1], 0, 1, 1));
+        assertThrows(IOException.class, () -> Codec.decode(1, new byte[1], 0, 1, 2));
+        assertThrows(IOException.class, () -> Codec.decode(2, new byte[1], 0, 1, 1));
+        assertThrows(IOException.class, () -> Codec.decode(4, new byte[1], 0, 1, 1));
+        for (int code : new int[]{3, 5, 8, 16, 32, 63, 65, 127, 255})
+            assertThrows("code " + code, IOException.class, () -> Codec.decode(code, new byte[0], 0, 0, 1));
+        assertArrayEquals(new long[]{0, 0, 0}, Codec.decode(0, new byte[]{0}, 0, 0, 3));
+
+        Method buffered = method(Codec.class, "decode", int.class, byte[].class, int.class, int.class,
+                int.class, Codec.CountBuffer.class);
+        Codec.CountBuffer buffer = new Codec.CountBuffer();
+        // One full 64-channel group with every bit descriptor family, then a partial group.
+        for (int descriptor : new int[]{0, 1, 2, 4, 8, 16, 32}) {
+            // A 32-bit group plus its descriptor exceeds 4*n for 64 channels.
+            // A second, empty group keeps the whole payload within the wire limit.
+            int n = descriptor == 32 ? 128 : 64;
+            byte[] payload = new byte[1 + 8 * descriptor + (n == 128 ? 1 : 0)];
+            payload[0] = (byte) descriptor;
+            long[] expected = new long[n];
+            if (descriptor != 0) {
+                payload[1] = 1;
+                payload[8 * descriptor] = (byte) 0x80;
+                expected[0] = 1;
+                expected[63] = 1L << (descriptor - 1);
+            }
+            assertArrayEquals(expected, (long[]) invoke(buffered, null, 64, payload, 0,
+                    payload.length, n, buffer));
+        }
+        // Partial groups and sparse entries.
+        byte[] partial = {2, (byte) 0x55, 0x03};
+        long[] values = (long[]) invoke(buffered, null, 64, partial, 0, partial.length, 5, buffer);
+        assertArrayEquals(new long[]{1, 1, 1, 1, 3}, values);
+        long[] sparseValid = (long[]) invoke(buffered, null, 64, new byte[]{(byte) 129, 3}, 0, 2, 64, buffer);
+        assertEquals(1, sparseValid[3]);
+        long[] sparseWide = (long[]) invoke(buffered, null, 64,
+                new byte[]{(byte) 129, (byte) (3 | 0xc0), 4, 0, 0, 0}, 0, 6, 64, buffer);
+        assertEquals(4, sparseWide[3]);
+        assertArrayEquals(new long[5], (long[]) invoke(buffered, null, 0, new byte[0], 0, 0, 5, buffer));
+        assertThrows(IOException.class, () -> invoke(buffered, null, 64, new byte[]{2}, 0, 1, 65, buffer));
+        assertThrows(IOException.class, () -> invoke(buffered, null, 64, new byte[]{1}, 0, 1, 64, buffer));
+        assertThrows(IOException.class, () -> invoke(buffered, null, 64, new byte[]{(byte) 129, 0, 0, 0, 0}, 0, 5, 1, buffer));
+        assertThrows(IOException.class, () -> invoke(buffered, null, 64, new byte[]{(byte) 128}, 0, 1, 1, buffer));
+        byte[] sparse = {(byte) 129, 3, 0, 0, 0, 0};
+        assertThrows(IOException.class, () -> invoke(buffered, null, 64, sparse, 0, sparse.length, 64, buffer));
+    }
+
+    @Test public void partialRowValidatorsHandleCraftedTails() throws Throwable {
+        File file = liveFile("partial.aswf");
+        try (Codec.Reader reader = new Codec.Reader(file.getPath())) {
+            Field stateField = Codec.Reader.class.getDeclaredField("recoveredState");
+            stateField.setAccessible(true);
+            stateField.set(reader, new WriterState());
+            Method groups = method(Codec.Reader.class, "checkPartialGroups", byte[].class, int.class, int.class);
+            Method fields = method(Codec.Reader.class, "checkPartialFields", byte[].class, int.class, int.class,
+                    boolean.class, int.class);
+            Method inlineChannels = method(Codec.Reader.class, "partialInlineChannels", byte[].class, int.class,
+                    int.class, int.class);
+            Method inlineGrid = method(Codec.Reader.class, "checkPartialInlineGrid", int.class, int.class,
+                    int.class, int.class, int.class);
+            Method groupedFields = method(Codec.Reader.class, "possibleGroupedFields", int.class, int.class,
+                    int.class, int.class, int.class);
+            Method partialRow = method(Codec.Reader.class, "checkPartialRow", long.class, long.class,
+                    boolean.class);
+            Random random = new Random(4107);
+
+            // Deterministic boundary cases first.
+            assertThrows(IOException.class, () -> invoke(groups, reader, new byte[44], 0, 128));
+            for (int channels : new int[]{0, 1, 2, 3, 16, 63, 64, 65, 128, 129, 256}) {
+                for (int payload = 0; payload <= 64; payload += 7) {
+                    for (int extra = 0; extra < 3; extra++) {
+                        byte[] tail = new byte[44 + payload + extra];
+                        random.nextBytes(tail);
+                        try {
+                            invoke(groups, reader, tail, payload, channels);
+                        } catch (IOException expected) {
+                            // expected for crafted groups
+                        }
+                    }
+                }
+            }
+            for (int i = 0; i < 4000; i++) {
+                byte[] tail = new byte[random.nextInt(80)];
+                random.nextBytes(tail);
+                boolean segment = random.nextBoolean();
+                int channels = new int[]{0, 1, 2, 16, 64, 65, 65536}[random.nextInt(7)];
+                try {
+                    invoke(fields, reader, tail, 0, tail.length, segment, channels);
+                } catch (IOException | JSONException expected) {
+                    // expected for crafted partial fields
+                }
+            }
+            // Inline grid header and raw/grouped payload prefixes.
+            for (int i = 0; i < 4000; i++) {
+                byte[] tail = new byte[44 + random.nextInt(80)];
+                random.nextBytes(tail);
+                int tag = random.nextInt(Math.max(1, tail.length - 8));
+                int payloadEnd = 44 + random.nextInt(Math.max(1, tail.length - 43));
+                try {
+                    invoke(inlineChannels, null, tail, payloadEnd, tag, tail.length - tag);
+                } catch (IOException expected) {
+                    // expected for crafted inline grids
+                }
+            }
+            for (int code : new int[]{0, 1, 2, 4, 64, 3}) {
+                for (int low : new int[]{-1, 0, 5, 255}) {
+                    for (int exact : new int[]{-1, 5, 44, 1000}) {
+                        for (int total : new int[]{-10, 0, 9, 43, 44, 48, 80, 120, 65535, 65536}) {
+                            try {
+                                invoke(inlineGrid, null, total, code, low, exact, 0);
+                            } catch (IOException expected) {
+                                // expected for crafted grid sizes
+                            }
+                        }
+                    }
+                }
+            }
+            for (int channels : new int[]{1, 2, 64, 65}) {
+                BitSet sizes = groupSizes(channels, 0);
+                for (int exact : new int[]{-1, 0, 4, 200}) {
+                    for (int total : new int[]{-1, 0, 4, 5, 20, 80, 300, 65535, 65536}) {
+                        for (int low : new int[]{-1, 0, 4, 255}) {
+                            boolean possible = false;
+                            for (int bytes = 1; bytes < 4 * channels; bytes++) {
+                                int tlv = total - bytes;
+                                if (!sizes.get(bytes) || bytes <= (channels + 63) / 64) continue;
+                                if (tlv != 4 && (tlv < 8 || tlv > 65535)) continue;
+                                if (exact >= 0 ? tlv == exact : low < 0 || (tlv & 255) == low) {
+                                    possible = true;
+                                    break;
+                                }
+                            }
+                            assertEquals(possible, invoke(groupedFields, reader, total, channels, low, exact, 4));
+                        }
+                    }
+                }
+            }
+            // Four field bytes and one sparse count in a full group.
+            assertEquals(true, invoke(groupedFields, reader, 6, 64, 4, 4, 4));
+            assertEquals(false, invoke(groupedFields, reader, 6, 64, 5, -1, 4));
+            assertThrows(IOException.class, () -> invoke(partialRow, reader, 0L, 400000L, false));
+            // The file header at offset zero cannot stand in for the row header.
+            assertThrows(IOException.class, () -> invoke(partialRow, reader, 0L, 40L, false));
+            // Exercise partial-field parsing for native declarations, ASWF6, and odd minor/mask combinations.
+            org.json.JSONObject nativeMeta = new org.json.JSONObject(reader.h.metadata.toString());
+            org.json.JSONObject legacyMeta = new org.json.JSONObject()
+                    .put("kind", "export").put("source", "aswf6")
+                    .put("fields", new org.json.JSONObject().put("16384", "org.example.humidity.v1"));
+            org.json.JSONObject declaredMeta = new org.json.JSONObject()
+                    .put("kind", "export").put("source", "native")
+                    .put("fields", new org.json.JSONObject().put("16384", "org.example.humidity.v1"));
+            for (int variant = 0; variant < 6; variant++) {
+                reader.h.metadata = variant < 2 ? nativeMeta : variant < 4 ? legacyMeta : declaredMeta;
+                reader.h.minor = new int[]{0, 1, 4, 4, 2, 4}[variant];
+                reader.h.mask = new int[]{0, 1, 15, 31, 1, 15}[variant];
+                for (int i = 0; i < 500; i++) {
+                    byte[] tail = new byte[random.nextInt(90)];
+                    random.nextBytes(tail);
+                    boolean segment = random.nextBoolean();
+                    int channels = new int[]{0, 1, 2, 16, 64, 65, 65536}[random.nextInt(7)];
+                    try {
+                        invoke(fields, reader, tail, 0, tail.length, segment, channels);
+                    } catch (IOException | JSONException expected) {
+                        // expected for crafted partial fields
+                    }
+                }
+            }
+            // Deterministic partial rows with each special tag and truncated lengths.
+            byte[] tlv = new byte[120];
+            for (int length = 0; length <= 60; length += 3) {
+                for (int tag : new int[]{0, 1, 4, 0x800a, 9, 0x8009, 6, 8, 16384 | 0x8000}) {
+                    java.util.Arrays.fill(tlv, (byte) 0);
+                    tlv[0] = (byte) tag;
+                    tlv[1] = (byte) (tag >>> 8);
+                    tlv[2] = (byte) length;
+                    tlv[3] = 0;
+                    for (int channels : new int[]{0, 1, 65536}) {
+                        try {
+                            invoke(fields, reader, tlv, 0, Math.min(tlv.length, 4 + length), false, channels);
+                        } catch (IOException | JSONException expected) {
+                            // expected for crafted partial fields
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static class TestChannel extends FileChannel {
+        private final FileChannel out;
+        private int zeroWrites;
+        TestChannel(FileChannel out) { this.out = out; }
+        TestChannel(FileChannel out, int zeroWrites) { this.out = out; this.zeroWrites = zeroWrites; }
+        @Override public int write(ByteBuffer data) throws IOException {
+            if (zeroWrites > 0) { zeroWrites--; return 0; }
+            return out.write(data);
+        }
+        @Override public long position() throws IOException { return out.position(); }
+        @Override public FileChannel position(long p) throws IOException { out.position(p); return this; }
+        @Override public FileChannel truncate(long n) throws IOException { out.truncate(n); return this; }
+        @Override public void force(boolean metadata) throws IOException { out.force(metadata); }
+        @Override protected void implCloseChannel() throws IOException { out.close(); }
+        @Override public long size() throws IOException { return out.size(); }
+        @Override public int read(ByteBuffer b) throws IOException { return out.read(b); }
+        @Override public int read(ByteBuffer b, long p) throws IOException { return out.read(b, p); }
+        @Override public int write(ByteBuffer b, long p) throws IOException { return out.write(b, p); }
+        @Override public long read(ByteBuffer[] b, int i, int n) { throw new AssertionError(); }
+        @Override public long write(ByteBuffer[] b, int i, int n) { throw new AssertionError(); }
+        @Override public long transferTo(long p, long n, WritableByteChannel c) { throw new AssertionError(); }
+        @Override public long transferFrom(ReadableByteChannel c, long p, long n) { throw new AssertionError(); }
+        @Override public MappedByteBuffer map(MapMode m, long p, long n) { throw new AssertionError(); }
+        @Override public FileLock lock(long p, long n, boolean shared) { throw new AssertionError(); }
+        @Override public FileLock tryLock(long p, long n, boolean shared) { throw new AssertionError(); }
+    }
+
+    @Test public void writerHelpersAndReaderEntryPointsCoverDefensiveBranches() throws Throwable {
+        Method encodeFields = method(AswfWriter.class, "encodeFields", Map.class);
+        Method same = method(AswfWriter.class, "same", double[].class, double[].class);
+        Method writeFully = method(AswfWriter.WriterSession.class, "writeFully", FileChannel.class, ByteBuffer.class);
+        Method u16 = method(AswfWriter.class, "u16", byte[].class, int.class);
+
+        try {
+            invoke(encodeFields, null, (Object) null);
+            fail("null field map accepted");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
+        assertEquals(0, ((byte[]) invoke(encodeFields, null, new LinkedHashMap<Integer, byte[]>())).length);
+        Map<Integer, byte[]> fields = new LinkedHashMap<>();
+        fields.put(20, new byte[]{1, 2});
+        fields.put(2, new byte[]{3});
+        byte[] encoded = (byte[]) invoke(encodeFields, null, fields);
+        assertEquals(4 + 1 + 4 + 2, encoded.length);
+        assertArrayEquals(new byte[]{2, 0, 1, 0, 3, 20, 0, 2, 0, 1, 2}, encoded);
+        for (Object bad : new Object[]{badField(-1, new byte[1]), badField(65536, new byte[1]),
+                badMap(1, new byte[]{1}, 0x8001, new byte[]{2}),
+                badField(1, null), badField(1, new byte[65536])}) {
+            try {
+                invoke(encodeFields, null, bad);
+                fail("invalid fields accepted: " + bad);
+            } catch (IOException expected) {
+                // expected
+            }
+        }
+
+        assertTrue((Boolean) invoke(same, null, null, null));
+        assertFalse((Boolean) invoke(same, null, new double[1], null));
+        assertFalse((Boolean) invoke(same, null, null, new double[1]));
+        assertFalse((Boolean) invoke(same, null, new double[1], new double[2]));
+        assertTrue((Boolean) invoke(same, null, new double[]{0d, -0d}, new double[]{-0d, 0d}));
+        assertFalse((Boolean) invoke(same, null, new double[]{1}, new double[]{2}));
+        assertTrue((Boolean) invoke(same, null, new double[]{Double.NaN}, new double[]{Double.NaN}));
+
+        assertEquals(0x1234, (int) invoke(u16, null, new byte[]{0x34, 0x12, 0}, 0));
+        File channelFile = new File(tmp.getRoot(), "write-progress.bin");
+        try (FileChannel real = new RandomAccessFile(channelFile, "rw").getChannel()) {
+            invoke(writeFully, null, real, ByteBuffer.allocate(0));
+            invoke(writeFully, null, real, ByteBuffer.wrap(new byte[]{1, 2, 3}));
+            assertEquals(3, channelFile.length());
+            try {
+                invoke(writeFully, null, new TestChannel(real, 1), ByteBuffer.wrap(new byte[]{4}));
+                fail("zero progress accepted");
+            } catch (IOException expected) {
+                // expected
+            }
+        }
+
+        String meta = "{\"kind\":\"export\",\"source\":\"native\"}";
+        File none = new File(tmp.getRoot(), "base0.aswf");
+        File u32 = new File(tmp.getRoot(), "base1.aswf");
+        File f64 = new File(tmp.getRoot(), "base2.aswf");
+        try (AswfWriter.WriterSession ignored = AswfWriter.openRawHeader(
+                none.getPath(), meta, 2, 1, 1, 0, null)) { ignored.complete(); }
+        try (AswfWriter.WriterSession ignored = AswfWriter.openRawHeader(
+                u32.getPath(), meta, 2, 1, 1, 1, new double[]{1, 2})) { ignored.complete(); }
+        try (AswfWriter.WriterSession ignored = AswfWriter.openRawHeader(
+                f64.getPath(), meta, 2, 1, 1, 2, new double[]{1.5, 2.5})) { ignored.complete(); }
+        try (AswfReader reader = AswfReader.open(none.getPath())) {
+            assertEquals(0, reader.baselineType());
+            assertNull(reader.baseline());
+        }
+        try (AswfReader reader = AswfReader.open(u32.getPath())) {
+            assertEquals(1, reader.baselineType());
+            assertArrayEquals(new double[]{1, 2}, reader.baseline(), 0);
+        }
+        try (AswfReader reader = AswfReader.open(f64.getPath())) {
+            assertEquals(2, reader.baselineType());
+            assertArrayEquals(new double[]{1.5, 2.5}, reader.baseline(), 0);
+        }
+
+        // Keep the same file position, but write a complete closed export.
+        File closed = new File(tmp.getRoot(), "closed.aswf");
+        try (AswfWriter.WriterSession writer = AswfWriter.open(closed.getPath(), 2)) {
+            writer.write(new long[]{1, 2}, 1000000);
+            writer.complete();
+        }
+        byte[] closedBytes = Files.readAllBytes(closed.toPath());
+        AtomicBoolean released = new AtomicBoolean();
+        AswfReader.Document good = new AswfReader.Document() {
+            @Override public long size() { return closedBytes.length; }
+            @Override public int read(long position, byte[] bytes, int offset, int count) {
+                int n = (int) Math.min(count, closedBytes.length - position);
+                System.arraycopy(closedBytes, (int) position, bytes, offset, n);
+                return n;
+            }
+        };
+        try (AswfReader reader = AswfReader.openDocument(good, () -> released.set(true), false, false)) {
+            assertEquals(1, reader.rowCount());
+        }
+        assertTrue(released.get());
+        IOException io = assertThrows(IOException.class, () -> AswfReader.openDocument(
+                new AswfReader.Document() {
+                    @Override public long size() throws IOException { throw new IOException("broken"); }
+                    @Override public int read(long position, byte[] bytes, int offset, int count) throws IOException {
+                        throw new IOException("broken");
+                    }
+                }, () -> { throw new IOException("close failed"); }, false, false));
+        assertEquals("broken", io.getMessage());
+        assertEquals(1, io.getSuppressed().length);
+        assertEquals("close failed", io.getSuppressed()[0].getMessage());
+        released.set(false);
+        IOException noInfo = assertThrows(IOException.class, () -> AswfReader.openDocument(
+                new AswfReader.Document() {
+                    @Override public long size() throws IOException { throw new IOException("broken"); }
+                    @Override public int read(long position, byte[] bytes, int offset, int count) throws IOException {
+                        throw new IOException("broken");
+                    }
+                }, () -> released.set(true), false, false));
+        assertEquals("broken", noInfo.getMessage());
+        assertTrue(released.get());
+        assertNotNull(AswfReader.readMetadata(new ByteArrayInputStream(closedBytes)));
+        assertThrows(IOException.class, () -> AswfReader.readMetadata(new ByteArrayInputStream(new byte[10])));
+    }
+
+    private static Map<Integer, byte[]> badField(int tag, byte[] value) {
+        Map<Integer, byte[]> map = new LinkedHashMap<>();
+        map.put(tag, value);
+        return map;
+    }
+
+    private static Map<Integer, byte[]> badMap(int firstTag, byte[] first, int secondTag, byte[] second) {
+        Map<Integer, byte[]> map = new LinkedHashMap<>();
+        map.put(firstTag, first);
+        map.put(secondTag, second);
+        return map;
+    }
+
+    @Test public void writerReaderFailureAndRecoveryTailBranches() throws Throwable {
+        JSONObject metadata = new JSONObject("{\"kind\":\"export\",\"source\":\"native\"}");
+        File nonempty = new File(tmp.getRoot(), "nonempty.bin");
+        Files.write(nonempty.toPath(), new byte[]{1, 2, 3});
+        try (FileChannel input = FileChannel.open(nonempty.toPath(), StandardOpenOption.READ);
+             FileChannel output = FileChannel.open(nonempty.toPath(), StandardOpenOption.WRITE)) {
+            assertThrows(IOException.class, () -> AswfWriter.createDocument(input, output, metadata, 2, null));
+        }
+        File positioned = new File(tmp.getRoot(), "positioned.bin");
+        assertTrue(positioned.createNewFile());
+        try (FileChannel input = FileChannel.open(positioned.toPath(), StandardOpenOption.READ);
+             FileChannel output = FileChannel.open(positioned.toPath(), StandardOpenOption.WRITE)) {
+            output.position(1);
+            assertThrows(IOException.class, () -> AswfWriter.createDocument(input, output, metadata, 2, null));
+        }
+        assertThrows(IOException.class, () -> AswfWriter.openRawHeader(
+                new File(tmp.getRoot(), "missing-folder/out.aswf").getPath(),
+                metadata.toString(), 2, 1, 1, 0, null));
+
+        File incompleteLive = new File(tmp.getRoot(), "resume-incomplete.aswf");
+        try (AswfWriter.WriterSession writer = AswfWriter.createLive(incompleteLive.getPath(), 2)) {
+            writer.write(new long[]{1, 2}, 1000);
+        }
+        assertThrows(IOException.class, () -> AswfWriter.resume(incompleteLive.getPath()));
+
+        File metaFile = liveFile("metadata-error.aswf");
+        try (AswfReader reader = AswfReader.open(metaFile.getPath())) {
+            Field readerField = AswfReader.class.getDeclaredField("reader");
+            readerField.setAccessible(true);
+            Codec.Reader inner = (Codec.Reader) readerField.get(reader);
+            inner.h.metadata = new JSONObject() {
+                @Override public String toString() { return "{"; }
+            };
+            assertThrows(IllegalStateException.class, reader::metadata);
+        }
+
+        File export = new File(tmp.getRoot(), "export-tail.aswf");
+        try (AswfWriter.WriterSession writer = AswfWriter.open(export.getPath(), 2)) {
+            writer.write(new long[]{1, 2}, 1000);
+            writer.complete();
+        }
+        try (Codec.Reader reader = new Codec.Reader(export.getPath())) {
+            reader.validateRecoveryTail();
+        }
+        File append = new File(tmp.getRoot(), "append-tail.aswf");
+        try (AswfWriter.WriterSession writer = AswfWriter.createAppendOnly(append.getPath(), 2)) {
+            writer.write(new long[]{1, 2}, 1000);
+            writer.complete();
+        }
+        try (Codec.Reader reader = new Codec.Reader(append.getPath(), true)) {
+            reader.validateRecoveryTail();
+        }
+        File closedLive = liveFile("closed-live-tail.aswf");
+        try (Codec.Reader reader = new Codec.Reader(closedLive.getPath(), true)) {
+            reader.validateRecoveryTail();
+        }
+        for (int mask : new int[]{7, 15}) {
+            File partial = new File(tmp.getRoot(), "partial-tail-" + mask + ".aswf");
+            try (AswfWriter.WriterSession writer = AswfWriter.openRawHeader(
+                    partial.getPath(), metadata.toString(), 2, 4, mask, 0, null)) {
+                writer.write(new long[]{7, 8}, 1000);
+            }
+            try (RandomAccessFile raf = new RandomAccessFile(partial, "rw")) {
+                raf.setLength(Math.max(0, raf.length() - 5));
+            }
+            try (Codec.Reader reader = new Codec.Reader(partial.getPath(), true)) {
+                reader.validateRecoveryTail();
+            }
+        }
+        // Validation of an append-only snapshot with a damaged tail and explicit fast resume.
+        File appendIncomplete = new File(tmp.getRoot(), "append-incomplete.aswf");
+        try (AswfWriter.WriterSession writer = AswfWriter.createAppendOnly(appendIncomplete.getPath(), 2)) {
+            writer.write(new long[]{1, 2}, 1000);
+        }
+        try (RandomAccessFile raf = new RandomAccessFile(appendIncomplete, "rw")) {
+            raf.setLength(Math.max(0, raf.length() - 4));
+        }
+        try (Codec.Reader reader = new Codec.Reader(appendIncomplete.getPath(), true)) {
+            reader.validateRecoveryTail();
+            assertThrows(IOException.class, reader::validateFastResumeTail);
+        }
+    }
+
+    @Test public void writerStateDecodeCoversLastIdentityAndLimitBranches() throws Throwable {
+        WriterState empty = new WriterState();
+        byte[] header = empty.encode(33, 4, 0, 128, 0);
+        for (int offset : new int[]{44, 48}) {
+            byte[] changed = header.clone();
+            ByteBuffer.wrap(changed).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(offset, 1);
+            reCrc(changed);
+            assertThrows(IOException.class, () -> WriterState.decode(changed, 33, 4, 0, 128, 0));
+        }
+        for (int count : new int[]{0, 1}) {
+            final int rows = count;
+            final byte[] intervals = header.clone();
+            ByteBuffer.wrap(intervals).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(52, 1);
+            reCrc(intervals);
+            assertThrows(IOException.class, () -> WriterState.decode(intervals, 33, 4, rows, 128, 0));
+            final byte[] units = header.clone();
+            ByteBuffer.wrap(units).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(56, 1);
+            reCrc(units);
+            assertThrows(IOException.class, () -> WriterState.decode(units, 33, 4, rows, 128, 0));
+        }
+        WriterState one = new WriterState();
+        one.add(7, 3);
+        byte[] valid = one.encode(33, 4, 1, 128, 0);
+        WriterState decoded = WriterState.decode(valid, 33, 4, 1, 128, 0);
+        assertTrue(decoded.contains(7, 3));
+        byte[] missing = valid.clone();
+        ByteBuffer.wrap(missing).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(44, 9);
+        reCrc(missing);
+        assertThrows(IOException.class, () -> WriterState.decode(missing, 33, 4, 1, 128, 0));
+        byte[] wrongSequence = valid.clone();
+        ByteBuffer.wrap(wrongSequence).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(48, 9);
+        reCrc(wrongSequence);
+        assertThrows(IOException.class, () -> WriterState.decode(wrongSequence, 33, 4, 1, 128, 0));
+        // Invalid UTF-8 sensor bytes and oversized unit names are rejected before publication.
+        assertThrows(IOException.class, () -> WriterState.unitBytes(
+                new LinkedHashMap<String, String>() {{ put("", "x"); }}));
+        java.util.Map<String, String> invalidUtf8 = new LinkedHashMap<>();
+        invalidUtf8.put("\uD800", "x");
+        assertThrows(IOException.class, () -> WriterState.unitBytes(invalidUtf8));
+        java.util.Map<String, String> oversized = new LinkedHashMap<>();
+        oversized.put(new String(new char[65537]).replace('\0', 'x'), "m");
+        assertThrows(IOException.class, () -> WriterState.unitBytes(oversized));
+        java.util.Map<String, String> oversizedUnit = new LinkedHashMap<>();
+        oversizedUnit.put("a", new String(new char[65537]).replace('\0', 'm'));
+        assertThrows(IOException.class, () -> WriterState.unitBytes(oversizedUnit));
+        assertEquals(10, WriterState.unitBytes(
+                new LinkedHashMap<String, String>() {{ put("a", "m"); }}));
+    }
+
+    private static void reCrc(byte[] bytes) {
+        CRC32 crc = new CRC32();
+        crc.update(bytes, 0, bytes.length - 4);
+        ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(bytes.length - 4, (int) crc.getValue());
+    }
+}

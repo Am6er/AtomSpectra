@@ -49,7 +49,7 @@ def generateAswf8 = tasks.register('generateAswf8', Sync) {
 // Run the same package-private writer contracts against both generated wire versions.
 def generateAswf8Tests = tasks.register('generateAswf8Tests', Sync) {
     from('src/test/java/aswf') {
-        include 'WriterStateTest.java', 'WriterBoundaryTest.java', 'LiveArchiveTest.java', 'CodecRecoveryBoundaryTest.java'
+        include 'WriterStateTest.java', 'WriterBoundaryTest.java', 'LiveArchiveTest.java', 'CodecRecoveryBoundaryTest.java', 'CodecGapTest.java', 'CodecMutationGapTest.java'
     }
     into layout.buildDirectory.dir('generated/source/aswf8Tests/aswf8')
     filteringCharset = 'UTF-8'

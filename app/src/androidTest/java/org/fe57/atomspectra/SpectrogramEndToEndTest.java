@@ -1504,6 +1504,15 @@ public class SpectrogramEndToEndTest {
             android.view.Menu menu = new android.widget.PopupMenu(a, a.findViewById(R.id.spgMore)).getMenu();
             assertTrue(a.onCreateOptionsMenu(menu));
             a.onPrepareOptionsMenu(menu);
+            for (String language : new String[]{"en", "ru"}) {
+                android.content.res.Configuration config =
+                        new android.content.res.Configuration(a.getResources().getConfiguration());
+                config.setLocale(new java.util.Locale(language));
+                assertEquals(language.equals("ru") ? "Океан" : "Ocean",
+                        a.createConfigurationContext(config).getString(R.string.spectrogram_palette_ocean));
+            }
+            assertEquals(a.getString(R.string.spectrogram_palette_ocean),
+                    menu.findItem(R.id.action_palette_ocean).getTitle().toString());
             int[] items = {R.id.action_palette_lime, R.id.action_palette_yellow, R.id.action_palette_gray,
                     R.id.action_palette_glow, R.id.action_palette_iron, R.id.action_palette_ocean,
                     R.id.action_scale_log, R.id.action_scale_sqrt, R.id.action_scale_lin};
@@ -1790,6 +1799,20 @@ public class SpectrogramEndToEndTest {
         use("recording settings", v -> v.getId() == R.id.spgRecordingName, v -> assertTrue(v.isShown()));
         test.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
         waitFor("return from settings", () -> activity.hasWindowFocus());
+        option(R.id.action_spectrogram_settings);
+        use("compact settings header", v -> v.getId() == R.id.spgSettingsUp && v.getWidth() > 0, up -> {
+            View icon = up.findViewById(R.id.spgSettingsIcon);
+            TextView title = up.getRootView().findViewById(R.id.spgSettingsTitle);
+            assertEquals(activity.getString(R.string.spectrogram_settings_title), title.getText().toString());
+            float density = up.getResources().getDisplayMetrics().density;
+            int[] position = new int[2];
+            icon.getLocationInWindow(position);
+            assertEquals(Math.round(32 * density), icon.getWidth());
+            assertTrue(position[0] <= 24 * density);
+            assertTrue(up.getHeight() >= Math.round(48 * density));
+            assertTrue(up.performClick());
+        });
+        waitFor("return by header", () -> activity.hasWindowFocus());
         option(R.id.action_spectrogram_view_map);
         waitFor("map for selected range", () -> window().stream().anyMatch(v ->
                 v instanceof android.webkit.WebView && ((android.webkit.WebView) v).getProgress() == 100
@@ -6442,8 +6465,7 @@ public class SpectrogramEndToEndTest {
         label(R.string.delta_off);
         assertEquals(0, SpectrogramIntervalSetting.read(prefs));
         waitFor("settings focused", () -> window().stream().anyMatch(v -> v.getId() == R.id.spgMemory));
-        use("settings Up button", v -> v instanceof android.widget.ImageButton
-                && v.getParent() instanceof android.widget.Toolbar, this::click);
+        button(R.id.spgSettingsUp);
         waitFor("view retained", () -> activity.hasWindowFocus() && plot().getSnapshot().totalRows() == ROWS);
     }
 

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:gravity="start|center_vertical"
+    android:orientation="horizontal">
+
+    <LinearLayout
+        android:id="@+id/spgSettingsUp"
+        android:layout_width="wrap_content"
+        android:layout_height="match_parent"
+        android:background="?android:attr/selectableItemBackground"
+        android:contentDescription="@string/event_back"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="24dp"
+            android:contentDescription="@null"
+            android:src="?android:attr/homeAsUpIndicator" />
+
+        <ImageView
+            android:id="@+id/spgSettingsIcon"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:contentDescription="@null"
+            android:src="@drawable/logo_atom" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/spgSettingsTitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="@string/spectrogram_settings_title"
+        android:textAppearance="@android:style/TextAppearance.Material.Title"
+        android:textSize="18sp" />
+</LinearLayout>

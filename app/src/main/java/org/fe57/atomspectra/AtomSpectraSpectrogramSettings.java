@@ -42,8 +42,9 @@ public class AtomSpectraSpectrogramSettings extends Activity {
         setContentView(R.layout.activity_atom_spectra_spectrogram_settings);
         ActionBar bar = getActionBar();
         if (bar != null) {
-            bar.setDisplayShowHomeEnabled(true);
-            bar.setDisplayHomeAsUpEnabled(true);
+            bar.setDisplayOptions(ActionBar.DISPLAY_SHOW_CUSTOM);
+            bar.setCustomView(R.layout.spectrogram_settings_bar);
+            bar.getCustomView().findViewById(R.id.spgSettingsUp).setOnClickListener(v -> finish());
         }
 
         sp = PrefHelper.getASSharedPreferences(this);

@@ -16,6 +16,25 @@ public class AtomTxtConverterTest {
     private static final String HEADER = "\ufeffFORMAT: 3\nспектр\n0\n0\n0\n0\nname\ndevice\n0.000123\n2\n1\n0\n3\n0.125\n10\n";
     private static final String ROW = "1700000000000\n0\n30\n1.000001\n2\t3.0\t\n";
 
+    @Test public void metadataJsonFailureIsWrappedAsIOException() throws Exception {
+        File src = tmp.newFile();
+        Files.write(src.toPath(), (HEADER + ROW).getBytes(StandardCharsets.UTF_8));
+        try (AtomTxtConverter input = new AtomTxtConverter(new java.io.FileInputStream(src))) {
+            java.lang.reflect.Field calibration = AtomTxtConverter.class.getDeclaredField("calibration");
+            calibration.setAccessible(true);
+            double[] values = (double[]) calibration.get(input);
+            values[0] = Double.NaN;
+            java.lang.reflect.Method metadata = AtomTxtConverter.class.getDeclaredMethod("metadata");
+            metadata.setAccessible(true);
+            try {
+                metadata.invoke(input);
+                fail("non-finite calibration accepted in metadata JSON");
+            } catch (java.lang.reflect.InvocationTargetException error) {
+                assertTrue(error.getCause() instanceof IOException);
+            }
+        }
+    }
+
     @Test public void onlyTimedRowsAfterTheBaselineIdentifyALegacyRecording() throws Exception {
         for (String end : new String[]{"", "\n\n", "\r\n"}) {
             byte[] baseline = (HEADER + end).getBytes(StandardCharsets.UTF_8);

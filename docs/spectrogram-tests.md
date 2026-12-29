@@ -1,7 +1,7 @@
 # Регрессионные сценарии спектрограмм
 
-Проверяемая версия истории — `aswfv8` до `195a6be` включительно. У ветки 26 коммитов
-после `e2b29c7`, всего в её истории 471 коммит. Указаны коммиты, в которых
+Проверяемая версия истории — `aswfv8` до `ee2ec4f` включительно. У ветки 30 коммитов
+после `e2b29c7`, всего в её истории 475 коммитов. Указаны коммиты, в которых
 появился или менялся проверяемый контракт. Включены исправления предшествующего
 просмотрщика, если функция осталась в новой версии. Тесты SRS относятся к
 экспорту основного спектра, их результаты учитываются в общем прогоне JVM.
@@ -29,7 +29,8 @@ $env:ATOM_ASWF_CONTROL = (Resolve-Path '..\controls\spectrogram_2026-12-14_12464
 ожидаемым поведением и именем метода в пределах пакета приложения.
 Для тестов кодека указывайте также пакет `aswf` или `aswf8`. Задача
 `generateAswf8Tests` собирает вторую версию тестов `WriterStateTest`,
-`WriterBoundaryTest`, `CodecRecoveryBoundaryTest` и `LiveArchiveTest` из исходников в `app/src/test/java/aswf/`.
+`WriterBoundaryTest`, `CodecRecoveryBoundaryTest`, `LiveArchiveTest`, `CodecGapTest` и
+`CodecMutationGapTest` из исходников в `app/src/test/java/aswf/`.
 Для Android задача `generateAswf8DeviceTests` собирает вторую версию `LiveFilesDeviceTest` и `MetadataDeviceTest`.
 Проверка матрицы также обнаруживает запущенные тесты спектрограмм, отсутствующие в ней.
 Доля пройденных строк матрицы измеряет только перечисленные сценарии.
@@ -63,6 +64,18 @@ DeltaDoseCalculator, MapArchivePayload, RowTelemetry, RecordingPressure и об�
 `v.length > 65535 - total - 4` останавливает запись до увеличения `total`.
 Поэтому последующая ошибка при `total > 65535` недостижима. Эти участки
 остаются в отчёте и в строгой проверке покрытия.
+
+В основном прогоне API 36 также не выполняются ветви, зависящие от версии:
+`SpectrogramStorage.java:103–105` и `SpectrogramBlockSums.java:70,131` (путь для API < 27).
+Их нужно проверять отдельным инструментированным прогоном на API 26 и объединять
+данные покрытия; проценты разных запусков не складываются. В отчёте также остаются
+защитные ветви `SpectrogramReader.java:145–147` (освобождение ресурсов при
+неожиданном `RuntimeException`), `SpectrogramRecovery.java:195,201` (проверки
+неизменности копии между чтениями), `SpectrogramCatalog.java:60–74`
+(несовпадение inode/размера при проверке резерва, ошибки `fstat`/`lstat`/`close`
+и компенсирующая проверка после неудачного `rename`) и границы
+`WriterState.encode` (`total < 64 || total > MAX_BYTES` уже гарантированы
+предыдущими проверками).
 
 Задача `checkSpectrogramScenarios` также проверяет [сквозные маршруты](spectrogram-e2e.md).
 Для отдельного отчёта о покрытии кода только этими маршрутами используйте
@@ -162,7 +175,7 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | f43bafe | Новая база и разрыв при несовпадении снимка | SpectrogramRecordingRegressionTest.changedSnapshotStartsNewPartWithGapInsteadOfInventingCounts |
 | f43bafe, 79461f1 | Закрытие завершённых частей переводит активный хвост в локальные индексы и отвергает повтор | SpectrogramHistoryTest.pauseJoinsOnlyTheViewAndCloseRebasesTheWritingTail |
 | f43bafe | Только новый профиль получает 10 секунд, выключенная запись остаётся выключенной | SpectrogramHistoryTest.intervalDefaultsOnlyOnANewProfile |
-| f43bafe | Рабочая папка, имя, интервал, синхронизация, полночь, память, очистка кэша и возврат системной кнопкой и стрелкой панели | SpectrogramEndToEndTest.recordingSettingsRoundTripThroughTheMenuAndKeepTheArchive |
+| f43bafe | Рабочая папка, имя, интервал, синхронизация, полночь, память, очистка кэша и возврат системной кнопкой и стрелкой шапки без потери строк архива | SpectrogramEndToEndTest.recordingSettingsRoundTripThroughTheMenuAndKeepTheArchive |
 | 124311a | DATA до подтверждения старта и тайм-аут не заменяют запись | SpectrogramSessionTest.earlyDataThenStartTimeoutDoesNotReplaceTheRecording |
 | 124311a | Остановка до подтверждения снимает запрос на продолжение | SpectrogramSessionTest.stopBeforeConfirmationCancelsResume |
 | 124311a | Старт использует сохранённые счётчики простаивавшего прибора | SpectrogramSessionTest.confirmedStartUsesFrozenIdleCounters |
@@ -784,7 +797,7 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | 54053b8 | Отмена рисования и обратное выделение с сохранением интервала фона | SpectrogramEndToEndTest.drawnSliceComparesToFixedBackgroundAndSurvivesRotation |
 | d317e8a, 4cac46d | Инерционная прокрутка через границу страницы и остановка на первой строке | SpectrogramNavigationTest.flickCoastsAcrossRawPageAndReverseStopsAtFirstRow |
 | d317e8a, 4cac46d | При задержке следующей страницы инерция прекращается на границе буфера, обратное движение сразу доступно | SpectrogramNavigationTest.delayedPageStopsInertiaAtBoundaryAndAcceptsAnImmediateReverseDrag |
-| 080f980, 344c157 | Состояние всех палитр и шкал в меню, сохранение и двойное касание | SpectrogramEndToEndTest.paletteAndScaleCommandsCheckAndPersistExactlyOneChoice, SpectrogramEndToEndTest.doubleTapCyclesScaleAndPersistsIt |
+| 080f980, 344c157 | Названия Ocean и «Океан», сохранение палитры и шкалы, единственная отметка в меню, двойное касание | SpectrogramEndToEndTest.paletteAndScaleCommandsCheckAndPersistExactlyOneChoice, SpectrogramEndToEndTest.doubleTapCyclesScaleAndPersistsIt |
 | 344c157 | Ограничение хода ползунков и отмена черновых границ | SpectrogramEndToEndTest.colorKnobsClampAndCancelRestoresCommittedValues |
 | 415d8d2 | Проверка черновика оси скорости, сброс и выбор пика касанием | SpectrogramEndToEndTest.rateAxisDraftValidationResetAndTapSelectExactPeak |
 | 415d8d2, f43bafe | Маршрут выбранного диапазона и координаты строки в WebView карты | SpectrogramEndToEndTest.selectedTrackAndRowDetailReachTheMapWebView |
@@ -879,7 +892,7 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | 54053b8 | Кривые скорости счёта, подписи и показания курсора при пропусках телеметрии | SpectrogramRenderingRegressionTest.rateLanesDrawTracesAndMissingMeasurementsAndProbe |
 | 344c157 | На пустом экране выбираются палитра и шкала без числовых границ. После открытия записи появляются поля и применяются выбранные настройки | SpectrogramEndToEndTest.emptyPlotOffersPaletteAndScaleWithoutRateControlsBeforeFirstOpen |
 | 6713cab | Границы интервала, локальная и недоступная рабочие папки, сохранение имени и одновременное закрытие настроек и просмотра | SpectrogramEndToEndTest.recordingSettingsClampIntervalAndCloseTogetherAfterTheFolderIsLost |
-| 415d8d2 | Стандартное меню Android до и после открытия записи с координатами, выбор интервала, скрытие графиков, настройки, карта и выход с сохранением файла | SpectrogramEndToEndTest.optionsMenuEnablesRangeAndMapOnlyAfterOpeningLocatedRows |
+| 415d8d2 | Стандартное меню Android до и после открытия записи с координатами, выбор интервала, скрытие графиков, компактная шапка настроек и возврат стрелкой, карта и выход с сохранением файла | SpectrogramEndToEndTest.optionsMenuEnablesRangeAndMapOnlyAfterOpeningLocatedRows |
 | 344c157 | Пустые границы цветовой шкалы отклоняются, разовая подгонка сохраняет ручные пределы при повороте | SpectrogramEndToEndTest.fitOnceRejectsBlankLimitsAndPreservesManualRangeOnRotation |
 | 7adefe6 | Экспорт без калибровки возвращает точную причину, сохраняет выбор и не создаёт пустой документ | SpectrogramEndToEndTest.uncalibratedSelectionReportsTheCauseAndDoesNotCreateAnEmptyFile |
 | 7adefe6 | Вложенный JSON, экранирование, пределы чисел, неоднозначный и повреждённый ввод | aswf.CodecBoundaryTest.strictJsonAcceptsNestedValuesEscapesAndNumericExtremes, aswf.CodecBoundaryTest.strictJsonRejectsAmbiguousAndMalformedValues |
@@ -981,3 +994,10 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | f43bafe, 54053b8 | Границы каналов, дробные значения, немонотонная шкала и неверные параметры | SpectrogramModelRegressionTest.bandAndClockRejectInvalidBoundsWithoutRoundingIntoAdjacentChannels |
 | d317e8a, bbd869b | Переполнение времени и превышение бюджета отключают блоковую сумму с точным чтением | SpectrogramModelRegressionTest.unusableBlockSummariesFallBackWithoutLosingRows |
 | 60bd9a0 | Повреждённая сводка после выданного блока не запускает повторное чтение префикса | SpectrogramModelRegressionTest.corruptLaterSummaryDoesNotRetryAlreadyDeliveredPrefix |
+| 54053b8, 195a6be, 3639237 | Пакетные вспомогательные классы, память, карта и проверка строк TXT без Android-окружения | SpectrogramUtilityCoverageTest.packageUtilityClassesCanBeInstantiated, SpectrogramUtilityCoverageTest.memoryProfilesExerciseAllConfiguredModes, SpectrogramUtilityCoverageTest.emptyAndPartialMapPayloadsAreHandledWithoutAndroid, SpectrogramUtilityCoverageTest.timedRowProbeRejectsInvalidAndTruncatedText |
+| 7adefe6, 3639237 | Границы полей, JSON, G64, частичные строки, WriterState, DocumentAccess и контрольная сумма в обеих версиях кодека | aswf.CodecGapTest.directUtilityMethodsAndChannelAccessAreCovered, aswf.CodecGapTest.lowLevelIoAndCrcHelpersRejectOutOfBoundsValues, aswf.CodecGapTest.strictJsonHelperEdgeCasesDoNotEscape, aswf.CodecGapTest.decodeRejectsUnknownCodesAndExercisesSparseGroups, aswf.CodecGapTest.partialRowValidatorsHandleCraftedTails, aswf.CodecGapTest.writerHelpersAndReaderEntryPointsCoverDefensiveBranches, aswf.CodecGapTest.writerStateDecodeCoversLastIdentityAndLimitBranches, aswf8.CodecGapTest.directUtilityMethodsAndChannelAccessAreCovered, aswf8.CodecGapTest.lowLevelIoAndCrcHelpersRejectOutOfBoundsValues, aswf8.CodecGapTest.strictJsonHelperEdgeCasesDoNotEscape, aswf8.CodecGapTest.decodeRejectsUnknownCodesAndExercisesSparseGroups, aswf8.CodecGapTest.partialRowValidatorsHandleCraftedTails, aswf8.CodecGapTest.writerHelpersAndReaderEntryPointsCoverDefensiveBranches, aswf8.CodecGapTest.writerStateDecodeCoversLastIdentityAndLimitBranches |
+| 7adefe6, 124311a, 195a6be, 3639237 | Телеметрия, датчик давления, сравнение, диалог полосы, графики и навигация поиска | SpectrogramAndroidCoverageTest.rowMapperCoversOptionalFieldsAndValidation, SpectrogramAndroidCoverageTest.recordingPressureHandlesMissingSensorAndEventLifetimes, SpectrogramAndroidCoverageTest.comparisonViewButtonsPickerAndMeasurePaths, SpectrogramAndroidCoverageTest.compareStateDefaultsAndInvalidArgumentsAreCovered, SpectrogramAndroidCoverageTest.bandDialogGuardsNullOrEmptyInputs, SpectrogramAndroidCoverageTest.chartHelpersCoverSelectionUnitsAndFractionBranches, SpectrogramAndroidCoverageTest.searchStateNavigationAndRoutingCoverNullAndBounds |
+| 124311a, 195a6be, 3639237, 7196e46 | Форматирование пробы, границы выделения на карте, меню, графики, интервалы и скорости сравнения, отображение и кэш метаданных | SpectrogramUtilityCoverageTest.probeNumberFormattingHandlesTinyAndMissingValues, SpectrogramDataCoverageTest.holdReleaseInterruptAndTrimRespectArchiveOwnership, SpectrogramDataCoverageTest.mapRangeSelectionAndReplaceCoverBothSourceKinds, SpectrogramDataCoverageTest.addingSegmentsRowsAndEvictionCoverEmptyAndOverflowCases, SpectrogramDataCoverageTest.completedSegmentsAndFirstSuffixHandleMissingArchiveState, SpectrogramAndroidCoverageTest.dialogNumberParsingAndFormattingRejectExtremes, SpectrogramUiCoverageTest.menuHelpersHandleMissingItemsAndUnknownActions, SpectrogramUiCoverageTest.chartsChooserRowsLimitAndBandEditCallback, SpectrogramUiCoverageTest.dialogsTrackRetainCloseAndRestoreState, SpectrogramUiCoverageTest.bandDialogUiCoversDisabledEnergyApplyAndAllChannels, SpectrogramUiCoverageTest.compareDialogFormattingRatesAndCurrentStateBranches, SpectrogramUiCoverageTest.displayColorsAndSelectionGuardsCoverLiveAndGuardBranches, SpectrogramUiCoverageTest.emptyDisplayGuardsReturnWithoutThrowing, SpectrogramUiCoverageTest.bandDialogCalibrationAndCheckedBoundBranches, SpectrogramMetadataCoverageTest.cacheStoreLookupClearAndDocumentGuards |
+| 124311a, 195a6be, 3639237 | Проверка выбора и чтения предпросмотра, а также значений графиков и телеметрии | SpectrogramAndroidCoverageTest.selectionPreviewReadSelectionAndRateEdges, SpectrogramUiCoverageTest.chartsValueCoversRatesTelemetryZeroExposureAndDefault |
+| 7adefe6, 3639237 | Чтение исправного экспорта, отклонение повреждений, восстановление обеих строк при сбое CRC контрольной точки и ошибки метаданных TXT | aswf.CodecGapTest.writerReaderFailureAndRecoveryTailBranches, aswf8.CodecGapTest.writerReaderFailureAndRecoveryTailBranches, aswf.CodecMutationGapTest.headerFooterAndCheckpointMutationsWithValidChecksums, aswf.CodecMutationGapTest.truncatedSpecialRowsExercisePartialValidation, aswf.CodecMutationGapTest.exportMutationsRecalculateHeaderCrcForDeepPaths, aswf8.CodecMutationGapTest.headerFooterAndCheckpointMutationsWithValidChecksums, aswf8.CodecMutationGapTest.truncatedSpecialRowsExercisePartialValidation, aswf8.CodecMutationGapTest.exportMutationsRecalculateHeaderCrcForDeepPaths, AtomTxtConverterTest.metadataJsonFailureIsWrappedAsIOException |
+| 195a6be, 3639237, 7196e46 | Прямые URI, статистика блоков, настройки, редактор цветов и обработчики активности | SpectrogramAndroidCoverageTest.directTreeAndDocumentKeyRejectInvalidContentUris, SpectrogramAndroidCoverageTest.blockSumsStatsMissingFileAndIdentityFailure, SpectrogramUiCoverageTest.settingsUnknownMenuItemReturnsSuper, SpectrogramUiCoverageTest.colorsEditorLifecycleAndEditorHelpers, SpectrogramUiCoverageTest.activityCallbacksPreviewGuardsAndExportBranchEdges |

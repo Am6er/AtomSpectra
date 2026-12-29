@@ -206,7 +206,7 @@ adb devices -l
 | P1 | Изменение списка поставщиком документов во время касания | SpectrogramEndToEndTest.providerNotificationDuringTouchRefreshesWithoutLosingCheckedFile |
 | P1 | Сортировка, предпросмотр и ручной порядок нескольких записей | SpectrogramEndToEndTest.sortAndPreviewPreserveManualOrderAcrossCancelAndRotation |
 | P1 | Интервал записи и видимость фона в быстром меню | SpectrogramEndToEndTest.quickRecordingIntervalAndBackgroundToggleSurviveRecreation |
-| P1 | Настройки записи, кэш и возвращение к открытому файлу | SpectrogramEndToEndTest.recordingSettingsRoundTripThroughTheMenuAndKeepTheArchive |
+| P1 | Настройки записи и очистка кэша. Возврат системной кнопкой и стрелкой в шапке сохраняет открытый архив и число строк | SpectrogramEndToEndTest.recordingSettingsRoundTripThroughTheMenuAndKeepTheArchive |
 | P1 | Выбор времени на границе года с проверкой при смене даты и поворотом обоих диалогов | SpectrogramEndToEndTest.midnightSelectionRetainsDateAndTimePickersAcrossRotation |
 | P1 | Ручная группировка времени, масштаб, сброс и точный экспорт | SpectrogramEndToEndTest.timeMenuZoomDetailAndResetPreserveExactExportAcrossRotation |
 | P1 | Ручная группировка каналов, подгонка и информация о файле | SpectrogramEndToEndTest.manualChannelGroupingThenFitKeepsTheOpenedRecording |
@@ -231,7 +231,7 @@ adb devices -l
 | P1 | Редактирование интервала из полноэкранного сравнения и экспорт обеих кривых после поворота | SpectrogramEndToEndTest.fullScreenComparisonReopensPeriodEditorAndExportsUpdatedRange |
 | P1 | Независимый сдвиг четырёх границ, отмена перетаскивания и экспорт выделения | SpectrogramEndToEndTest.fourFileGripsMoveIndependentlyAndCancelledDragDoesNotAffectExport |
 | P1 | Касание оси энергии, ошибки обоих полей и сброс заданных границ при прокрутке | SpectrogramEndToEndTest.energyAxisTapValidatesEachFieldAndHorizontalPanDropsThePreviousRequest |
-| P1 | Выбор палитры и шкалы в меню с сохранением единственной отметки | SpectrogramEndToEndTest.paletteAndScaleCommandsCheckAndPersistExactlyOneChoice |
+| P1 | Названия Ocean и «Океан», сохранение палитры и шкалы, единственная отметка в меню | SpectrogramEndToEndTest.paletteAndScaleCommandsCheckAndPersistExactlyOneChoice |
 | P1 | Переключение фона, пауз и группировки каналов при неизменном архиве | SpectrogramEndToEndTest.menuSwitchesBackgroundGapsAndGroupingWithoutChangingTheFile |
 | P1 | Масштаб обеих осей полноэкранного сравнения, сдвиг, поворот, сброс и показания сигнала, фона и разности | SpectrogramEndToEndTest.comparisonGesturesKeepBothScalesAcrossRotationAndReadEachCurve |
 | P1 | Пустое поле группировки, поворот с введённым значением, выбор через предпросмотр и повторное открытие архива | SpectrogramEndToEndTest.optionsBinEditorRetainsInputAndClosingArchivePreservesFile |
@@ -282,6 +282,6 @@ adb devices -l
 | P2 | Предпросмотр палитры и шкалы с отменой и подтверждением | SpectrogramEventsTest.displayPreviewSurvivesRotationAndCancelsAllModes |
 | P2 | Экспорт без калибровки возвращает точную причину, сохраняет выбор и не создаёт пустой документ | SpectrogramEndToEndTest.uncalibratedSelectionReportsTheCauseAndDoesNotCreateAnEmptyFile |
 | P2 | Пустые границы цветовой шкалы отклоняются, разовая подгонка сохраняет ручные пределы при повороте | SpectrogramEndToEndTest.fitOnceRejectsBlankLimitsAndPreservesManualRangeOnRotation |
-| P2 | Стандартное меню Android до и после открытия записи с координатами, выбор интервала, скрытие графиков, настройки, карта и выход с сохранением файла | SpectrogramEndToEndTest.optionsMenuEnablesRangeAndMapOnlyAfterOpeningLocatedRows |
+| P2 | Стандартное меню Android до и после открытия записи с координатами, выбор интервала, скрытие графиков, компактная шапка настроек и возврат стрелкой, карта и выход с сохранением файла | SpectrogramEndToEndTest.optionsMenuEnablesRangeAndMapOnlyAfterOpeningLocatedRows |
 | P2 | Границы интервала, локальная и недоступная рабочие папки, сохранение имени и одновременное закрытие настроек и просмотра | SpectrogramEndToEndTest.recordingSettingsClampIntervalAndCloseTogetherAfterTheFolderIsLost |
 | P2 | На пустом экране выбираются палитра и шкала без числовых границ. После открытия записи появляются поля и применяются выбранные настройки | SpectrogramEndToEndTest.emptyPlotOffersPaletteAndScaleWithoutRateControlsBeforeFirstOpen |
