@@ -1107,6 +1107,414 @@ public class SpectrogramScreenTest {
         }
     }
 
+    private static final String SEARCH_GROUPING = "spg_group_bursts";
+    private static final String SEARCH_GAP = "spg_burst_gap_seconds";
+
+    @Test public void searchDialogEditsResetFiltersAndRangeAcrossReopen() throws Exception {
+        File file = new File(app.getCacheDir(), "search-options-" + System.nanoTime() + ".aswf");
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        boolean groupingPresent = prefs.contains(SEARCH_GROUPING);
+        boolean groupingSaved = prefs.getBoolean(SEARCH_GROUPING, true);
+        boolean gapPresent = prefs.contains(SEARCH_GAP);
+        int gapSaved = prefs.getInt(SEARCH_GAP, SpectrogramEvents.DEFAULT_GAP_SECONDS);
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        SpectrogramBand savedBand = state.band;
+        boolean savedFit = state.fitTime;
+        String savedRecording = state.recordingId;
+        int savedSbin = state.sbin;
+        ActivityScenario<AtomSpectraSpectrogram> screen = null;
+        try {
+            writeBandArchive(file, 32, 32);
+            prefs.edit().putBoolean(SEARCH_GROUPING, true)
+                    .putInt(SEARCH_GAP, SpectrogramEvents.DEFAULT_GAP_SECONDS).apply();
+            screen = launchBandScreen(file);
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                AtomSpectraSpectrogramData.Snapshot page = plot.getSnapshot();
+                assertNotNull(page);
+                state.selectRegion(false);
+                state.fgLeftBound = page.project(4);
+                state.fgRightBound = page.project(12);
+                plot.renderSpectrogram(page, state, false);
+                assertEquals(4, plot.sliceFirst());
+                assertEquals(12, plot.sliceLast());
+            });
+            openSearch(screen);
+            screen.onActivity(a -> {
+                SearchOptions d = searchOptions(a);
+                assertTrue(d.fast.isChecked());
+                assertTrue(d.slow.isChecked());
+                assertTrue(d.grouping.isChecked());
+                assertTrue(checkedSensitivity(d.sensitivity, 1));
+                assertTrue(d.groupOptions.isShown());
+                assertTrue(d.gap.isShown());
+                assertEquals(searchGapLabel(a, SpectrogramEvents.DEFAULT_GAP_SECONDS),
+                        d.gap.getText().toString());
+                assertTrue(d.whole.isChecked());
+                assertFalse(d.slice.isChecked());
+                assertTrue(d.slice.isShown());
+                assertFalse(d.sliceHint.isShown());
+                assertEquals(a.getString(R.string.search_slice, 5, 13), d.slice.getText().toString());
+                assertTrue(d.start.isEnabled());
+                assertEquals(a.getString(R.string.search_start), d.start.getText().toString());
+
+                d.grouping.performClick();
+                assertFalse(d.grouping.isChecked());
+                assertFalse(d.gap.isShown());
+                d.fast.performClick();
+                assertFalse(d.fast.isChecked());
+                assertFalse(d.groupOptions.isShown());
+                assertTrue(d.start.isEnabled());
+                d.slow.performClick();
+                assertFalse(d.slow.isChecked());
+                assertFalse(d.start.isEnabled());
+                d.slow.performClick();
+                assertTrue(d.slow.isChecked());
+                assertTrue(d.start.isEnabled());
+                d.sensitivity.getChildAt(2).performClick();
+                assertTrue(checkedSensitivity(d.sensitivity, 2));
+                d.slice.performClick();
+                assertTrue(d.slice.isChecked());
+                assertFalse(d.whole.isChecked());
+            });
+            closeSearch(screen);
+            screen.onActivity(a -> assertNull(findSearchOptions(a)));
+            openSearch(screen);
+            screen.onActivity(a -> {
+                SearchOptions d = searchOptions(a);
+                assertFalse(d.fast.isChecked());
+                assertTrue(d.slow.isChecked());
+                assertFalse(d.groupOptions.isShown());
+                assertTrue(checkedSensitivity(d.sensitivity, 2));
+                assertFalse(d.grouping.isChecked());
+                assertFalse(d.gap.isShown());
+                assertTrue(d.slice.isChecked());
+                assertFalse(d.whole.isChecked());
+                assertTrue(d.start.isEnabled());
+
+                d.fast.performClick();
+                assertTrue(d.fast.isChecked());
+                assertTrue(d.groupOptions.isShown());
+                d.sensitivity.getChildAt(1).performClick();
+                assertTrue(checkedSensitivity(d.sensitivity, 1));
+                d.grouping.performClick();
+                assertTrue(d.grouping.isChecked());
+                assertTrue(d.gap.isShown());
+                d.whole.performClick();
+                assertTrue(d.whole.isChecked());
+                assertFalse(d.slice.isChecked());
+            });
+            closeSearch(screen);
+            openSearch(screen);
+            screen.onActivity(a -> {
+                SearchOptions d = searchOptions(a);
+                assertTrue(d.fast.isChecked());
+                assertTrue(d.slow.isChecked());
+                assertTrue(d.grouping.isChecked());
+                assertTrue(checkedSensitivity(d.sensitivity, 1));
+                assertTrue(d.groupOptions.isShown());
+                assertTrue(d.gap.isShown());
+                assertEquals(searchGapLabel(a, SpectrogramEvents.DEFAULT_GAP_SECONDS),
+                        d.gap.getText().toString());
+                assertTrue(d.whole.isChecked());
+                assertFalse(d.slice.isChecked());
+                assertTrue(d.slice.isShown());
+                assertTrue(d.start.isEnabled());
+                assertEquals(a.getString(R.string.search_start), d.start.getText().toString());
+            });
+        } finally {
+            if (screen != null) screen.close();
+            AtomSpectraSpectrogramData.instance.clear();
+            file.delete();
+            state.fitTime = savedFit;
+            state.band = savedBand;
+            state.recordingId = savedRecording;
+            state.sbin = savedSbin;
+            state.clearSelection();
+            restoreSearchPreferences(prefs, groupingPresent, groupingSaved, gapPresent, gapSaved);
+        }
+    }
+
+    @Test public void searchDialogValidatesCancelsAndResetsCustomGapAcrossReopen() throws Exception {
+        File file = new File(app.getCacheDir(), "search-gap-" + System.nanoTime() + ".aswf");
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        boolean groupingPresent = prefs.contains(SEARCH_GROUPING);
+        boolean groupingSaved = prefs.getBoolean(SEARCH_GROUPING, true);
+        boolean gapPresent = prefs.contains(SEARCH_GAP);
+        int gapSaved = prefs.getInt(SEARCH_GAP, SpectrogramEvents.DEFAULT_GAP_SECONDS);
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        SpectrogramBand savedBand = state.band;
+        boolean savedFit = state.fitTime;
+        String savedRecording = state.recordingId;
+        int savedSbin = state.sbin;
+        ActivityScenario<AtomSpectraSpectrogram> screen = null;
+        try {
+            writeBandArchive(file, 32, 32);
+            prefs.edit().putBoolean(SEARCH_GROUPING, true)
+                    .putInt(SEARCH_GAP, SpectrogramEvents.DEFAULT_GAP_SECONDS).apply();
+            screen = launchBandScreen(file);
+            openSearch(screen);
+            assertSearchGapLabel(screen, SpectrogramEvents.DEFAULT_GAP_SECONDS);
+            chooseSearchGap(screen, app.getString(R.string.search_gap_custom));
+            screen.onActivity(a -> {
+                SearchGapEditor editor = searchGapEditor(a);
+                assertEquals(Integer.toString(SpectrogramEvents.DEFAULT_GAP_SECONDS),
+                        editor.input.getText().toString());
+                editor.input.setText("0");
+                assertTrue(editor.ok.performClick());
+                assertEquals(a.getString(R.string.search_gap_invalid), fieldError(editor.input));
+                assertTrue(editor.input.isShown());
+                editor.input.setText("1.5");
+                assertTrue(editor.ok.performClick());
+                assertEquals(a.getString(R.string.search_gap_invalid), fieldError(editor.input));
+                assertTrue(editor.input.isShown());
+                editor.cancel.performClick();
+            });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            screen.onActivity(a -> assertNull(findSearchGapEditor(a)));
+            assertSearchGapLabel(screen, SpectrogramEvents.DEFAULT_GAP_SECONDS);
+            closeSearch(screen);
+            openSearch(screen);
+            assertSearchGapLabel(screen, SpectrogramEvents.DEFAULT_GAP_SECONDS);
+
+            chooseSearchGap(screen, app.getString(R.string.search_gap_custom));
+            screen.onActivity(a -> {
+                SearchGapEditor editor = searchGapEditor(a);
+                editor.input.setText("45");
+                assertTrue(editor.ok.performClick());
+            });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            screen.onActivity(a -> assertNull(findSearchGapEditor(a)));
+            assertSearchGapLabel(screen, 45);
+            closeSearch(screen);
+            openSearch(screen);
+            assertSearchGapLabel(screen, 45);
+
+            chooseSearchGap(screen, app.getString(R.string.search_gap_custom));
+            screen.onActivity(a -> {
+                SearchGapEditor editor = searchGapEditor(a);
+                assertEquals("45", editor.input.getText().toString());
+                editor.input.setText("90");
+                editor.cancel.performClick();
+            });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            screen.onActivity(a -> assertNull(findSearchGapEditor(a)));
+            assertSearchGapLabel(screen, 45);
+            closeSearch(screen);
+            openSearch(screen);
+            assertSearchGapLabel(screen, 45);
+
+            chooseSearchGap(screen, searchGapDuration(app, 30));
+            assertSearchGapLabel(screen, 30);
+            closeSearch(screen);
+            openSearch(screen);
+            assertSearchGapLabel(screen, 30);
+        } finally {
+            if (screen != null) screen.close();
+            AtomSpectraSpectrogramData.instance.clear();
+            file.delete();
+            state.fitTime = savedFit;
+            state.band = savedBand;
+            state.recordingId = savedRecording;
+            state.sbin = savedSbin;
+            state.clearSelection();
+            restoreSearchPreferences(prefs, groupingPresent, groupingSaved, gapPresent, gapSaved);
+        }
+    }
+
+    private static final class SearchOptions {
+        final android.widget.CheckBox fast, slow, grouping;
+        final android.widget.RadioGroup sensitivity;
+        final android.widget.RadioButton whole, slice;
+        final android.widget.TextView gap, start;
+        final View groupOptions, sliceHint, close;
+
+        SearchOptions(android.widget.CheckBox fast, android.widget.CheckBox slow,
+                      android.widget.CheckBox grouping, android.widget.RadioGroup sensitivity,
+                      android.widget.RadioButton whole, android.widget.RadioButton slice,
+                      android.widget.TextView gap, android.widget.TextView start,
+                      View groupOptions, View sliceHint, View close) {
+            this.fast = fast;
+            this.slow = slow;
+            this.grouping = grouping;
+            this.sensitivity = sensitivity;
+            this.whole = whole;
+            this.slice = slice;
+            this.gap = gap;
+            this.start = start;
+            this.groupOptions = groupOptions;
+            this.sliceHint = sliceHint;
+            this.close = close;
+        }
+    }
+
+    private static SearchOptions findSearchOptions(AtomSpectraSpectrogram screen) {
+        String startText = screen.getString(R.string.search_start);
+        String closeText = screen.getString(android.R.string.cancel);
+        for (View root : WindowInspector.getGlobalWindowViews()) {
+            View fast = root.findViewById(R.id.searchBursts);
+            if (!(fast instanceof android.widget.CheckBox) || !fast.isShown()) continue;
+            View slow = root.findViewById(R.id.searchGrowth);
+            View grouping = root.findViewById(R.id.searchGroupBursts);
+            View sensitivity = root.findViewById(R.id.searchSensitivity);
+            View whole = root.findViewById(R.id.searchWhole);
+            View slice = root.findViewById(R.id.searchSlice);
+            View hint = root.findViewById(R.id.searchSliceHint);
+            View groupOptions = root.findViewById(R.id.searchGroupOptions);
+            View gap = root.findViewById(R.id.searchGap);
+            android.widget.TextView start = shownTextInRoot(root, startText);
+            View close = shownContentDescriptionInRoot(root, closeText);
+            if (slow instanceof android.widget.CheckBox && grouping instanceof android.widget.CheckBox
+                    && sensitivity instanceof android.widget.RadioGroup
+                    && whole instanceof android.widget.RadioButton && slice instanceof android.widget.RadioButton
+                    && hint != null && groupOptions != null && gap instanceof android.widget.TextView
+                    && start != null && close != null) {
+                return new SearchOptions((android.widget.CheckBox) fast, (android.widget.CheckBox) slow,
+                        (android.widget.CheckBox) grouping, (android.widget.RadioGroup) sensitivity,
+                        (android.widget.RadioButton) whole, (android.widget.RadioButton) slice,
+                        (android.widget.TextView) gap, start, groupOptions, hint, close);
+            }
+        }
+        return null;
+    }
+
+    private static SearchOptions searchOptions(AtomSpectraSpectrogram screen) {
+        SearchOptions options = findSearchOptions(screen);
+        if (options == null) throw new AssertionError("Search options are not shown");
+        return options;
+    }
+
+    private static boolean checkedSensitivity(android.widget.RadioGroup group, int index) {
+        return group.getCheckedRadioButtonId() == group.getChildAt(index).getId();
+    }
+
+    private static android.widget.TextView shownTextInRoot(View root, String text) {
+        ArrayList<View> views = new ArrayList<>();
+        root.findViewsWithText(views, text, View.FIND_VIEWS_WITH_TEXT);
+        for (View view : views) {
+            if (view instanceof android.widget.TextView && view.isShown()
+                    && text.contentEquals(((android.widget.TextView) view).getText())) {
+                return (android.widget.TextView) view;
+            }
+        }
+        return null;
+    }
+
+    private static View shownContentDescriptionInRoot(View root, String description) {
+        ArrayList<View> views = new ArrayList<>();
+        root.findViewsWithText(views, description, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        for (View view : views) {
+            CharSequence value = view.getContentDescription();
+            if (view.isShown() && value != null && description.contentEquals(value)) return view;
+        }
+        return null;
+    }
+
+    private static void openSearch(ActivityScenario<AtomSpectraSpectrogram> screen) {
+        screen.onActivity(a -> assertTrue(a.findViewById(R.id.spgSearch).performClick()));
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+    }
+
+    private static void closeSearch(ActivityScenario<AtomSpectraSpectrogram> screen) {
+        screen.onActivity(a -> assertTrue(searchOptions(a).close.performClick()));
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+    }
+
+    private static String searchGapDuration(Context context, int seconds) {
+        return seconds % 60 == 0 ? context.getString(R.string.search_gap_minutes, seconds / 60)
+                : context.getString(R.string.search_gap_seconds, seconds);
+    }
+
+    private static String searchGapLabel(Context context, int seconds) {
+        return context.getString(R.string.search_gap_label, searchGapDuration(context, seconds));
+    }
+
+    private static void assertSearchGapLabel(ActivityScenario<AtomSpectraSpectrogram> screen, int seconds) {
+        screen.onActivity(a -> {
+            SearchOptions d = searchOptions(a);
+            assertTrue(d.grouping.isChecked());
+            assertTrue(d.gap.isShown());
+            assertEquals(searchGapLabel(a, seconds), d.gap.getText().toString());
+        });
+    }
+
+    private static void chooseSearchGap(ActivityScenario<AtomSpectraSpectrogram> screen, String label) {
+        screen.onActivity(a -> assertTrue(searchOptions(a).gap.performClick()));
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        assertTrue("Gap option not found: " + label, chooseShownListItem(screen, label));
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+    }
+
+    private static boolean chooseShownListItem(ActivityScenario<AtomSpectraSpectrogram> screen, String expected) {
+        AtomicBoolean clicked = new AtomicBoolean();
+        screen.onActivity(a -> {
+            for (View root : WindowInspector.getGlobalWindowViews()) {
+                ArrayList<View> lists = new ArrayList<>();
+                collectShown(root, android.widget.ListView.class, lists);
+                for (View value : lists) {
+                    android.widget.ListView list = (android.widget.ListView) value;
+                    for (int i = 0; i < list.getCount(); i++) {
+                        if (!expected.equals(String.valueOf(list.getItemAtPosition(i)))) continue;
+                        View row = list.getChildAt(i - list.getFirstVisiblePosition());
+                        clicked.set(list.performItemClick(row, i, list.getItemIdAtPosition(i)));
+                        return;
+                    }
+                }
+            }
+        });
+        return clicked.get();
+    }
+
+    private static final class SearchGapEditor {
+        final EditText input;
+        final Button ok, cancel;
+
+        SearchGapEditor(EditText input, Button ok, Button cancel) {
+            this.input = input;
+            this.ok = ok;
+            this.cancel = cancel;
+        }
+    }
+
+    private static SearchGapEditor findSearchGapEditor(AtomSpectraSpectrogram screen) {
+        String okText = screen.getString(android.R.string.ok);
+        String cancelText = screen.getString(android.R.string.cancel);
+        for (View root : WindowInspector.getGlobalWindowViews()) {
+            ArrayList<View> fields = new ArrayList<>();
+            collectShown(root, EditText.class, fields);
+            if (fields.size() != 1) continue;
+            ArrayList<View> buttons = new ArrayList<>();
+            collectShown(root, Button.class, buttons);
+            Button ok = null, cancel = null;
+            for (View view : buttons) {
+                Button button = (Button) view;
+                if (okText.contentEquals(button.getText())) ok = button;
+                if (cancelText.contentEquals(button.getText())) cancel = button;
+            }
+            if (ok != null && cancel != null) return new SearchGapEditor((EditText) fields.get(0), ok, cancel);
+        }
+        return null;
+    }
+
+    private static SearchGapEditor searchGapEditor(AtomSpectraSpectrogram screen) {
+        SearchGapEditor editor = findSearchGapEditor(screen);
+        if (editor == null) throw new AssertionError("Custom gap editor is not shown");
+        return editor;
+    }
+
+    private static String fieldError(EditText field) {
+        return field.getError() == null ? null : field.getError().toString();
+    }
+
+    private static void restoreSearchPreferences(SharedPreferences prefs,
+            boolean groupingPresent, boolean grouping, boolean gapPresent, int gap) {
+        SharedPreferences.Editor editor = prefs.edit();
+        if (groupingPresent) editor.putBoolean(SEARCH_GROUPING, grouping);
+        else editor.remove(SEARCH_GROUPING);
+        if (gapPresent) editor.putInt(SEARCH_GAP, gap);
+        else editor.remove(SEARCH_GAP);
+        editor.apply();
+    }
     private static void writeBandArchive(File file, boolean calibrated) throws Exception {
         writeBandArchive(file, 32, calibrated ? 32 : 0);
     }

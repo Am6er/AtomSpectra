@@ -190,4 +190,18 @@ public class SpectrogramScanTest {
         try (FileOutputStream stream = new FileOutputStream(file, true)) { stream.write(1); }
         assertFalse(SpectrogramOverview.cached(file, "test", 256, token, b -> fail("bad CRC")));
     }
+
+    @Test public void frameMaximumKeepsLargestFiniteMagnitudeFromRequestedSlice() {
+        float[] values = {-0f, Float.MIN_VALUE, -7.5f, -Float.MIN_VALUE, Float.NaN,
+                Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, 4.25f, -Float.MAX_VALUE};
+        assertEquals(Float.MAX_VALUE, SpectrogramFrame.maximum(values, 0, values.length), 0f);
+        assertEquals(0f, SpectrogramFrame.maximum(values, 0, 0), 0f);
+        assertEquals(Float.MIN_VALUE, SpectrogramFrame.maximum(values, 1, 2), 0f);
+        assertEquals(Float.MIN_VALUE, SpectrogramFrame.maximum(values, 3, 4), 0f);
+        assertEquals(7.5f, SpectrogramFrame.maximum(values, 1, 5), 0f);
+        assertEquals(7.5f, SpectrogramFrame.maximum(values, 2, 7), 0f);
+        assertEquals(4.25f, SpectrogramFrame.maximum(values, 7, 8), 0f);
+        assertEquals(0f, SpectrogramFrame.maximum(new float[]{Float.NaN,
+                Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY}, 0, 3), 0f);
+    }
 }

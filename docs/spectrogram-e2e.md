@@ -285,3 +285,12 @@ adb devices -l
 | P2 | Стандартное меню Android до и после открытия записи с координатами, выбор интервала, скрытие графиков, компактная шапка настроек и возврат стрелкой, карта и выход с сохранением файла | SpectrogramEndToEndTest.optionsMenuEnablesRangeAndMapOnlyAfterOpeningLocatedRows |
 | P2 | Границы интервала, локальная и недоступная рабочие папки, сохранение имени и одновременное закрытие настроек и просмотра | SpectrogramEndToEndTest.recordingSettingsClampIntervalAndCloseTogetherAfterTheFolderIsLost |
 | P2 | На пустом экране выбираются палитра и шкала без числовых границ. После открытия записи появляются поля и применяются выбранные настройки | SpectrogramEndToEndTest.emptyPlotOffersPaletteAndScaleWithoutRateControlsBeforeFirstOpen |
+| P0 | Исчезновение исходника при открытом диалоге не оставляет временной копии, после возврата файла повтор открывает 259 строк | SpectrogramRecoveryUiTest.missingRecoverySourceFailsWithoutResidueAndSucceedsAfterRestore |
+| P0 | Конфликт при публикации сохраняет чужую ссылку и соседнюю запись, после освобождения имени повтор открывает полную копию | SpectrogramRecoveryUiTest.recoveryPublishConflictPreservesForeignLinkAndAllowsRetry |
+| P1 | Замена TXT при активном фильтре обновляет предпросмотр, после поворота открывается новый файл | SpectrogramEndToEndTest.changedLegacyTxtUnderFilterUpdatesPreviewAndOpensReplacementAfterRotation |
+| P1 | Превращение TXT в одиночный спектр снимает выбор под фильтром и позволяет открыть другую запись после поворота | SpectrogramEndToEndTest.legacyTxtBecomingStandaloneDropsSelectionDuringFilterAndOpensAnotherAfterRotation |
+| P1 | При изменении метки времени SAF выбранная новая версия ASWF сохраняется после фильтрации и поворота | SpectrogramEndToEndTest.changingSafStampKeepsSelectedNativeReplacementThroughFilterAndRotation |
+| P1 | Правка и сброс фильтров поиска сохраняют ожидаемые границы при повторном открытии | SpectrogramScreenTest.searchDialogEditsResetFiltersAndRangeAcrossReopen |
+| P1 | Диалог поиска проверяет пользовательский разрыв, отмену и сброс при повторном открытии | SpectrogramScreenTest.searchDialogValidatesCancelsAndResetsCustomGapAcrossReopen |
+| P2 | После пересоздания настроек возврат стрелкой сохраняет изменённое имя записи | SpectrogramStartupTest.settingsHomeSavesEditedRecordingNameAfterRecreation |
+| P1 | После отмены растяжения и малого жеста сжатие возвращает исходный масштаб, строка и оба значения спектра под пальцами сохранены | SpectrogramZoomTest.cancelVisibleIntervalPreviewThenReturnToNativePitchAtSameFocus |

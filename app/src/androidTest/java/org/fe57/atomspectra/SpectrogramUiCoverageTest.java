@@ -882,9 +882,15 @@ public class SpectrogramUiCoverageTest {
                         activity.display.previewMode(0, original);
                         assertEquals(SpectrogramProjection.ORIGINAL, state.projection);
                         activity.display.restoreColors(original);
-                        activity.display.select(-1, 0);
-                        activity.display.select(0, -1);
-                        activity.display.select(0, 100);
+                        boolean selected = state.fgSelected;
+                        AtomSpectraSpectrogramView.SelectionBound left = state.fgLeftBound;
+                        AtomSpectraSpectrogramView.SelectionBound right = state.fgRightBound;
+                        for (long[] invalid : new long[][]{{-1, 0}, {0, -1}, {0, 100}}) {
+                            activity.display.select(invalid[0], invalid[1]);
+                            assertEquals(selected, state.fgSelected);
+                            assertSame(left, state.fgLeftBound);
+                            assertSame(right, state.fgRightBound);
+                        }
                         activity.display.select(0, 0);
                         assertTrue(state.fgSelected);
                         activity.display.retain();

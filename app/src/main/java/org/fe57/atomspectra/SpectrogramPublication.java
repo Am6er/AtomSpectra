@@ -106,6 +106,7 @@ final class SpectrogramPublication {
 
     private void open() throws IOException {
         Uri target = SpectrogramStorage.createTarget(app, directory, source.getName());
+        boolean mayDiscard = true;
         try {
             ParcelFileDescriptor fd = app.getContentResolver().openFileDescriptor(target, "rw");
             if (fd == null) throw new IOException("Cannot open live ASWF destination");
@@ -113,15 +114,19 @@ final class SpectrogramPublication {
             FileChannel channel = stream.getChannel();
             if (channel.size() != 0 || channel.position(0).position() != 0)
                 throw new IOException("Expected an empty, seekable ASWF destination");
+            // A competing writer can own the empty document before its first write.
+            // Both a null result and an exception leave ownership unconfirmed.
+            mayDiscard = false;
             lock = channel.tryLock(1L << 62, 1, false);
             if (lock == null) throw new IOException("ASWF destination is busy");
+            mayDiscard = true;
             SpectrogramStorage.bind(app, source, target);
             buffer = new byte[65536];
         } catch (IOException | RuntimeException e) {
             closeStream();
             // Only a new, still empty placeholder can be discarded. Never delete
             // a previously visible recording after a failed write or verification.
-            SpectrogramStorage.discardEmpty(app, target);
+            if (mayDiscard) SpectrogramStorage.discardEmpty(app, target);
             throw e;
         }
     }

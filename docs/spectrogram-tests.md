@@ -1,7 +1,7 @@
 # Регрессионные сценарии спектрограмм
 
-Проверяемая версия истории — `aswfv8` до `ee2ec4f` включительно. У ветки 30 коммитов
-после `e2b29c7`, всего в её истории 475 коммитов. Указаны коммиты, в которых
+Проверяемая версия истории — `aswfv8` до `f7596de` включительно. У ветки 33 коммита
+после `e2b29c7`, всего в её истории 478 коммитов. Указаны коммиты, в которых
 появился или менялся проверяемый контракт. Включены исправления предшествующего
 просмотрщика, если функция осталась в новой версии. Тесты SRS относятся к
 экспорту основного спектра, их результаты учитываются в общем прогоне JVM.
@@ -1001,3 +1001,46 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | 124311a, 195a6be, 3639237 | Проверка выбора и чтения предпросмотра, а также значений графиков и телеметрии | SpectrogramAndroidCoverageTest.selectionPreviewReadSelectionAndRateEdges, SpectrogramUiCoverageTest.chartsValueCoversRatesTelemetryZeroExposureAndDefault |
 | 7adefe6, 3639237 | Чтение исправного экспорта, отклонение повреждений, восстановление обеих строк при сбое CRC контрольной точки и ошибки метаданных TXT | aswf.CodecGapTest.writerReaderFailureAndRecoveryTailBranches, aswf8.CodecGapTest.writerReaderFailureAndRecoveryTailBranches, aswf.CodecMutationGapTest.headerFooterAndCheckpointMutationsWithValidChecksums, aswf.CodecMutationGapTest.truncatedSpecialRowsExercisePartialValidation, aswf.CodecMutationGapTest.exportMutationsRecalculateHeaderCrcForDeepPaths, aswf8.CodecMutationGapTest.headerFooterAndCheckpointMutationsWithValidChecksums, aswf8.CodecMutationGapTest.truncatedSpecialRowsExercisePartialValidation, aswf8.CodecMutationGapTest.exportMutationsRecalculateHeaderCrcForDeepPaths, AtomTxtConverterTest.metadataJsonFailureIsWrappedAsIOException |
 | 195a6be, 3639237, 7196e46 | Прямые URI, статистика блоков, настройки, редактор цветов и обработчики активности | SpectrogramAndroidCoverageTest.directTreeAndDocumentKeyRejectInvalidContentUris, SpectrogramAndroidCoverageTest.blockSumsStatsMissingFileAndIdentityFailure, SpectrogramUiCoverageTest.settingsUnknownMenuItemReturnsSuper, SpectrogramUiCoverageTest.colorsEditorLifecycleAndEditorHelpers, SpectrogramUiCoverageTest.activityCallbacksPreviewGuardsAndExportBranchEdges |
+| 3639237 | Отказ при занятом пути и чтении повреждённого заголовка освобождает резерв для следующей записи | SpectrogramDirectTest.failedDirectReservationKeepsBytesAndRetryReleasesOwnership |
+| 3639237 | После остановки записи живой снимок удерживает файл до закрытия читателя | SpectrogramDirectTest.closedDirectWriterStaysOwnedUntilLiveReaderCloses |
+| 3639237 | Независимые читатели запрещают захват файла до освобождения последнего дескриптора | SpectrogramDirectTest.independentReadReservationsBlockWriterUntilLastRelease |
+| 195a6be | Замена TXT при активном фильтре обновляет предпросмотр, после поворота открывается новый файл | SpectrogramEndToEndTest.changedLegacyTxtUnderFilterUpdatesPreviewAndOpensReplacementAfterRotation |
+| 195a6be | Превращение TXT в одиночный спектр снимает выбор под фильтром и позволяет открыть другую запись после поворота | SpectrogramEndToEndTest.legacyTxtBecomingStandaloneDropsSelectionDuringFilterAndOpensAnotherAfterRotation |
+| 195a6be | При изменении метки времени SAF выбранная новая версия ASWF сохраняется после фильтрации и поворота | SpectrogramEndToEndTest.changingSafStampKeepsSelectedNativeReplacementThroughFilterAndRotation |
+| 195a6be | Очистка базы отличает отсутствующее хранилище от ошибки удаления | SpectrogramMetadataCoverageTest.clearReportsMissingAndUndeletableDatabase |
+| 195a6be | Неизвестный документ SAF отображается без добавления в кэш и изменения соседней записи | SpectrogramMetadataCoverageTest.unknownSafDocumentIsDisplayedWithoutCachingOrDisturbingNeighbor |
+| 195a6be | Некорректное обновление откатывает пакет изменений метаданных | SpectrogramMetadataCoverageTest.malformedUpdateRollsBackBatchAndKeepsNeighborMetadata |
+| 7196e46 | Сжатие сгруппированного интервала сохраняет строку под пальцами без перезагрузки страницы | SpectrogramNavigationTest.contractingGroupedIntervalKeepsThePivotAndDoesNotReloadThePage |
+| 7196e46 | После ошибки обзора остаётся прежняя страница, а переход по восстановленному файлу показывает новые данные | SpectrogramNavigationTest.failedOverviewRestoresWindowAndNextSeekLoadsRecoveredFile |
+| 7196e46 | Смена архива во время чтения не позволяет старому окну подменить новый источник | SpectrogramNavigationTest.changingArchiveCancelsPendingWindowAndPublishesNewSource |
+| 7196e46 | Устаревшие и отменённые кадры масштабирования каналов не изменяют изображение | SpectrogramNavigationTest.staleAndCancelledChannelFramesNeverCommit |
+| 124311a, 3639237 | При отказе блокировки пустой документ остаётся доступен занявшему его клиенту для записи | SpectrogramPublicationRetryTest.livePublicationLeavesLockedEmptyDocumentWithItsOwner |
+| 124311a, 3639237 | Полная очередь сохраняет принятую дельту на границе uint32 и отклоняет следующее переполнение | SpectrogramQueueRegressionTest.fullQueuePreservesLastRepresentableMergedDeltaOnOverflow |
+| 124311a, 3639237 | При слиянии внутри интервала отсчёты проверяются от начала строки, остаток сохраняется полностью | SpectrogramQueueRegressionTest.fullQueueChecksMergedCountsFromStartOfUnfinishedInterval |
+| 124311a, 3639237 | Включение разделения после смены суток задаёт новую базу для проверки переполнения очереди | SpectrogramQueueRegressionTest.enablingMidnightSplitAfterDayChangePreservesLastQueuedInterval |
+| 124311a, 3639237 | Откат времени прибора при росте настенного времени не объединяется с предыдущим кадром | SpectrogramQueueRegressionTest.fullQueueRejectsDetectorTimeRollbackEvenWhenWallClockAdvances |
+| 124311a, 3639237 | Дубли снимков объединяются, а рост счётчиков при том же времени даёт строку нулевой длительности | SpectrogramQueueRegressionTest.fullQueueCoalescesDuplicateSnapshotsAndFlushesSameTimeGrowthAtZeroDuration |
+| 124311a, 3639237 | Сбой записи перед отказом полной очереди не дублирует закрытие и подтверждение | SpectrogramQueueRegressionTest.queuedWriteFailureBeforeFullQueueRejectionDoesNotCloseOrConfirmAgain |
+| 371b5dd | Исчезновение исходника при открытом диалоге не оставляет временной копии, после возврата файла повтор открывает 259 строк | SpectrogramRecoveryUiTest.missingRecoverySourceFailsWithoutResidueAndSucceedsAfterRestore |
+| 371b5dd | Конфликт при публикации сохраняет чужую ссылку и соседнюю запись, после освобождения имени повтор открывает полную копию | SpectrogramRecoveryUiTest.recoveryPublishConflictPreservesForeignLinkAndAllowsRetry |
+| 7196e46 | Переход к пустому графику удаляет старые полосы, при нехватке места оси пропускаются | SpectrogramRenderingRegressionTest.clearingToEmptyCanvasRemovesOldStripsAndSkipsAxesWithoutRoom |
+| 7196e46 | Частичное окно ограничивает готовый растр с сохранением крайних цветов | SpectrogramRenderingRegressionTest.preparedRasterCanvasClipsPartialWindowAndKeepsPaletteExtremes |
+| 7196e46 | Сжатые группы используют точные границы пикселей и ограничивают пики диапазоном палитры | SpectrogramRenderingRegressionTest.compressedTilePeaksUseExactPixelBoundsAndClipToPaletteEnds |
+| 7196e46 | Отрицательная разность, нулевое значение и отсутствие данных различимы на холсте | SpectrogramRenderingRegressionTest.signedDifferenceCanvasKeepsNegativeZeroAndMissingTilesDistinct |
+| 195a6be | Правка и сброс фильтров поиска сохраняют ожидаемые границы при повторном открытии | SpectrogramScreenTest.searchDialogEditsResetFiltersAndRangeAcrossReopen |
+| 195a6be | Диалог поиска проверяет пользовательский разрыв, отмену и сброс при повторном открытии | SpectrogramScreenTest.searchDialogValidatesCancelsAndResetsCustomGapAcrossReopen |
+| 13c7f94 | После пересоздания настроек возврат стрелкой сохраняет изменённое имя записи | SpectrogramStartupTest.settingsHomeSavesEditedRecordingNameAfterRecreation |
+| 7adefe6, 3639237 | Оборванная группа отклоняет число разреженных элементов, не помещающихся в остаток строки | aswf.CodecMutationGapTest.tornGroupedTailRejectsUnfundedSparseEntries, aswf8.CodecMutationGapTest.tornGroupedTailRejectsUnfundedSparseEntries |
+| 7adefe6, 3639237 | Необязательные поля старой строки после обязательной пары проверяются по длине | aswf.CodecMutationGapTest.tornLegacyFieldsContinuePastMandatoryPairAndRejectWrongLengths, aswf8.CodecMutationGapTest.tornLegacyFieldsContinuePastMandatoryPairAndRejectWrongLengths |
+| 7adefe6, 3639237 | Частичный заголовок при дописывании учитывает несжатые данные и неоднозначность хвоста | aswf.CodecMutationGapTest.appendOnlyPartialHeadersCheckRawFallbacksAndAmbiguity, aswf8.CodecMutationGapTest.appendOnlyPartialHeadersCheckRawFallbacksAndAmbiguity |
+| 7adefe6, 3639237 | Проверка прерванного состояния с маской 7 без телеметрии обнаруживает изменение префикса | aswf.CodecMutationGapTest.interruptedMaskSevenStateWithoutTelemetryValidatesAndRejectsChangedPrefix, aswf8.CodecMutationGapTest.interruptedMaskSevenStateWithoutTelemetryValidatesAndRejectsChangedPrefix |
+| 54053b8 | Полоса учитывает дробные границы исходных каналов и отсутствие времени | SpectrogramBandTest.channelBandAppliesFractionalOriginalChannelBoundsAndRejectsUntimedData |
+| 54053b8 | Энергетическая полоса учитывает обе границы кривой и обновляет маску при смене параметров | SpectrogramBandTest.energyBandUsesInclusiveCurveLimitsAndRebuildsMaskForChangedInputs |
+| 3639237 | Вытеснение строк из сегментов сохраняет корректные локальные и глобальные координаты | SpectrogramDataCoverageTest.archivedSegmentsAfterEvictionKeepDistinctGlobalAndLocalCoordinates |
+| 3639237 | Сгруппированные строки сохраняют число исходных строк и внешние отметки времени без подмены среднего | SpectrogramDataCoverageTest.groupedRowsExposeRawCountsOuterBoundaryTimesAndNoRawAverage |
+| 3639237 | Среднее нескольких частей требует одинаковых прибора и калибровки | SpectrogramDataCoverageTest.averagesRequireMatchingDetectorAndCalibrationAcrossSegments |
+| 3639237 | Отрицательный лимит отклоняется без потери окна, нулевой лимит остаётся допустимым | SpectrogramModelBoundaryTest.negativeLimitIsRejectedWithoutChangingTheCurrentWindow |
+| 3639237 | Автоматический выбор уровня округляет размер только при соблюдении бюджета страницы | SpectrogramOverviewTest.automaticLevelFitRoundsOnlyWhenReducedPageFitsBudget |
+| 3639237 | Максимум кадра учитывает модуль конечных значений только в заданном срезе | SpectrogramScanTest.frameMaximumKeepsLargestFiniteMagnitudeFromRequestedSlice |
+| 124311a, 3639237 | При отказе SAF в режиме rw очистка сохраняет пустой документ с блокировкой другого клиента, который затем записывает данные | SpectrogramPublicationRetryTest.refusedReadWriteDoesNotDeleteLockedSequentialDestination |
+| d317e8a | При свободной памяти ниже 32 МиБ и при явном сигнале дефицита кэш отключается, после сброса доступный бюджет восстанавливается | SpectrogramWindowLoaderTest.cacheBudgetHonorsMemoryThresholdAndExplicitPressureIndependently |

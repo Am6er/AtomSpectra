@@ -766,16 +766,26 @@ final class SpectrogramStorage {
     }
 
     static void discardEmpty(Context c, Uri target) {
-        try {
-            try (InputStream input = c.getContentResolver().openInputStream(target)) {
-                if (input == null || input.read() != -1) return;
-            }
-            // An empty read may be a snapshot taken before another client wrote to the URI.
+        try (InputStream input = c.getContentResolver().openInputStream(target)) {
+            if (!(input instanceof FileInputStream) || input.read() != -1) return;
             SpectrogramMetadataCache.Document current = SpectrogramMetadataCache.stat(c, target, null);
             if (current == null || current.size != 0) return;
-            if ("file".equals(target.getScheme())) discard(new File(target.getPath()));
-            else android.provider.DocumentsContract.deleteDocument(c.getContentResolver(), target);
-        } catch (IOException | RuntimeException e) {
+            // SAF may serve a separate snapshot on read. Require the same regular
+            // file on a non-truncating writer and keep its lock until deletion.
+            ParcelFileDescriptor fd = c.getContentResolver().openFileDescriptor(target, "wa");
+            if (fd == null) return;
+            try (FileOutputStream output = new ParcelFileDescriptor.AutoCloseOutputStream(fd)) {
+                StructStat read = Os.fstat(((FileInputStream) input).getFD());
+                StructStat write = Os.fstat(output.getFD());
+                if (!android.system.OsConstants.S_ISREG(write.st_mode)
+                        || read.st_dev != write.st_dev || read.st_ino != write.st_ino) return;
+                try (java.nio.channels.FileLock guard = output.getChannel().tryLock(1L << 62, 1, false)) {
+                    if (guard == null || output.getChannel().size() != 0) return;
+                    if ("file".equals(target.getScheme())) discard(new File(target.getPath()));
+                    else android.provider.DocumentsContract.deleteDocument(c.getContentResolver(), target);
+                }
+            }
+        } catch (ErrnoException | IOException | RuntimeException e) {
             AtomSpectraLog.error(c, TAG, "Cannot remove empty ASWF document", e);
         }
     }

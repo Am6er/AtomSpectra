@@ -23,9 +23,11 @@ final class SpectrogramMemory {
         return rt.maxMemory() - rt.totalMemory() + rt.freeMemory();
     }
 
-    static int profile() {
-        if (pressure || free() < 32 * MIB) return 2;
-        if (mode == 0 && Runtime.getRuntime().maxMemory() < 192 * MIB) return 1;
+    static int profile() { return profile(free(), Runtime.getRuntime().maxMemory()); }
+
+    static int profile(long available, long heapLimit) {
+        if (pressure || available < 32 * MIB) return 2;
+        if (mode == 0 && heapLimit < 192 * MIB) return 1;
         return mode;
     }
 
@@ -52,7 +54,10 @@ final class SpectrogramMemory {
         return (int) (Math.min(cap, free() / 4) / 10240);
     }
 
-    static long cacheBytes() {
-        return Math.min(free() / 12, profile() == 2 ? 0 : profile() == 1 ? 2 * MIB : 12 * MIB);
+    static long cacheBytes() { return cacheBytes(free(), Runtime.getRuntime().maxMemory()); }
+
+    static long cacheBytes(long available, long heapLimit) {
+        int profile = profile(available, heapLimit);
+        return Math.min(available / 12, profile == 2 ? 0 : profile == 1 ? 2 * MIB : 12 * MIB);
     }
 }

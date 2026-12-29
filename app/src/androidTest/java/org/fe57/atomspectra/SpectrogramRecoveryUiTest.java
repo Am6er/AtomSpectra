@@ -346,6 +346,20 @@ public class SpectrogramRecoveryUiTest {
     }
 
     @Test public void occupiedRecoveryTargetRemainsIntactWhenBusySourceFailsAndRetrySucceeds() throws Exception {
+        retryRecovery(Fault.BUSY);
+    }
+
+    @Test public void missingRecoverySourceFailsWithoutResidueAndSucceedsAfterRestore() throws Exception {
+        retryRecovery(Fault.MISSING);
+    }
+
+    @Test public void recoveryPublishConflictPreservesForeignLinkAndAllowsRetry() throws Exception {
+        retryRecovery(Fault.CONFLICT);
+    }
+
+    private enum Fault { BUSY, MISSING, CONFLICT }
+
+    private void retryRecovery(Fault fault) throws Exception {
         assertNull("Clean emulator required", PrefHelper.getWorkingDir(app, false));
         data.clear();
         Map<String, ?> old = prefs.getAll();
@@ -357,6 +371,11 @@ public class SpectrogramRecoveryUiTest {
         String prefix = base.substring(0, base.lastIndexOf('.')) + " (";
         File neighbour = new File(dir, SpectrogramName.available(base,
                 java.util.Collections.singleton(file.getName())));
+        File conflict = new File(dir, SpectrogramName.available(base,
+                new HashSet<>(java.util.Arrays.asList(file.getName(), neighbour.getName()))));
+        long sourceTime = file.lastModified();
+        String missingPath = new File(dir, java.util.UUID.randomUUID().toString()).getPath();
+        boolean linkCreated = false;
         assertFalse("Neighbour must be created by this test", neighbour.exists());
         byte[] neighbourBytes = {11, 13, 17, 19, 23, 29, 31, 37};
         Files.write(neighbour.toPath(), neighbourBytes);
@@ -389,9 +408,17 @@ public class SpectrogramRecoveryUiTest {
                 test.runOnMainSync(() -> firstDialog.set(focusedRecoveryDialog(file)));
                 assertNotNull("Recovery dialog must be visible before the fault", firstDialog.get());
 
-                lockFile = new RandomAccessFile(file, "rw");
-                held = lockFile.getChannel().lock(1L << 62, 1, false);
-                assertTrue("Source lock must be held", held.isValid());
+                if (fault == Fault.BUSY) {
+                    lockFile = new RandomAccessFile(file, "rw");
+                    held = lockFile.getChannel().lock(1L << 62, 1, false);
+                    assertTrue("Source lock must be held", held.isValid());
+                } else if (fault == Fault.MISSING) {
+                    Files.delete(file.toPath());
+                } else {
+                    // exists() follows links, but exclusive creation must see this occupied name.
+                    android.system.Os.symlink(missingPath, conflict.getPath());
+                    linkCreated = true;
+                }
                 // createRecoveryStage reserves its output in aswf-native before trying the source lock.
                 // Waiting for that reservation to disappear proves the failed attempt has finished,
                 // without sleeping or letting the retry race it.
@@ -403,7 +430,7 @@ public class SpectrogramRecoveryUiTest {
                 origins.registerOnSharedPreferenceChangeListener(watcher);
 
                 action(file, R.string.spg_recovery_copy, true, false);
-                await("Busy recovery must abandon its stage and close the dialog", () -> {
+                await(fault + " must abandon its stage and close the dialog", () -> {
                     String name = abandonedName.get();
                     if (name == null || origins.contains(name)) return false;
                     if (new File(dir, name + SpectrogramCatalog.STAGING).exists()) return false;
@@ -420,6 +447,17 @@ public class SpectrogramRecoveryUiTest {
                     assertNull("Failed recovery must not open a viewer", viewer());
                     assertNull("Failed recovery must not install an archive", data.archive());
                 });
+                if (fault == Fault.MISSING) {
+                    assertFalse(file.exists());
+                    assertTrue(app.getSharedPreferences("pending-aswf", 0).contains(file.getName()));
+                    Files.write(file.toPath(), sourceBytes, java.nio.file.StandardOpenOption.CREATE_NEW);
+                    assertTrue(file.setLastModified(sourceTime));
+                } else if (fault == Fault.CONFLICT) {
+                    assertEquals(conflict.getName(), abandoned);
+                    assertEquals(missingPath, android.system.Os.readlink(conflict.getPath()));
+                    Files.delete(conflict.toPath());
+                    linkCreated = false;
+                }
                 assertTrue("Failed recovery must keep the source interrupted",
                         SpectrogramStorage.interrupted(app).contains(file));
                 assertArrayEquals("Failed recovery changed the source", sourceBytes, Files.readAllBytes(file.toPath()));
@@ -428,11 +466,13 @@ public class SpectrogramRecoveryUiTest {
 
                 origins.unregisterOnSharedPreferenceChangeListener(watcher);
                 watcher = null;
-                assertTrue("Source lock must still be held", held.isValid());
-                held.release();
-                held = null;
-                lockFile.close();
-                lockFile = null;
+                if (fault == Fault.BUSY) {
+                    assertTrue("Source lock must still be held", held.isValid());
+                    held.release();
+                    held = null;
+                    lockFile.close();
+                    lockFile = null;
+                }
 
                 screen.recreate();
                 action(file, R.string.spg_recovery_copy, true, false);
@@ -473,6 +513,7 @@ public class SpectrogramRecoveryUiTest {
         } finally {
             test.removeMonitor(system);
             File archived = recovered;
+            if (linkCreated) Files.deleteIfExists(conflict.toPath());
             if (archived == null && data.archive() != null && data.archive().tail() != null
                     && data.archive().tail().file.getName().startsWith(prefix))
                 archived = data.archive().tail().file;

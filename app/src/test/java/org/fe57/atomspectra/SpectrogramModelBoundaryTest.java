@@ -12,6 +12,23 @@ import java.util.Map;
 import static org.junit.Assert.*;
 
 public class SpectrogramModelBoundaryTest {
+    @Test public void negativeLimitIsRejectedWithoutChangingTheCurrentWindow() {
+        AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+        data.setLimit(1);
+        data.addWindowSegment(null, 8, 41, "A");
+        double[] grid = {0, 1};
+        data.addDelta(new long[]{10, 4}, 2, 2000, grid, RowTelemetry.EMPTY);
+        assertThrows(IllegalArgumentException.class, () -> data.setLimit(-1));
+        assertArrayEquals(new double[]{5, 2}, data.takeSnapshot().averageSpectrum(0, 0, 0, 0), 0);
+
+        data.addDelta(new long[]{7, 9}, 1, 3000, grid, RowTelemetry.EMPTY);
+        AtomSpectraSpectrogramData.Snapshot after = data.takeSnapshot();
+        assertEquals(1, data.rowCount());
+        assertEquals(1, after.firstRow());
+        assertEquals(42, after.resolveExportRanges(0, 0, 0, 0).get(0).fileFromDelta);
+        assertArrayEquals(new double[]{7, 9}, after.averageSpectrum(0, 0, 0, 0), 0);
+    }
+
     @Test public void invalidSelectionsHaveNeitherAveragesNorFileRanges() {
         AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
         AtomSpectraSpectrogramData.Snapshot empty = data.takeSnapshot();

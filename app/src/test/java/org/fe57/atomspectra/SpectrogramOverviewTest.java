@@ -491,4 +491,19 @@ public class SpectrogramOverviewTest {
             out.write(bytes);
         }
     }
+
+    @Test public void automaticLevelFitRoundsOnlyWhenReducedPageFitsBudget() {
+        assertEquals(0, SpectrogramLevels.fitBin(0, 6600, 1_000_000));
+        assertEquals(63, SpectrogramLevels.fitBin(63, 6600, 1_000_000));
+        assertEquals(66, SpectrogramLevels.fitBin(64, 1, 9));
+        assertEquals(66, SpectrogramLevels.fitBin(65, 6600, 900));
+        assertEquals(68, SpectrogramLevels.fitBin(65, 6600, 899));
+        assertEquals(68, SpectrogramLevels.fitBin(65, 6600, 686));
+        assertEquals(66, SpectrogramLevels.fitBin(65, 6600, 685));
+        assertEquals(66, SpectrogramLevels.fitBin(65, 6600, 300));
+        assertEquals(65, SpectrogramLevels.fitBin(65, 6600, 299));
+        assertEquals(72, SpectrogramLevels.fitBin(67, 1, 9));
+        assertEquals(999_996, SpectrogramLevels.fitBin(999_995, 1, 9));
+        assertEquals(999_997, SpectrogramLevels.fitBin(999_997, 1, 9));
+    }
 }

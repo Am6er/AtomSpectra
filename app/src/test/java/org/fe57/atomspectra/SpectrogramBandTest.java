@@ -91,4 +91,50 @@ public class SpectrogramBandTest {
         assertEquals(6, SpectrogramBand.FULL.upperChannel(7), 0);
         assertEquals(0, SpectrogramBand.FULL.upperChannel(0), 0);
     }
+
+    @Test public void channelBandAppliesFractionalOriginalChannelBoundsAndRejectsUntimedData() {
+        long[] counts = {10, 20, 30, 40, 50};
+        double[] calibration = {0, 1};
+        assertEquals(35d, new SpectrogramBand(false, 1.2, 3.9).rate(counts, 2d, calibration), 0d);
+        assertEquals(45d, new SpectrogramBand(false, 1d, 3d).rate(counts, 2d, calibration), 0d);
+        assertEquals(15d, new SpectrogramBand(false, 1.01, 2.99).rate(counts, 2d, calibration), 0d);
+        assertEquals(5d, new SpectrogramBand(false, -.9d, .9d).rate(counts, 2d, calibration), 0d);
+        assertEquals(75d, new SpectrogramBand(false, -Double.MAX_VALUE, Double.POSITIVE_INFINITY)
+                .rate(counts, 2d, calibration), 0d);
+        assertEquals(25d, new SpectrogramBand(false, 3.9d, 99d).rate(counts, 2d, calibration), 0d);
+        assertTrue(Double.isNaN(new SpectrogramBand(false, 5d, Double.POSITIVE_INFINITY)
+                .rate(counts, 2d, calibration)));
+        assertTrue(Double.isNaN(new SpectrogramBand(false, -1d, -.1d)
+                .rate(counts, 2d, calibration)));
+        assertTrue(Double.isNaN(new SpectrogramBand(false, 0d, 0d)
+                .rate(new long[0], 2d, calibration)));
+        SpectrogramBand single = new SpectrogramBand(false, 0d, 0d);
+        for (double seconds : new double[]{0d, -1d, Double.NaN})
+            assertTrue(Double.isNaN(single.rate(counts, seconds, calibration)));
+    }
+
+    @Test public void energyBandUsesInclusiveCurveLimitsAndRebuildsMaskForChangedInputs() {
+        double[] curve = {4, -4, 1};
+        long[] counts = {1, 2, 4, 8, 16};
+        long[] longer = {1, 2, 4, 8, 16, 32, 64};
+        assertEquals(2.5d, new SpectrogramBand(true, 1d, 1d).rate(counts, 4d, curve), 0d);
+        assertEquals(1d, new SpectrogramBand(true, 0d, 0d).rate(counts, 4d, curve), 0d);
+
+        SpectrogramBand bound = new SpectrogramBand(true, 16d, 16d);
+        assertEquals(0d, bound.rate(counts, 4d, curve), 0d);
+        assertEquals(16d, bound.rate(longer, 4d, curve), 0d);
+        assertEquals(0d, bound.rate(counts, 4d, curve), 0d);
+        double quadratic = curve[2];
+        try {
+            curve[2] = 0d;
+            assertEquals(0d, bound.rate(longer, 4d, curve), 0d);
+        } finally {
+            curve[2] = quadratic;
+        }
+        assertEquals(16d, bound.rate(longer, 4d, curve), 0d);
+        for (double seconds : new double[]{0d, -1d, Double.NaN})
+            assertTrue(Double.isNaN(bound.rate(counts, seconds, curve)));
+        assertTrue(Double.isNaN(new SpectrogramBand(true, 0d, 4d)
+                .rate(new long[]{1}, 2d, new double[]{0d})));
+    }
 }

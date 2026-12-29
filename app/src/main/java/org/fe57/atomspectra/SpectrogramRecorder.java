@@ -72,7 +72,7 @@ final class SpectrogramRecorder {
 
     synchronized void suspended() {
         tail = null;
-        lastSubmitted = null;
+        lastSubmitted = submittedBase = null;
         if (!worker.isShutdown()) enqueue(() -> suspendedRecording = true);
     }
 
@@ -108,7 +108,7 @@ final class SpectrogramRecorder {
         // A Stop/Reset may already have enqueued the following generation.
         if (workerGeneration == generation) {
             accepting = false;
-            lastSubmitted = null;
+            lastSubmitted = submittedBase = null;
             tail = null;
         }
     }
@@ -138,6 +138,9 @@ final class SpectrogramRecorder {
     // A queued task can be replaced only until the worker claims it. Keep the
     // first sample of every series, since it is the baseline for later deltas.
     private Frame lastSubmitted;
+    // Producer-side row boundary. The writer's base can lag by the entire queue.
+    private Frame submittedBase;
+    private long submittedPartStart;
     private FrameTask tail;
 
     private static final class Frame {
@@ -168,21 +171,41 @@ final class SpectrogramRecorder {
             return previous != null && source.equals(previous.source) && interval == previous.interval
                     && midnight == previous.midnight
                     && spectrum.getSpectrumDate() >= previous.spectrum.getSpectrumDate()
+                    && spectrum.getSpectrumDate() <= Long.MAX_VALUE / 10000
                     && (!midnight || day(spectrum.getSpectrumDate()) == day(previous.spectrum.getSpectrumDate()))
                     && Double.isFinite(spectrum.getSpectrumTime())
+                    && spectrum.getSpectrumTime() < Long.MAX_VALUE / 1000000.0
                     && continuous(previous.spectrum, spectrum);
         }
     }
 
     private final class FrameTask implements Runnable {
         final long ticket = generation;
-        final Frame before;
+        final Frame before = lastSubmitted;
+        final Frame intervalStart = submittedBase;
+        final long partStart = submittedPartStart;
         Frame frame;
         boolean merged;
 
-        FrameTask(Frame before, Frame frame) {
-            this.before = before;
-            this.frame = frame;
+        // Called with the recorder locked. Replacing the tail removes any row
+        // boundary it would have created, so always start from the same snapshot.
+        void submit(Frame next) {
+            frame = lastSubmitted = next;
+            Frame start = intervalStart;
+            long now = next.spectrum.getSpectrumDate();
+            submittedPartStart = now;
+            if (before == null || !next.source.equals(before.source)
+                    || !continuous(before.spectrum, next.spectrum)) {
+                start = next;
+            } else if (now < before.spectrum.getSpectrumDate()) {
+                start = before;
+            } else if (next.midnight && day(now) != day(partStart)) {
+                start = next;
+            } else {
+                submittedPartStart = partStart;
+            }
+            submittedBase = next.spectrum.getSpectrumTime() - start.spectrum.getSpectrumTime()
+                    >= next.interval ? next : start;
         }
 
         @Override public void run() {
@@ -215,8 +238,11 @@ final class SpectrogramRecorder {
         queued = true;
         Frame next = new Frame(spectrum, source, interval, midnight, location, pressure, temperature, profile);
         if (!slots.tryAcquire()) {
-            if (tail != null && tail.frame.follows(tail.before) && next.follows(tail.frame)) {
-                tail.frame = lastSubmitted = next;
+            // Replacing a queued frame also removes a possible ASWF row boundary.
+            // Keep the accepted tail if the combined increment no longer fits.
+            if (tail != null && tail.frame.follows(tail.before) && next.follows(tail.frame)
+                    && fitsDelta(tail.intervalStart.spectrum, next.spectrum)) {
+                tail.submit(next);
                 tail.merged = true;
                 return;
             }
@@ -226,8 +252,8 @@ final class SpectrogramRecorder {
             });
             return;
         }
-        tail = new FrameTask(lastSubmitted, next);
-        lastSubmitted = next;
+        tail = new FrameTask();
+        tail.submit(next);
         enqueue(tail);
     }
 
@@ -250,7 +276,7 @@ final class SpectrogramRecorder {
         }
         queued = false;
         tail = null;
-        lastSubmitted = null;
+        lastSubmitted = submittedBase = null;
         long nextGeneration = ++generation;
         enqueue(() -> {
             File previous = file;
@@ -297,6 +323,14 @@ final class SpectrogramRecorder {
 
     private static final class InvalidFrame extends IOException {
         InvalidFrame(String message) { super(message); }
+    }
+
+    // Both frames have already passed the continuity check.
+    private static boolean fitsDelta(Spectrum previous, Spectrum next) {
+        long[] start = previous.getDataArray(), end = next.getDataArray();
+        for (int i = 0; i < end.length; i++)
+            if (end[i] - start[i] > 0xffffffffL) return false;
+        return true;
     }
 
     private void process(Frame frame) throws Exception {
@@ -410,9 +444,7 @@ final class SpectrogramRecorder {
             else gapBefore = true;
         } else if (base != null) {
             // Validate before replacing the last good frame, including a midnight split.
-            long[] start = base.getDataArray(), end = next.getDataArray();
-            for (int i = 0; i < end.length; i++)
-                if (end[i] - start[i] > 0xffffffffL) throw new InvalidFrame("ASWF delta outside u32");
+            if (!fitsDelta(base, next)) throw new InvalidFrame("ASWF delta outside u32");
             if (now < latest.spectrum.getSpectrumDate()) {
                 // Rebase the last accepted counters onto the new wall clock. The
                 // monotonic interval spans the adjustment without losing a delta.

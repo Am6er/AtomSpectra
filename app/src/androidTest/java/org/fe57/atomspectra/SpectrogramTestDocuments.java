@@ -156,6 +156,15 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
         }
         try {
             if (file(id).createNewFile()) {
+                if (leaf.matches("Run[0-9]+LockedEmpty(Sequential|Snapshot)?-[0-9_-]+[.]aswf")) {
+                    // Let the other client acquire its lock before returning the new URI.
+                    long deadline = android.os.SystemClock.elapsedRealtime() + 10000;
+                    while (!file(id.replace(".aswf", ".txt")).exists()) {
+                        if (android.os.SystemClock.elapsedRealtime() >= deadline)
+                            throw new FileNotFoundException("Missing lock witness");
+                        android.os.SystemClock.sleep(10);
+                    }
+                }
                 // A concurrent client filled the new document before the app opened it.
                 if (leaf.matches("Run[0-9]+(Stream)?Occupied-[0-9_-]+[.]aswf")) {
                     try (java.io.FileOutputStream out = new java.io.FileOutputStream(file(id))) { out.write(42); }
@@ -209,6 +218,16 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
 
     @Override public ParcelFileDescriptor openDocument(String id, String mode, CancellationSignal cancellation)
             throws FileNotFoundException {
+        if ("rw".equals(mode) && id.matches("Run[0-9]+LockedEmpty(Sequential|Snapshot)-[0-9_-]+[.]aswf"))
+            throw new FileNotFoundException("Sequential access only");
+        if ("r".equals(mode) && id.matches("Run[0-9]+LockedEmptySnapshot-[0-9_-]+[.]aswf")
+                && file(id).length() == 0) {
+            try {
+                File snapshot = File.createTempFile("snapshot", ".tmp", getContext().getCacheDir());
+                try { return ParcelFileDescriptor.open(snapshot, ParcelFileDescriptor.MODE_READ_ONLY); }
+                finally { snapshot.delete(); }
+            } catch (IOException e) { throw new FileNotFoundException(e.toString()); }
+        }
         if (id.matches("Run[0-9]+Direct-[0-9_-]+[.]aswf[.]probe")) {
             File original = file(id.substring(0, id.length() - 6));
             if (!original.isFile()) throw new FileNotFoundException(id);

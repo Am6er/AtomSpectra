@@ -29,6 +29,32 @@ public class CodecMutationGapTest {
         return ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).getInt(p) & 0xffffffffL;
     }
 
+    private static int get16(byte[] b, int p) {
+        return ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).getShort(p) & 0xffff;
+    }
+
+    private static void deleteOwn(File... files) {
+        for (File file : files) {
+            try {
+                Files.deleteIfExists(file.toPath());
+            } catch (IOException ignored) {
+                // Best-effort cleanup of only the files created by these tests.
+            }
+        }
+    }
+
+    private static void rejectRecoveryTail(File file, String reason) throws Exception {
+        try (AswfReader reader = AswfReader.openLive(file.getPath())) {
+            assertEquals(reason, assertThrows(reason, IOException.class,
+                    () -> reader.validateRecoveryTail()).getMessage());
+        }
+        assertEquals(reason, assertThrows(reason, IOException.class, () -> {
+            try (AswfWriter.WriterSession ignored = AswfWriter.recover(file.getPath())) {
+                fail("recovered damaged tail: " + reason);
+            }
+        }).getMessage());
+    }
+
     private static void put64(byte[] b, int p, long x) {
         ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).putLong(p, x);
     }
@@ -338,5 +364,209 @@ public class CodecMutationGapTest {
             rejectClosed(export, "payload byte " + at);
         }
         Files.write(export.toPath(), original);
+    }
+
+    @Test public void tornGroupedTailRejectsUnfundedSparseEntries() throws Exception {
+        File file = new File(tmp.getRoot(), "partial-group-unfunded.aswf");
+        try {
+            int second;
+            try (AswfWriter.WriterSession writer = AswfWriter.createLive(file.getPath(), 65)) {
+                writer.write(new long[65], 100);
+                second = Math.toIntExact(file.length());
+                long[] counts = new long[65];
+                counts[0] = 1;
+                writer.write(counts, 200);
+            }
+            byte[] source = Files.readAllBytes(file.toPath());
+            assertEquals(64, source[second + 40] & 255);
+            assertEquals(129, source[second + 44] & 255);
+            assertEquals(51L, get32(source, second + 4));
+
+            // The declared payload fits one sparse entry and an empty second group.
+            // Keeping only the first descriptor and promising two entries leaves no
+            // room for the second group's descriptor once this entry is funded.
+            byte[] partial = java.util.Arrays.copyOf(source, second + 45);
+            partial[second + 44] = (byte) 130;
+            Files.write(file.toPath(), partial);
+            rejectRecoveryTail(file, "invalid partial G64 sparse length");
+            assertArrayEquals(partial, Files.readAllBytes(file.toPath()));
+        } finally {
+            deleteOwn(file);
+        }
+    }
+
+    @Test public void tornLegacyFieldsContinuePastMandatoryPairAndRejectWrongLengths() throws Exception {
+        File file = new File(tmp.getRoot(), "partial-legacy-long.aswf");
+        try {
+            JSONObject meta = new JSONObject().put("kind", "export").put("source", "aswf6")
+                    .put("recovered", true).put("recovery_reason", "truncated original");
+            StringBuilder sensorName = new StringBuilder("sensor_");
+            for (int i = 0; i < 300; i++) sensorName.append('a');
+            String sensor = "{\"" + sensorName + "\":{\"value\":21,\"unit\":\"C\"}}";
+            Map<Integer, byte[]> fields = new LinkedHashMap<>();
+            fields.put(4, new byte[8]);
+            fields.put(5, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                    .putLong(123456L).array());
+            fields.put(6, new byte[20]);
+            fields.put(8, sensor.getBytes(StandardCharsets.UTF_8));
+
+            int second;
+            try (AswfWriter.WriterSession writer = AswfWriter.createLive(file.getPath(), meta, 2, null)) {
+                writer.write(Spectrum.of(10000, 100, 1, 0, 0, new long[]{9, 3}, null, fields));
+                second = Math.toIntExact(file.length());
+                writer.write(Spectrum.of(20000, 100, 1, 1, 0, new long[]{2, 1}, null, fields));
+            }
+            byte[] source = Files.readAllBytes(file.toPath());
+            int length = (int) get32(source, second + 4);
+            int fieldsStart = second + 44 + length - 48 - get16(source, second + 42);
+            assertEquals(4, source[fieldsStart] & 255);
+            assertEquals(5, source[fieldsStart + 12] & 255);
+            assertEquals(6, source[fieldsStart + 24] & 255);
+            assertEquals(8, source[fieldsStart + 48] & 255);
+            assertTrue(get16(source, fieldsStart + 50) > 264);
+
+            // Completing 4, 5 and 6 moves the legacy prefix past its ordered pair;
+            // the next header may still be truncated before its telemetry value.
+            byte[] accepted = java.util.Arrays.copyOf(source, fieldsStart + 52);
+            Files.write(file.toPath(), accepted);
+            try (AswfReader reader = AswfReader.openLive(file.getPath())) {
+                assertEquals(1, reader.rowCount());
+                assertFalse(reader.ambiguousTail());
+                reader.validateRecoveryTail();
+            }
+            try (AswfWriter.WriterSession recovered = AswfWriter.recover(file.getPath())) {
+                assertEquals(1, recovered.rowCount());
+                assertEquals(accepted.length - second, recovered.incompleteTailBytes());
+                recovered.complete();
+            }
+            try (AswfReader reader = AswfReader.open(file.getPath())) {
+                assertEquals(1, reader.rowCount());
+                assertArrayEquals(new long[]{9, 3}, reader.readRow(0).counts);
+            }
+
+            // The first legacy tag must be 4 even when only its low byte is on disk.
+            byte[] wrongFirst = java.util.Arrays.copyOf(source, fieldsStart + 1);
+            wrongFirst[fieldsStart] = 8;
+            Files.write(file.toPath(), wrongFirst);
+            rejectRecoveryTail(file, "invalid ASWF6 fields");
+            assertArrayEquals(wrongFirst, Files.readAllBytes(file.toPath()));
+
+            // A complete fixed-field length with the same low byte still cannot
+            // disagree with the legacy flags width.
+            byte[] wrongLength = java.util.Arrays.copyOf(source, fieldsStart + 4);
+            wrongLength[fieldsStart + 3] = 1;
+            Files.write(file.toPath(), wrongLength);
+            rejectRecoveryTail(file, "invalid partial TLV length");
+            assertArrayEquals(wrongLength, Files.readAllBytes(file.toPath()));
+        } finally {
+            deleteOwn(file);
+        }
+    }
+
+    @Test public void appendOnlyPartialHeadersCheckRawFallbacksAndAmbiguity() throws Exception {
+        File wide = new File(tmp.getRoot(), "append-partial-wide.aswf");
+        File ambiguous = new File(tmp.getRoot(), "append-ambiguous.aswf");
+        try {
+            int second;
+            try (AswfWriter.WriterSession writer = AswfWriter.createAppendOnly(wide.getPath(), 65536)) {
+                writer.write(new long[65536], 100);
+                second = Math.toIntExact(wide.length());
+                writer.write(new long[65536], 200);
+            }
+            byte[] source = Files.readAllBytes(wide.toPath());
+            for (long payload : new long[]{2L * 65536, 4L * 65536}) {
+                // Only the magnitude survives before byte 40. These sizes can still
+                // be raw 2- or 4-byte counts after subtracting the declared grid.
+                byte[] partial = java.util.Arrays.copyOf(source, second + 10);
+                put32(partial, second + 4, payload + 48);
+                Files.write(wide.toPath(), partial);
+                try (AswfReader reader = AswfReader.openLive(wide.getPath())) {
+                    assertEquals(1, reader.rowCount());
+                    assertFalse(reader.ambiguousTail());
+                    assertEquals(10, reader.incompleteTailBytes());
+                    assertEquals(65536, reader.channels());
+                    Spectrum row = reader.readRow(0);
+                    assertEquals(65536, row.counts.length);
+                    assertEquals(0L, row.counts[0]);
+                }
+                assertArrayEquals(partial, Files.readAllBytes(wide.toPath()));
+            }
+
+            byte[] complete;
+            try (AswfWriter.WriterSession writer = AswfWriter.createAppendOnly(ambiguous.getPath(), 2)) {
+                writer.write(new long[]{1, 2}, 100);
+            }
+            complete = Files.readAllBytes(ambiguous.toPath());
+            byte[] magic = ("ROW" + Codec.MAJOR).getBytes(StandardCharsets.US_ASCII);
+            byte[] dangling = java.util.Arrays.copyOf(complete, complete.length + 7);
+            System.arraycopy(magic, 0, dangling, complete.length, magic.length);
+            dangling[complete.length + 4] = 1;
+            Files.write(ambiguous.toPath(), dangling);
+            try (AswfReader reader = AswfReader.openLive(ambiguous.getPath())) {
+                assertEquals(1, reader.rowCount());
+                assertTrue(reader.ambiguousTail());
+                assertEquals(7, reader.incompleteTailBytes());
+                assertEquals("ambiguous tail", assertThrows(IOException.class,
+                        () -> reader.validateRecoveryTail()).getMessage());
+                assertArrayEquals(new long[]{1, 2}, reader.readRow(0).counts);
+            }
+            assertEquals("impossible partial row length", assertThrows(IOException.class, () -> {
+                try (AswfWriter.WriterSession ignored = AswfWriter.recover(ambiguous.getPath())) {
+                    fail("recovered an ambiguous append-only tail");
+                }
+            }).getMessage());
+            assertArrayEquals(dangling, Files.readAllBytes(ambiguous.toPath()));
+        } finally {
+            deleteOwn(wide, ambiguous);
+        }
+    }
+
+    @Test public void interruptedMaskSevenStateWithoutTelemetryValidatesAndRejectsChangedPrefix() throws Exception {
+        File file = new File(tmp.getRoot(), "mask7-open-state.aswf");
+        try {
+            byte[] open;
+            byte[] complete;
+            try (AswfWriter.WriterSession writer = AswfWriter.openRawHeader(
+                    file.getPath(), META, 2, 4, 7, 0, null)) {
+                writer.write(new long[]{11, 23}, 100);
+                open = Files.readAllBytes(file.toPath());
+                writer.complete();
+                complete = Files.readAllBytes(file.toPath());
+            }
+            int state = open.length;
+            assertTrue(complete.length > state);
+            assertEquals('S', complete[state]);
+            for (int cut : new int[]{1, 8, 32}) {
+                byte[] partial = java.util.Arrays.copyOf(open, state + cut);
+                System.arraycopy(complete, state, partial, state, cut);
+                Files.write(file.toPath(), partial);
+                try (AswfReader reader = AswfReader.openLive(file.getPath())) {
+                    assertEquals(1, reader.rowCount());
+                    assertFalse(reader.ambiguousTail());
+                    assertEquals(cut, reader.incompleteTailBytes());
+                    reader.validateRecoveryTail();
+                    assertArrayEquals(new long[]{11, 23}, reader.readRow(0).counts);
+                }
+                assertArrayEquals(partial, Files.readAllBytes(file.toPath()));
+            }
+
+            byte[] damaged = java.util.Arrays.copyOf(open, state + 32);
+            System.arraycopy(complete, state, damaged, state, 32);
+            damaged[state + 12] ^= 1;
+            Files.write(file.toPath(), damaged);
+            String reason = "unrecognized interrupted STA" + Codec.MAJOR + " trailer";
+            try (AswfReader reader = AswfReader.openLive(file.getPath())) {
+                assertEquals(reason, assertThrows(IOException.class,
+                        () -> reader.validateRecoveryTail()).getMessage());
+            }
+            assertEquals(reason, assertThrows(IOException.class, () -> {
+                try (AswfWriter.WriterSession ignored = AswfWriter.recover(file.getPath())) {
+                    fail("recovered a changed interrupted state");
+                }
+            }).getMessage());
+            assertArrayEquals(damaged, Files.readAllBytes(file.toPath()));
+        } finally {
+            deleteOwn(file);
+        }
     }
 }

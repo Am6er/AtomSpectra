@@ -9,7 +9,10 @@ import java.util.concurrent.Executors;
 
 /** One reader per request. Never share a cursor with the recorder or a map/export task. */
 final class SpectrogramWindowLoader {
-    interface CacheBudget { long bytes(); }
+    interface CacheBudget {
+        long bytes();
+        default boolean readAhead() { return SpectrogramMemory.profile() == 0; }
+    }
 
     private final CacheBudget cacheBudget;
 
@@ -99,7 +102,7 @@ final class SpectrogramWindowLoader {
             token.check();
             block(request, prefix, reader, first, token, from, to, data);
         }
-        if (SpectrogramMemory.profile() == 0) {
+        if (cacheBudget.readAhead()) {
             long left = from - from % BLOCK - BLOCK;
             long right = to + (BLOCK - to % BLOCK) % BLOCK;
             if (left >= 0) block(request, prefix, reader, left, token, 0, 0, null);

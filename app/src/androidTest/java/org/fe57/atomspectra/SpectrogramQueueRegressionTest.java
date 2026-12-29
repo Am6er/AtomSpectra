@@ -40,7 +40,11 @@ public class SpectrogramQueueRegressionTest {
         data.clear();
         SpectrogramStorage.beginExport();
         recorder = new SpectrogramRecorder(app, new SpectrogramRecorder.Listener() {
-            public void opened() { opens.incrementAndGet(); opened.countDown(); }
+            public void opened() {
+                track(data.archive().tail().file);
+                opens.incrementAndGet();
+                opened.countDown();
+            }
             public void updated() { updated.countDown(); }
             public void closed() { closes.incrementAndGet(); }
             public void confirmed(long timeMillis) { confirmations.add(timeMillis); }
@@ -127,7 +131,7 @@ public class SpectrogramQueueRegressionTest {
     }
 
     private File track(File file) {
-        owned.add(file);
+        if (!owned.contains(file)) owned.add(file);
         return file;
     }
 
@@ -139,7 +143,7 @@ public class SpectrogramQueueRegressionTest {
                 app.getSharedPreferences(prefs, Context.MODE_PRIVATE).edit().remove(name).commit();
             }
             String id = SpectrogramCatalog.id(app, file);
-            if (id != null && SpectrogramCatalog.files(app, id).equals(Collections.singletonList(file))) {
+            if (id != null && owned.containsAll(SpectrogramCatalog.files(app, id))) {
                 app.getSharedPreferences("aswf-series", Context.MODE_PRIVATE).edit().remove(id).commit();
             }
             SpectrogramStorage.discard(file);
@@ -191,6 +195,80 @@ public class SpectrogramQueueRegressionTest {
         stop();
         assertEquals(0, failures.get());
         verify(9);
+    }
+
+    @Test public void fullQueuePreservesLastRepresentableMergedDeltaOnOverflow() throws Exception {
+        fill();
+        File file = track(data.archive().tail().file);
+        // Frame 7 ends at 17. Replacing frame 8 by frame 9 fills, but does not exceed, a u32.
+        long limit = 17 + 0xffffffffL;
+        recorder.frame(sample(9, date(9), false).setSpectrumOnly(new long[]{limit, 38, 0, 0}),
+                "A", 1, false, null, 0, null, SensitivityProfile.NANO8);
+        assertTrue(recorder.acceptingFrames());
+        recorder.frame(sample(10, date(10), false).setSpectrumOnly(new long[]{limit + 1, 40, 0, 0}),
+                "A", 1, false, null, 0, null, SensitivityProfile.NANO8);
+        release.countDown();
+        assertTrue(failed.await(10, TimeUnit.SECONDS));
+        stop();
+        assertEquals(1, failures.get());
+        assertEquals(1, closes.get());
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+            assertTrue(reader.isComplete());
+            assertEquals(8, reader.rowCount());
+            aswf8.Spectrum last = reader.readRow(7);
+            assertArrayEquals(new long[]{0xffffffffL, 4, 0, 0}, last.counts);
+            assertEquals(2_000_000L, last.durationUs);
+            assertEquals(date(9) * 10000L, last.endTicks);
+        }
+        assertEquals(Collections.singletonList(date(9)), confirmations);
+    }
+
+    @Test public void fullQueueChecksMergedCountsFromStartOfUnfinishedInterval() throws Exception {
+        send(0, "A", 4, false, date(0), false);
+        assertTrue(opened.await(10, TimeUnit.SECONDS));
+        File file = track(data.archive().tail().file);
+        send(4, "A", 4, false, date(4), false);
+        assertTrue(blocked.await(10, TimeUnit.SECONDS));
+        for (int i = 5; i <= 11; i++) send(i, "A", 4, false, date(i), false);
+        // Fits relative to frame 10, but not relative to the last row boundary at 8.
+        recorder.frame(sample(12, date(12), false).setSpectrumOnly(new long[]{18 + 0x100000000L, 44, 0, 0}),
+                "A", 4, false, null, 0, null, SensitivityProfile.NANO8);
+        release.countDown();
+        assertTrue(failed.await(10, TimeUnit.SECONDS));
+        stop();
+        assertEquals(1, failures.get());
+        assertEquals(1, closes.get());
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+            assertTrue(reader.isComplete());
+            assertEquals(3, reader.rowCount());
+            aswf8.Spectrum last = reader.readRow(2);
+            assertArrayEquals(new long[]{3, 6, 0, 0}, last.counts);
+            assertEquals(3_000_000L, last.durationUs);
+            assertEquals(date(11) * 10000L, last.endTicks);
+        }
+        assertEquals(Collections.singletonList(date(11)), confirmations);
+    }
+
+    @Test public void enablingMidnightSplitAfterDayChangePreservesLastQueuedInterval() throws Exception {
+        long tomorrow = 86_400_000L;
+        send(0, "A", 4, false, date(0), false);
+        assertTrue(opened.await(10, TimeUnit.SECONDS));
+        File first = track(data.archive().tail().file);
+        send(4, "A", 4, false, date(4), false);
+        assertTrue(blocked.await(10, TimeUnit.SECONDS));
+        for (int i = 5; i <= 11; i++) send(i, "A", 4, i >= 7, date(i) + tomorrow, false);
+        // The new part begins at 7, when splitting was enabled, not at frame 8.
+        recorder.frame(sample(12, date(12) + tomorrow, false)
+                        .setSpectrumOnly(new long[]{18 + 0xffffffffL, 44, 0, 0}),
+                "A", 4, true, null, 0, null, SensitivityProfile.NANO8);
+        release.countDown();
+        assertTrue(failed.await(10, TimeUnit.SECONDS));
+        stop();
+        assertEquals(1, failures.get());
+        assertEquals(2, closes.get());
+        assertComplete(first, 2, 7, 14, 7_000_000L);
+        assertComplete(track(data.archive().tail().file), 1, 4, 8, 4_000_000L);
+        assertEquals(date(11) + tomorrow, (long) confirmations.get(confirmations.size() - 1));
     }
 
     @Test public void fullQueueRejectsDifferentDeviceAndClosesValidPrefixOnce() throws Exception {
@@ -449,5 +527,91 @@ public class SpectrogramQueueRegressionTest {
         }
         assertEquals("Completion must not repeat the checkpoint already sent for the old part",
                 Arrays.asList(date(1), date(9)), confirmations);
+    }
+
+    @Test public void fullQueueRejectsDetectorTimeRollbackEvenWhenWallClockAdvances() throws Exception {
+        fill();
+        track(data.archive().tail().file);
+        Spectrum stale = sample(9, date(9), false).setSpectrumTime(17.5);
+        recorder.frame(stale, "A", 1, false, null, 0, null, SensitivityProfile.NANO8);
+        rejectedRun();
+        assertEquals(app.getString(R.string.spg_queue_full), failure.get().getMessage());
+        assertEquals(1, closes.get());
+        assertEquals(Collections.singletonList(date(8)), confirmations);
+    }
+
+    @Test public void fullQueueCoalescesDuplicateSnapshotsAndFlushesSameTimeGrowthAtZeroDuration() throws Exception {
+        send(0, "A", 1, false, date(0), false);
+        assertTrue(opened.await(10, TimeUnit.SECONDS));
+        File file = track(data.archive().tail().file);
+        send(1, "A", 1, false, date(1), false);
+        assertTrue(blocked.await(10, TimeUnit.SECONDS));
+        for (int i = 2; i <= 8; i++) frame(1, "A");
+        Spectrum sameTimeGrowth = sample(2, date(1), false).setSpectrumTime(11);
+        recorder.frame(sameTimeGrowth, "A", 1, false, null, 0, null, SensitivityProfile.NANO8);
+        assertTrue("Duplicate backlog is coalesced instead of rejecting the writer", recorder.acceptingFrames());
+        release.countDown();
+        stop();
+
+        assertEquals(0, failures.get());
+        assertEquals(1, opens.get());
+        assertEquals(1, closes.get());
+        assertEquals(2, rowWrites.get());
+        assertEquals(2, data.archive().total);
+        assertFalse(data.archive().incomplete);
+        assertEquals(Collections.singletonList(date(1)), confirmations);
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+            assertTrue(reader.isComplete());
+            assertEquals(2, reader.rowCount());
+            assertArrayEquals(new double[]{10, 20, 0, 0}, reader.baseline(), 0);
+            aswf8.Spectrum first = reader.readRow(0);
+            assertEquals(0, first.sequence);
+            assertEquals(1000000L, first.durationUs);
+            assertEquals(date(1) * 10000L, first.endTicks);
+            assertArrayEquals(new long[]{1, 2, 0, 0}, first.counts);
+            aswf8.Spectrum extra = reader.readRow(1);
+            assertEquals(1, extra.sequence);
+            assertEquals(0L, extra.durationUs);
+            assertEquals(date(1) * 10000L, extra.endTicks);
+            assertArrayEquals(new long[]{1, 2, 0, 0}, extra.counts);
+        }
+    }
+
+    @Test public void queuedWriteFailureBeforeFullQueueRejectionDoesNotCloseOrConfirmAgain() throws Exception {
+        syncThrough = 1;
+        failBeforeWrite = 2;
+        fill();
+        frame(9, "B");
+        assertFalse(recorder.acceptingFrames());
+        File file = track(data.archive().tail().file);
+        release.countDown();
+        assertTrue(failed.await(10, TimeUnit.SECONDS));
+        assertFalse(recorder.acceptingFrames());
+        Exception error = failure.get();
+        assertNotNull(error);
+        assertTrue(error instanceof IOException);
+        assertEquals("Simulated write failure at start of the next part", error.getMessage());
+        stop();
+
+        assertEquals(1, failures.get());
+        assertEquals(1, opens.get());
+        assertEquals(1, closes.get());
+        assertEquals("Backlog after the failed write and the queue rejection are not replayed", 2, rowWrites.get());
+        assertEquals(Collections.singletonList(date(1)), confirmations);
+        assertTrue(data.archive().incomplete);
+        assertEquals(1, data.archive().total);
+        assertEquals(file, data.archive().tail().file);
+        assertFalse(SpectrogramStorage.hasReceipt(app, file));
+        assertTrue(app.getSharedPreferences("pending-aswf", Context.MODE_PRIVATE).contains(file.getName()));
+        try (aswf8.AswfReader reader = aswf8.AswfReader.openLive(file.getPath())) {
+            assertFalse(reader.isComplete());
+            assertEquals(1, reader.rowCount());
+            aswf8.Spectrum row = reader.readRow(0);
+            assertEquals(1, row.session);
+            assertEquals(0, row.sequence);
+            assertArrayEquals(new long[]{1, 2, 0, 0}, row.counts);
+            assertEquals(1000000L, row.durationUs);
+            assertEquals(date(1) * 10000L, row.endTicks);
+        }
     }
 }

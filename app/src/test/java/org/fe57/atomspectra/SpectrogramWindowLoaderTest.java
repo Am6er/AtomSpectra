@@ -19,6 +19,37 @@ import static org.junit.Assert.*;
 public class SpectrogramWindowLoaderTest {
     @Rule public TemporaryFolder tmp = new TemporaryFolder();
 
+    // Keep the production trim/reset policy, but isolate reads from unrelated
+    // allocations and GC in the shared Gradle test worker.
+    private static final long AVAILABLE = 192 * SpectrogramMemory.MIB;
+    private static final long HEAP_LIMIT = 256 * SpectrogramMemory.MIB;
+    private static final SpectrogramWindowLoader.CacheBudget BUDGET = new SpectrogramWindowLoader.CacheBudget() {
+        @Override public long bytes() { return SpectrogramMemory.cacheBytes(AVAILABLE, HEAP_LIMIT); }
+        @Override public boolean readAhead() { return SpectrogramMemory.profile(AVAILABLE, HEAP_LIMIT) == 0; }
+    };
+
+    @Test public void cacheBudgetHonorsMemoryThresholdAndExplicitPressureIndependently() {
+        long boundary = 32 * SpectrogramMemory.MIB;
+        try {
+            assertEquals(2, SpectrogramMemory.profile(boundary - 1, HEAP_LIMIT));
+            assertEquals(0, SpectrogramMemory.cacheBytes(boundary - 1, HEAP_LIMIT));
+            long smallHeap = 192 * SpectrogramMemory.MIB;
+            assertEquals(1, SpectrogramMemory.profile(boundary, smallHeap - 1));
+            assertEquals(2 * SpectrogramMemory.MIB, SpectrogramMemory.cacheBytes(boundary, smallHeap - 1));
+            assertEquals(0, SpectrogramMemory.profile(boundary, smallHeap));
+            assertEquals(boundary / 12, SpectrogramMemory.cacheBytes(boundary, HEAP_LIMIT));
+            assertEquals(12 * SpectrogramMemory.MIB, BUDGET.bytes());
+            assertTrue(BUDGET.readAhead());
+            SpectrogramMemory.trim();
+            assertEquals(0, BUDGET.bytes());
+            assertFalse(BUDGET.readAhead());
+        } finally {
+            SpectrogramMemory.reset();
+        }
+        assertTrue(BUDGET.readAhead());
+        assertEquals(12 * SpectrogramMemory.MIB, BUDGET.bytes());
+    }
+
     private static void write(File file, int counts) throws Exception {
         try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 2)) {
             for (int i = 0; i < 65; i++) writer.write(new long[]{counts, i}, 1_000_000);
@@ -103,7 +134,7 @@ public class SpectrogramWindowLoaderTest {
         final int oldRows = 193;
         File oldFile = new File(tmp.getRoot(), "overlap-old.aswf");
         File freshFile = new File(tmp.getRoot(), "overlap-fresh.aswf");
-        SpectrogramWindowLoader loader = new SpectrogramWindowLoader();
+        SpectrogramWindowLoader loader = new SpectrogramWindowLoader(BUDGET);
         final CountDownLatch oldAtCachedBlock = new CountDownLatch(1);
         final CountDownLatch oldAfterStalePut = new CountDownLatch(1);
         final CountDownLatch resumeCachedBlock = new CountDownLatch(1);
@@ -113,9 +144,9 @@ public class SpectrogramWindowLoaderTest {
         final AtomicReference<Throwable> oldFailure = new AtomicReference<>();
         Thread oldThread = null;
         try {
-            assertEquals("Test requires the default cache profile", 0, SpectrogramMemory.profile());
+            assertEquals("Test requires the default cache profile", 0, SpectrogramMemory.profile(AVAILABLE, HEAP_LIMIT));
             assertTrue("Test requires a cacheable block",
-                    SpectrogramMemory.cacheBytes() >= 64 * (512L + 8L * 2));
+                    BUDGET.bytes() >= 64 * (512L + 8L * 2));
             writeVersion(oldFile, rows, 17);
             writeVersion(freshFile, rows, 18);
             FileTime timestamp = Files.getLastModifiedTime(oldFile.toPath());
@@ -435,11 +466,11 @@ public class SpectrogramWindowLoaderTest {
         final int rows = 12 * 64 + 8;
         File file = new File(tmp.getRoot(), "ahead.aswf");
         File scratch = new File(tmp.getRoot(), "ahead-next.aswf");
-        SpectrogramWindowLoader loader = new SpectrogramWindowLoader();
+        SpectrogramWindowLoader loader = new SpectrogramWindowLoader(BUDGET);
         try {
-            assertEquals("Test requires the default cache profile", 0, SpectrogramMemory.profile());
+            assertEquals("Test requires the default cache profile", 0, SpectrogramMemory.profile(AVAILABLE, HEAP_LIMIT));
             assertTrue("Test requires a cacheable block",
-                    SpectrogramMemory.cacheBytes() >= 64 * (512L + 8L * 2));
+                    BUDGET.bytes() >= 64 * (512L + 8L * 2));
             writePairs(file, rows, false, false, true);
             FileTime timestamp = Files.getLastModifiedTime(file.toPath());
             long length = file.length();
@@ -496,12 +527,12 @@ public class SpectrogramWindowLoaderTest {
         File scratch = new File(tmp.getRoot(), "bypass-next.aswf");
         File masked = new File(tmp.getRoot(), "masked.aswf");
         File maskedScratch = new File(tmp.getRoot(), "masked-next.aswf");
-        SpectrogramWindowLoader loader = new SpectrogramWindowLoader();
+        SpectrogramWindowLoader loader = new SpectrogramWindowLoader(BUDGET);
         SpectrogramMemory.reset();
         try {
-            assertEquals("Test requires the default cache profile", 0, SpectrogramMemory.profile());
+            assertEquals("Test requires the default cache profile", 0, SpectrogramMemory.profile(AVAILABLE, HEAP_LIMIT));
             assertTrue("Test requires a cacheable block",
-                    SpectrogramMemory.cacheBytes() >= 64 * (512L + 8L * 2));
+                    BUDGET.bytes() >= 64 * (512L + 8L * 2));
             writePairs(file, rows, false, false, true);
             FileTime timestamp = Files.getLastModifiedTime(file.toPath());
             long length = file.length();
@@ -543,8 +574,8 @@ public class SpectrogramWindowLoaderTest {
 
             // Zero cache budget streams directly and drops previously cached blocks.
             SpectrogramMemory.trim();
-            assertEquals(2, SpectrogramMemory.profile());
-            assertEquals(0, SpectrogramMemory.cacheBytes());
+            assertEquals(2, SpectrogramMemory.profile(AVAILABLE, HEAP_LIMIT));
+            assertEquals(0, BUDGET.bytes());
             AtomSpectraSpectrogramData direct = window(0, rows, "A");
             try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
                 assertEquals(15, reader.mask);
@@ -574,7 +605,7 @@ public class SpectrogramWindowLoaderTest {
             }
 
             SpectrogramMemory.reset();
-            assertEquals(0, SpectrogramMemory.profile());
+            assertEquals(0, SpectrogramMemory.profile(AVAILABLE, HEAP_LIMIT));
             AtomSpectraSpectrogramData cleared = window(0, 64, "A");
             try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
                 assertEquals(15, reader.mask);
@@ -633,11 +664,11 @@ public class SpectrogramWindowLoaderTest {
             }
             assertTrue(trimmed[0]);
             assertPairs(decoded, 0, 4, false, true);
-            assertEquals(0, SpectrogramMemory.cacheBytes());
+            assertEquals(0, BUDGET.bytes());
 
             replaceContent(file, scratch, rows, true, false, true, timestamp, length);
             SpectrogramMemory.reset();
-            assertEquals(0, SpectrogramMemory.profile());
+            assertEquals(0, SpectrogramMemory.profile(AVAILABLE, HEAP_LIMIT));
             try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
                 assertEquals(15, reader.mask);
                 assertEquals(generation, reader.generation);

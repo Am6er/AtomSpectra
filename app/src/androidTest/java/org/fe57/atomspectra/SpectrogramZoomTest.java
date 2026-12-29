@@ -382,6 +382,13 @@ public class SpectrogramZoomTest {
                     assertEquals(before, projectedY(plot, pivot + 40), 1);
                     assertEquals(center, projectedY(plot, pivot), 1);
 
+                    // Above touch slop, inside the scale dead zone. A cancelled preview
+                    // must not leak its magnification into the next gesture.
+                    pinch(plot, false, false, .21f, .22f, focus, () -> {}, () -> {});
+                    assertEquals(540, state.intervalLines);
+                    assertEquals(pivot, plot.getSnapshot().globalRow(plot.rowAt(height * .5f)));
+                    assertEquals(before, projectedY(plot, pivot + 40), 1);
+
                     // A small contraction exceeds the native viewport but still rounds to bin 1.
                     pinch(plot, false, false, .17f, .22f, focus, () -> {}, () -> {});
                     assertEquals(0, state.intervalLines);
@@ -389,6 +396,10 @@ public class SpectrogramZoomTest {
                     assertFalse(state.fitTime);
                     assertEquals(40 * plot.linePixels(), projectedY(plot, pivot + 40) - projectedY(plot, pivot), 1);
                     assertEquals(center, projectedY(plot, pivot), plot.linePixels());
+                    AtomSpectraSpectrogramView.SelectionBound hit = plot.rowAt(projectedY(plot, pivot));
+                    assertEquals(pivot, plot.getSnapshot().globalRow(hit));
+                    assertArrayEquals(new float[]{pivot, 1}, plot.getSnapshot().getSegments()
+                            .get(hit.segmentIndex).getSpectrogram().get(hit.rowIndex), 0);
                 });
             }
         } finally {

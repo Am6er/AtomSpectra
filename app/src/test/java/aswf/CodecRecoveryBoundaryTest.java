@@ -747,6 +747,8 @@ public class CodecRecoveryBoundaryTest {
             Files.write(file.toPath(), prefix);
             try (AswfReader reader = AswfReader.openLive(file.getPath())) {
                 assertTrue(Arrays.toString(spec), reader.ambiguousTail());
+                assertEquals("ambiguous tail", assertThrows(IOException.class,
+                        reader::validateRecoveryTail).getMessage());
                 assertEquals(1, reader.rowCount());
                 assertArrayEquals(new long[]{9, 3, 5}, reader.readRow(0).counts);
             }

@@ -9,6 +9,35 @@
 и 67 Android-тестов. Все 39 сквозных сценариев из этого списка также прошли
 в отдельном запуске E2E. Состав исторического списка сохранён.
 
+## Дополнения к f7596de от 30 декабря
+
+Ниже приведены исходные сбои и проверки после исправлений. В исторические
+84 метода они не входят.
+
+| Что воспроизводилось | Регрессия |
+| --- | --- |
+| Отрицательный лимит принимался, а следующая вставка удаляла строки за границами окна. Теперь отказ происходит до изменения данных. | `SpectrogramModelBoundaryTest.negativeLimitIsRejectedWithoutChangingTheCurrentWindow` |
+| При слиянии в полной очереди приращение на единицу выше uint32 уничтожало ранее принятый кадр. Файл содержал 7 строк вместо 8. | `SpectrogramQueueRegressionTest.fullQueuePreservesLastRepresentableMergedDeltaOnOverflow` |
+| При интервале 4 с проверка от соседнего кадра оставляла в хвосте 2 с вместо 3 с. Проверяются оба канала, длительность и время подтверждения. | `SpectrogramQueueRegressionTest.fullQueueChecksMergedCountsFromStartOfUnfinishedInterval` |
+| После включения разделения уже на следующие сутки граница части сдвигалась на секунду. Во второй части оставалось 3 отсчёта вместо 4. | `SpectrogramQueueRegressionTest.enablingMidnightSplitAfterDayChangePreservesLastQueuedInterval` |
+| При занятой блокировке приложение удаляло пустой документ другого писателя до его первой записи. Проверяется доступность записанного затем байта. | `SpectrogramPublicationRetryTest.livePublicationLeavesLockedEmptyDocumentWithItsOwner` |
+| Отказ в режиме rw приводил к тому же удалению. Блокировки одного только чтения было недостаточно, когда провайдер возвращал отдельный пустой снимок. Проверены оба вида чтения. | `SpectrogramPublicationRetryTest.refusedReadWriteDoesNotDeleteLockedSequentialDestination` |
+
+### Изоляция тестов кэша
+
+В общем JVM-процессе свободная память могла пересечь порог 32 МиБ прямо
+во время упреждающего чтения. В строке 768 тест получал 24 вместо 16.
+При `-Xmx128m` включался другой профиль из-за ограничения кучи. Три метода
+теперь задают оба входа расчёта бюджета, сохраняя проверки счётчиков, отмены,
+очистки, параллельного чтения и явного сигнала дефицита памяти.
+
+- `SpectrogramWindowLoaderTest.readAheadLoadsBothEdgesAndTheIncompleteLastBlock`
+- `SpectrogramWindowLoaderTest.bypassStreamsAllChannelsHonorsCancellationAndClearsCache`
+- `SpectrogramWindowLoaderTest.overlappingReadsCannotExchangeBlocksAcrossClearAtSameKey`
+
+Новый `SpectrogramWindowLoaderTest.cacheBudgetHonorsMemoryThresholdAndExplicitPressureIndependently`
+проверяет обе стороны порогов 32 и 192 МиБ, отключение и восстановление кэша.
+
 ## Android (28)
 
 | Что происходило до исправления | Прошедший тест |

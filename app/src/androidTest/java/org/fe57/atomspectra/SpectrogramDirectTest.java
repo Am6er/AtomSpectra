@@ -11,8 +11,10 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
@@ -277,6 +279,157 @@ public class SpectrogramDirectTest {
         assertEquals(inode, Os.stat(live.getPath()).st_ino);
         assertArrayEquals(foreign, bytes(live));
         assertArrayEquals(original, bytes(backup));
+    }
+
+    @Test public void failedDirectReservationKeepsBytesAndRetryReleasesOwnership() throws Exception {
+        workingFolder(false);
+        File target = new File(folder, title + "-reservation.aswf");
+        Uri uri = Uri.fromFile(target);
+        byte[] original = "occupied destination".getBytes(StandardCharsets.UTF_8);
+        try (FileOutputStream out = new FileOutputStream(target)) { out.write(original); }
+        SpectrogramDirect unexpected = null;
+        try {
+            unexpected = SpectrogramDirect.acquire(app, target, uri, true);
+            fail("An occupied direct destination must not be opened for creation");
+        } catch (IOException expected) {
+            // The failed reservation has to release the path for a later direct writer.
+        } finally {
+            if (unexpected != null) unexpected.close();
+        }
+        assertArrayEquals(original, bytes(target));
+        assertTrue(target.delete());
+        SpectrogramDirect direct = null;
+        byte[] written = {17, 34, 51, 68, (byte) 255};
+        try {
+            direct = SpectrogramDirect.acquire(app, target, uri, true);
+            assertTrue(target.isFile());
+            direct.output.write(written);
+            direct.output.flush();
+            direct.wrote();
+            direct.checkUnchanged();
+            assertEquals(written.length, direct.output.getChannel().size());
+            // Opening an invalid ASWF header must release the borrowed writer descriptor.
+            assertThrows(IOException.class, () -> SpectrogramDirect.read(target, true, false));
+        } finally {
+            if (direct != null) direct.close();
+        }
+        assertArrayEquals(written, bytes(target));
+        // The same failure on the independent read path must release its reservation too.
+        assertThrows(IOException.class, () -> SpectrogramDirect.read(target, false, false));
+        try (SpectrogramDirect reopened = SpectrogramDirect.acquire(app, target, uri, false)) {
+            assertDirectAcquireBusy(target, uri);
+        }
+        assertArrayEquals(written, bytes(target));
+        try (SpectrogramDirect reopenedAgain = SpectrogramDirect.acquire(app, target, uri, false)) {
+            assertTrue(reopenedAgain.file.isFile());
+        }
+        assertArrayEquals(written, bytes(target));
+    }
+
+    @Test public void closedDirectWriterStaysOwnedUntilLiveReaderCloses() throws Exception {
+        workingFolder(false);
+        Session session = new Session();
+        File live = session.start();
+        Uri uri = Uri.fromFile(live);
+        aswf8.AswfReader snapshot = null;
+        try {
+            snapshot = SpectrogramDirect.read(live, true, false);
+            assertFalse(snapshot.isComplete());
+            assertEquals(1, snapshot.rowCount());
+            session.recorder.boundary(false, true);
+            session.expect("closed");
+            assertNull(session.error.get());
+            assertCompleteSingleRow(live);
+            assertDirectAcquireBusy(live, uri);
+        } finally {
+            if (snapshot != null) snapshot.close();
+        }
+        SpectrogramDirect reopened = null;
+        try {
+            reopened = SpectrogramDirect.acquire(app, live, uri, false);
+            assertDirectAcquireBusy(live, uri);
+        } finally {
+            if (reopened != null) reopened.close();
+        }
+        try (SpectrogramDirect reopenedAgain = SpectrogramDirect.acquire(app, live, uri, false)) {
+            assertDirectCompleteSingleRow(live);
+        }
+        assertCompleteSingleRow(live);
+    }
+
+    @Test public void independentReadReservationsBlockWriterUntilLastRelease() throws Exception {
+        workingFolder(false);
+        Session session = new Session();
+        File live = session.start();
+        Uri uri = Uri.fromFile(live);
+        Closeable rejected = null;
+        try {
+            rejected = SpectrogramDirect.reserveRead(uri);
+            fail("An active direct writer must reject another read reservation");
+        } catch (IOException expected) {
+            // The writer still owns the destination until its journal is closed.
+        } finally {
+            if (rejected != null) rejected.close();
+        }
+        session.recorder.boundary(false, true);
+        session.expect("closed");
+        assertNull(session.error.get());
+        byte[] recorded = bytes(live);
+        assertCompleteSingleRow(live);
+        Closeable first = null, second = null;
+        SpectrogramDirect reopened = null;
+        try {
+            first = SpectrogramDirect.reserveRead(uri);
+            second = SpectrogramDirect.reserveRead(uri);
+            assertDirectAcquireBusy(live, uri);
+            first.close();
+            first = null;
+            assertDirectAcquireBusy(live, uri);
+            second.close();
+            second = null;
+            reopened = SpectrogramDirect.acquire(app, live, uri, false);
+        } finally {
+            if (first != null) first.close();
+            if (second != null) second.close();
+            if (reopened != null) reopened.close();
+        }
+        assertArrayEquals(recorded, bytes(live));
+        assertCompleteSingleRow(live);
+        try (SpectrogramDirect again = SpectrogramDirect.acquire(app, live, uri, false)) {
+            assertDirectCompleteSingleRow(live);
+        }
+        assertArrayEquals(recorded, bytes(live));
+        assertCompleteSingleRow(live);
+    }
+
+    private void assertDirectAcquireBusy(File file, Uri uri) throws Exception {
+        SpectrogramDirect acquired = null;
+        try {
+            acquired = SpectrogramDirect.acquire(app, file, uri, false);
+            fail("Direct acquisition should remain blocked by ownership");
+        } catch (IOException expected) {
+            assertEquals("ASWF busy", expected.getMessage());
+        } finally {
+            if (acquired != null) acquired.close();
+        }
+    }
+
+    private static void assertCompleteSingleRow(File file) throws Exception {
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+            assertSingleCompleteRow(reader);
+        }
+    }
+
+    private static void assertDirectCompleteSingleRow(File file) throws Exception {
+        try (aswf8.AswfReader reader = SpectrogramDirect.read(file, false, false)) {
+            assertSingleCompleteRow(reader);
+        }
+    }
+
+    private static void assertSingleCompleteRow(aswf8.AswfReader reader) throws Exception {
+        assertTrue(reader.isComplete());
+        assertEquals(1, reader.rowCount());
+        assertArrayEquals(new long[]{5, 0, 0, 0}, reader.readRow(0).counts);
     }
 
     private static byte[] bytes(File file) throws Exception {

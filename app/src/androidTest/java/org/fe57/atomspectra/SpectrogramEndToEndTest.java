@@ -4660,6 +4660,225 @@ public class SpectrogramEndToEndTest {
         }
     }
 
+    private void writeLegacyText(DocumentFile file, String title, long recordingStart) throws Exception {
+        try (OutputStream out = app.getContentResolver().openOutputStream(file.getUri(), "w")) {
+            out.write(SpectrogramTestDocuments.legacyRecording(title, recordingStart));
+        }
+    }
+
+    @Test public void changedLegacyTxtUnderFilterUpdatesPreviewAndOpensReplacementAfterRotation() throws Exception {
+        String stem = prefix + "Mutable";
+        String oldTitle = stem + "Old";
+        String newTitle = stem + "NewTitle";
+        DocumentFile text = null;
+        try {
+            text = folder.createFile("text/plain", stem + ".txt");
+            assertNotNull(text);
+            writeLegacyText(text, oldTitle, start);
+            button(R.id.spgOpen);
+            use("filter to mutable text", v -> v.getId() == R.id.pickerSearch,
+                    v -> ((EditText) v).setText(stem));
+            use("original legacy title", v -> v.getId() == R.id.pickerTitle &&
+                    oldTitle.equals(((TextView) v).getText().toString()), v -> {});
+            chooseFile("MutableOld");
+            AtomicReference<String> original = new AtomicReference<>();
+            use("original destination", v -> v.getId() == R.id.pickerName &&
+                    ((TextView) v).getText().toString().endsWith(".aswf"),
+                    v -> original.set(((TextView) v).getText().toString()));
+            use("original metadata finished", v -> v.getId() == R.id.pickerSearch &&
+                    !v.getRootView().findViewById(R.id.pickerLoading).isShown(), v -> {});
+            writeLegacyText(text, newTitle, start + 4000L);
+            notifyFixtureChange();
+            use("replacement title under filter", v -> v.getId() == R.id.pickerTitle &&
+                    newTitle.equals(((TextView) v).getText().toString()), v -> {});
+            AtomicReference<String> replacement = new AtomicReference<>();
+            use("replacement copy destination", v -> {
+                if (v.getId() != R.id.pickerName) return false;
+                String name = ((TextView) v).getText().toString();
+                return name.endsWith(".aswf") && !name.equals(original.get());
+            }, v -> replacement.set(((TextView) v).getText().toString()));
+            assertNotNull(replacement.get());
+            rotate();
+            use("replacement retained after rotation", v -> {
+                if (v.getId() != R.id.pickerList) return false;
+                ListView list = (ListView) v;
+                View root = v.getRootView();
+                if (root.findViewById(R.id.pickerLoading).isShown() || list.getChildCount() != 1) return false;
+                View row = list.getChildAt(0);
+                return newTitle.equals(((TextView) row.findViewById(R.id.pickerTitle)).getText().toString())
+                        && ((CheckBox) row.findViewById(R.id.pickerChecked)).isChecked()
+                        && root.findViewById(R.id.pickerOpen).isEnabled();
+            }, v -> {});
+            button(R.id.pickerOpen);
+            waitFor("replacement legacy rows opened", () -> {
+                AtomSpectraSpectrogramData.Snapshot page = plot().getSnapshot();
+                return page != null && data.archive() != null && page.source == data.archive()
+                        && page.totalRows() == 1;
+            });
+            data.archive().awaitVerified(new CancellationToken());
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(data.archive().tail().file.getPath())) {
+                assertEquals(1, reader.rowCount());
+                assertArrayEquals(new long[]{1, 2, 0, 0, 5}, reader.readRow(0).counts);
+                org.json.JSONArray lines = reader.metadata().getJSONObject("original").getJSONArray("lines");
+                StringBuilder source = new StringBuilder();
+                for (int i = 0; i < lines.length(); i++) source.append(lines.getString(i)).append('\n');
+                String originalText = source.toString();
+                assertTrue(originalText, originalText.contains(newTitle));
+                assertFalse(originalText, originalText.contains(oldTitle));
+            }
+        } finally {
+            if (text != null && text.exists()) assertTrue(text.delete());
+        }
+    }
+
+    @Test public void legacyTxtBecomingStandaloneDropsSelectionDuringFilterAndOpensAnotherAfterRotation()
+            throws Exception {
+        String stem = prefix + "Mutable";
+        DocumentFile text = null;
+        try {
+            text = folder.createFile("text/plain", stem + ".txt");
+            assertNotNull(text);
+            writeLegacyText(text, stem, start);
+            button(R.id.spgOpen);
+            use("filter to selected legacy text", v -> v.getId() == R.id.pickerSearch,
+                    v -> ((EditText) v).setText(stem));
+            use("legacy text row", v -> v.getId() == R.id.pickerTitle &&
+                    stem.equals(((TextView) v).getText().toString()), v -> {});
+            chooseFile("Mutable");
+            use("selected legacy text ready", v -> {
+                if (v.getId() != R.id.pickerName) return false;
+                return !v.getRootView().findViewById(R.id.pickerLoading).isShown()
+                        && ((TextView) v).getText().toString().endsWith(".aswf");
+            }, v -> {});
+            Spectrum signal = new Spectrum(1024).setSpectrum(recordingCounts(0, 0)).setSpectrumTime(1)
+                    .setSpectrumDate(start).setDeviceInfo("meter").updateComments().setSuffix(stem);
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            new SpectrumFileAS().addSpectrum(signal).saveSpectrumAndCloseStream(
+                    new java.io.OutputStreamWriter(bytes, java.nio.charset.StandardCharsets.UTF_8), app);
+            try (OutputStream out = app.getContentResolver().openOutputStream(text.getUri(), "w")) {
+                bytes.writeTo(out);
+            }
+            notifyFixtureChange();
+            use("unlisted replacement drops checked legacy text", v -> {
+                if (v.getId() != R.id.pickerCancel) return false;
+                View root = v.getRootView();
+                ListView list = root.findViewById(R.id.pickerList);
+                return !root.findViewById(R.id.pickerLoading).isShown() && list.getCount() == 0
+                        && !root.findViewById(R.id.pickerOpen).isEnabled();
+            }, v -> assertFalse(v.getRootView().findViewById(R.id.pickerPreview).isShown()));
+            use("clear filter after dropped selection", v -> v.getId() == R.id.pickerSearch,
+                    v -> ((EditText) v).setText(""));
+            use("unmodified recording available without selection", v -> {
+                if (v.getId() != R.id.pickerList) return false;
+                ListView list = (ListView) v;
+                View root = v.getRootView();
+                if (root.findViewById(R.id.pickerLoading).isShown() || list.getChildCount() != 1) return false;
+                View row = list.getChildAt(0);
+                return ((TextView) row.findViewById(R.id.pickerTitle)).getText().toString().contains(prefix + "First")
+                        && !((CheckBox) row.findViewById(R.id.pickerChecked)).isChecked()
+                        && !root.findViewById(R.id.pickerOpen).isEnabled();
+            }, v -> {});
+            rotate();
+            use("dropped selection stays absent after rotation", v -> {
+                if (v.getId() != R.id.pickerList) return false;
+                ListView list = (ListView) v;
+                View root = v.getRootView();
+                if (root.findViewById(R.id.pickerLoading).isShown() || list.getChildCount() != 1) return false;
+                View row = list.getChildAt(0);
+                return ((TextView) row.findViewById(R.id.pickerTitle)).getText().toString().contains(prefix + "First")
+                        && !((CheckBox) row.findViewById(R.id.pickerChecked)).isChecked()
+                        && !root.findViewById(R.id.pickerOpen).isEnabled();
+            }, v -> {});
+            chooseFile("First");
+            button(R.id.pickerOpen);
+            waitFor("intact recording opened after dropped selection", () -> {
+                AtomSpectraSpectrogramData.Snapshot page = plot().getSnapshot();
+                return page != null && data.archive() != null && page.source == data.archive()
+                        && page.totalRows() == ROWS;
+            });
+            data.archive().awaitVerified(new CancellationToken());
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(data.archive().tail().file.getPath())) {
+                assertEquals(ROWS, reader.rowCount());
+                assertEquals(777, reader.readRow(0).counts[1023]);
+                assertEquals(ROWS, reader.readRow(ROWS - 1).counts[10]);
+            }
+        } finally {
+            if (text != null && text.exists()) assertTrue(text.delete());
+        }
+    }
+
+    @Test public void changingSafStampKeepsSelectedNativeReplacementThroughFilterAndRotation() throws Exception {
+        DocumentFile target = null, donor = null;
+        try {
+            writeRecording("ChangingStamp", 5, 7);
+            target = folder.findFile(prefix + "ChangingStamp.aswf");
+            assertNotNull(target);
+            writeRecording("Donor", 900, 13);
+            donor = folder.findFile(prefix + "Donor.aswf");
+            assertNotNull(donor);
+            button(R.id.spgOpen);
+            use("filter changing recording", v -> v.getId() == R.id.pickerSearch,
+                    v -> ((EditText) v).setText(prefix + "ChangingStamp"));
+            use("changing row ready", v -> v.getId() == R.id.pickerList && !v.isLayoutRequested()
+                    && !v.getRootView().findViewById(R.id.pickerLoading).isShown()
+                    && ((ListView) v).getChildCount() == 1, v -> {});
+            chooseFile("ChangingStamp");
+            use("native selection before replacement", v -> v.getId() == R.id.pickerName &&
+                    (prefix + "ChangingStamp.aswf").contentEquals(((TextView) v).getText()), v -> {});
+            try (java.io.InputStream in = app.getContentResolver().openInputStream(donor.getUri());
+                 OutputStream out = app.getContentResolver().openOutputStream(target.getUri(), "w")) {
+                assertNotNull(in);
+                assertNotNull(out);
+                byte[] buffer = new byte[4096];
+                for (int n; (n = in.read(buffer)) != -1;) out.write(buffer, 0, n);
+            }
+            DocumentFile replaced = target;
+            long written = replaced.lastModified();
+            assertTrue(written > 0);
+            notifyFixtureChange();
+            waitOnWorker("provider timestamp changes while refreshing", () -> replaced.lastModified() != written);
+            use("replaced native selection remains ready", v -> {
+                if (v.getId() != R.id.pickerCancel) return false;
+                View root = v.getRootView();
+                ListView list = root.findViewById(R.id.pickerList);
+                if (root.findViewById(R.id.pickerLoading).isShown() || list.getChildCount() != 1
+                        || !root.findViewById(R.id.pickerOpen).isEnabled()) return false;
+                View row = list.getChildAt(0);
+                return ((TextView) row.findViewById(R.id.pickerTitle)).getText().toString()
+                        .contains(prefix + "ChangingStamp")
+                        && ((CheckBox) row.findViewById(R.id.pickerChecked)).isChecked();
+            }, v -> {});
+            rotate();
+            use("replaced native selection preserved after rotation", v -> {
+                if (v.getId() != R.id.pickerCancel) return false;
+                View root = v.getRootView();
+                ListView list = root.findViewById(R.id.pickerList);
+                if (root.findViewById(R.id.pickerLoading).isShown() || list.getChildCount() != 1
+                        || !root.findViewById(R.id.pickerOpen).isEnabled()) return false;
+                View row = list.getChildAt(0);
+                return ((TextView) row.findViewById(R.id.pickerTitle)).getText().toString()
+                        .contains(prefix + "ChangingStamp")
+                        && ((CheckBox) row.findViewById(R.id.pickerChecked)).isChecked();
+            }, v -> {});
+            button(R.id.pickerOpen);
+            waitFor("replaced native rows opened", () -> {
+                AtomSpectraSpectrogramData.Snapshot page = plot().getSnapshot();
+                return page != null && data.archive() != null && page.source == data.archive()
+                        && page.totalRows() == 13;
+            });
+            data.archive().awaitVerified(new CancellationToken());
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(data.archive().tail().file.getPath())) {
+                assertEquals(13, reader.rowCount());
+                assertEquals(901, reader.readRow(0).counts[10]);
+                assertEquals(913, reader.readRow(12).counts[10]);
+                assertEquals(777, reader.readRow(0).counts[1023]);
+            }
+        } finally {
+            if (target != null && target.exists()) assertTrue(target.delete());
+            if (donor != null && donor.exists()) assertTrue(donor.delete());
+        }
+    }
+
     @Test public void inaccessibleWorkingTreeFallsBackToLocalRecordingWithoutChangingFolder() throws Exception {
         withLocalRecording((local, missing) -> verifyLocalFallback(local, missing));
     }

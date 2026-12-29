@@ -362,6 +362,35 @@ public class SpectrogramStartupTest {
         }
     }
 
+    @Test public void settingsHomeSavesEditedRecordingNameAfterRecreation() {
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(test.getTargetContext());
+        Map<String, ?> old = prefs.getAll();
+        try {
+            try (ActivityScenario<AtomSpectraSpectrogramSettings> screen =
+                         ActivityScenario.launch(AtomSpectraSpectrogramSettings.class)) {
+                screen.onActivity(a -> a.<TextView>findViewById(R.id.spgRecordingName).setText("First series"));
+                screen.recreate();
+                screen.onActivity(a -> {
+                    TextView name = a.findViewById(R.id.spgRecordingName);
+                    assertEquals("First series", name.getText().toString());
+                    name.setText("  Second series  ");
+                    android.view.Menu menu = new android.widget.PopupMenu(a, name).getMenu();
+                    assertTrue(a.onOptionsItemSelected(menu.add(0, android.R.id.home, 0, "Up")));
+                    assertTrue(a.isFinishing());
+                });
+                test.waitForIdleSync();
+            }
+            assertEquals("Second series", prefs.getString(SpectrogramName.PREFERENCE, null));
+            try (ActivityScenario<AtomSpectraSpectrogramSettings> reopened =
+                         ActivityScenario.launch(AtomSpectraSpectrogramSettings.class)) {
+                reopened.onActivity(a -> assertEquals("Second series",
+                        a.<TextView>findViewById(R.id.spgRecordingName).getText().toString()));
+            }
+        } finally {
+            restorePreferences(prefs, old);
+        }
+    }
+
     @Test public void existingProfileMigrationPersistsExplicitOffAcrossSettingsRestart() {
         Context app = test.getTargetContext();
         SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);

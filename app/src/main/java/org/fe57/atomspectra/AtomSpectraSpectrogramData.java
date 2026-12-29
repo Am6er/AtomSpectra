@@ -300,7 +300,10 @@ public class AtomSpectraSpectrogramData {
         }
     }
 
-    void setLimit(int rows) { limit = rows; }
+    void setLimit(int rows) {
+        if (rows < 0) throw new IllegalArgumentException("Negative spectrogram row limit");
+        limit = rows;
+    }
 
     private final Object spectrogramSync = new Object();
     private final ArrayList<Segment> segments = new ArrayList<>();

@@ -83,16 +83,50 @@ public class SpectrogramRenderingRegressionTest {
     }
 
     private static final class Commands extends Canvas {
+        static final class BitmapDraw {
+            final Bitmap bitmap;
+            final Rect src, dst;
+            final int color;
+            BitmapDraw(Bitmap bitmap, Rect src, Rect dst, Paint p) {
+                this.bitmap = bitmap;
+                this.src = src == null ? null : new Rect(src);
+                this.dst = dst == null ? null : new Rect(dst);
+                color = p == null ? 0 : p.getColor();
+            }
+        }
+
+        static final class RectDraw {
+            final float left, top, right, bottom;
+            final int color;
+            RectDraw(float left, float top, float right, float bottom, Paint p) {
+                this.left = left; this.top = top; this.right = right; this.bottom = bottom;
+                color = p == null ? 0 : p.getColor();
+            }
+        }
+
         final List<Text> texts = new ArrayList<>();
         final List<Line> lines = new ArrayList<>();
         final List<Path> pathsGeometry = new ArrayList<>();
         final List<float[]> barPoints = new ArrayList<>();
+        final List<BitmapDraw> bitmapDraws = new ArrayList<>();
+        final List<RectDraw> rectDraws = new ArrayList<>();
+        final List<Integer> clears = new ArrayList<>();
         int images, paths, circles, barBatches;
+        @Override public void drawColor(int color) { clears.add(color); }
         @Override public void drawText(String t, float x, float y, Paint p) { texts.add(new Text(t, x, y, p)); }
         @Override public void drawLine(float x, float y, float x2, float y2, Paint p) {
             lines.add(new Line(x, y, x2, y2, p));
         }
-        @Override public void drawBitmap(Bitmap b, Rect src, Rect dst, Paint p) { images++; }
+        @Override public void drawBitmap(Bitmap b, Rect src, Rect dst, Paint p) {
+            images++;
+            bitmapDraws.add(new BitmapDraw(b, src, dst, p));
+        }
+        @Override public void drawRect(float left, float top, float right, float bottom, Paint p) {
+            rectDraws.add(new RectDraw(left, top, right, bottom, p));
+        }
+        @Override public void drawRect(RectF rect, Paint p) {
+            rectDraws.add(new RectDraw(rect.left, rect.top, rect.right, rect.bottom, p));
+        }
         @Override public void drawPath(Path path, Paint p) {
             paths++;
             pathsGeometry.add(new Path(path));
@@ -2314,6 +2348,266 @@ public class SpectrogramRenderingRegressionTest {
                         + drawn.texts, missing);
             }
             assertEquals("Measured rows before each group's end must not create traces", 0, drawn.paths);
+        });
+    }
+
+    @Test public void clearingToEmptyCanvasRemovesOldStripsAndSkipsAxesWithoutRoom() throws Exception {
+        onMain(() -> {
+            AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+            data.addWindowSegment(Uri.EMPTY, 8, 0, "A");
+            data.addDelta(new long[]{1, 2, 3, 4, 5, 6, 7, 8}, 1, 1700000000000L,
+                    new double[]{0, 1}, RowTelemetry.EMPTY);
+            SpectrogramUIViewState state = state();
+            AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+            int width = dp(500), height = dp(300);
+            Commands populated = draw(plot, data, state, width, height);
+            assertFalse("Populated view draws visible strips", populated.bitmapDraws.isEmpty());
+
+            AtomSpectraSpectrogramData empty = new AtomSpectraSpectrogramData();
+            Commands cleared = draw(plot, empty, state, width, height);
+            assertTrue("Supplying an empty snapshot must evict old strips", cleared.bitmapDraws.isEmpty());
+            assertEquals("An empty view draws only its two axes", 2, cleared.lines.size());
+            assertEquals(Collections.singletonList(Color.BLACK), cleared.clears);
+            int plotHeight = plot.spectrogramPlotHeightPx(height);
+            boolean vertical = false, horizontal = false;
+            for (Line line : cleared.lines) {
+                assertEquals("Both empty axes are white", Color.WHITE, line.color);
+                vertical |= line.x == plot.plotLeft() - .5f && line.x == line.x2
+                        && line.y == 0f && line.y2 == plotHeight;
+                horizontal |= line.y == plotHeight - .5f && line.y == line.y2
+                        && line.x == plot.plotLeft() && line.x2 == width;
+            }
+            assertTrue("Empty time axis spans the plot", vertical);
+            assertTrue("Empty energy axis spans the plot", horizontal);
+
+            for (int[] size : new int[][]{{dp(20), dp(200)}, {dp(200), dp(10)}}) {
+                Commands hidden = draw(plot, empty, state, size[0], size[1]);
+                assertTrue("Undersized empty view has no strips", hidden.bitmapDraws.isEmpty());
+                assertTrue("Undersized empty view cannot fit an axis", hidden.lines.isEmpty());
+                assertEquals(Collections.singletonList(Color.BLACK), hidden.clears);
+            }
+        });
+    }
+
+    @Test public void preparedRasterCanvasClipsPartialWindowAndKeepsPaletteExtremes() throws Exception {
+        onMain(() -> {
+            SpectrogramUIViewState ui = SpectrogramUIViewState.instance;
+            boolean hidden = ui.hideLast;
+            try {
+                ui.hideLast = false;
+                AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+                data.addWindowSegment(Uri.EMPTY, 8, 0, "A");
+                long[] counts = new long[8];
+                counts[7] = 2000;
+                for (int i = 0; i < 300; i++) {
+                    data.addDelta(counts, 1, 1700000000000L + i * 1000L,
+                            new double[]{0, 1}, RowTelemetry.EMPTY);
+                }
+
+                SpectrogramUIViewState state = state();
+                state.fitChannels = true;
+                state.palette = AtomSpectraSpectrogramView.PALETTE_IRON;
+                state.scale = AtomSpectraSpectrogramView.SCALE_LIN;
+                state.colorCeiling = 1000;
+                state.colorBarMinFraction = .1f;
+                state.colorBarMaxFraction = 1f;
+                int width = dp(260), height = dp(120);
+                AtomSpectraSpectrogramView full = new AtomSpectraSpectrogramView(app);
+                full.layout(0, 0, width, height);
+                full.renderSpectrogram(data.takeSnapshot(), state, false);
+                int plotHeight = full.spectrogramPlotHeightPx(height);
+                AtomSpectraSpectrogramData.Snapshot page = full.getSnapshot();
+                SpectrogramFrame frame = page.frame(1, 1);
+                SpectrogramRaster raster = full.rasterStyle(true).prepare(frame, new CancellationToken());
+                assertNotNull(raster);
+                frame.raster = raster;
+                page.installFrame(frame);
+                full.renderSpectrogram(page, state, false);
+
+                Commands whole = new Commands();
+                full.draw(whole);
+                assertEquals(1, whole.bitmapDraws.size());
+                Commands.BitmapDraw wholeDraw = whole.bitmapDraws.get(0);
+                assertSame(raster.image, wholeDraw.bitmap);
+                assertNotNull(wholeDraw.src);
+                assertNotNull(wholeDraw.dst);
+                assertEquals(0, wholeDraw.src.left);
+                assertEquals(8, wholeDraw.src.right);
+                assertTrue(wholeDraw.src.bottom > wholeDraw.src.top);
+                assertTrue(wholeDraw.src.bottom < 300);
+                assertEquals(full.plotLeft(), wholeDraw.dst.left);
+                assertEquals(width, wholeDraw.dst.right);
+                assertTrue(wholeDraw.dst.top <= 0);
+                assertTrue(wholeDraw.dst.bottom >= plotHeight);
+                assertEquals(4, whole.rectDraws.size());
+                for (Commands.RectDraw rect : whole.rectDraws) assertEquals(Color.BLACK, rect.color);
+                assertTrue("Fully covered opaque raster avoids a full clear", whole.clears.isEmpty());
+                assertEquals(AtomSpectraSpectrogramView.ironColor(0),
+                        wholeDraw.bitmap.getPixel(wholeDraw.src.left, wholeDraw.src.top));
+                assertEquals(AtomSpectraSpectrogramView.ironColor(1),
+                        wholeDraw.bitmap.getPixel(wholeDraw.src.right - 1, wholeDraw.src.top));
+
+                SpectrogramUIViewState partialState = state();
+                partialState.fitChannels = false;
+                partialState.cbinPortrait = partialState.cbinLandscape = 1;
+                partialState.palette = AtomSpectraSpectrogramView.PALETTE_IRON;
+                partialState.scale = AtomSpectraSpectrogramView.SCALE_LIN;
+                partialState.colorCeiling = 1000;
+                partialState.colorBarMinFraction = .1f;
+                partialState.colorBarMaxFraction = 1f;
+                partialState.horizontalOffsetPx = Integer.MAX_VALUE;
+                int partialWidth = dp(50);
+                AtomSpectraSpectrogramView partial = new AtomSpectraSpectrogramView(app);
+                partial.layout(0, 0, partialWidth, height);
+                partial.renderSpectrogram(data.takeSnapshot(), partialState, false);
+                AtomSpectraSpectrogramData.Snapshot partialPage = partial.getSnapshot();
+                SpectrogramFrame partialFrame = partialPage.frame(1, 1);
+                SpectrogramRaster partialRaster = partial.rasterStyle(false)
+                        .prepare(partialFrame, new CancellationToken());
+                assertNotNull(partialRaster);
+                partialFrame.raster = partialRaster;
+                partialPage.installFrame(partialFrame);
+                partial.renderSpectrogram(partialPage, partialState, false);
+                partial.centerOn(partialPage.atRow(150));
+
+                Commands clipped = new Commands();
+                partial.draw(clipped);
+                assertEquals(1, clipped.bitmapDraws.size());
+                Commands.BitmapDraw clippedDraw = clipped.bitmapDraws.get(0);
+                assertSame(partialRaster.image, clippedDraw.bitmap);
+                assertNotNull(clippedDraw.src);
+                assertNotNull(clippedDraw.dst);
+                assertTrue(clippedDraw.src.left > 0);
+                assertEquals(8, clippedDraw.src.right);
+                assertTrue(clippedDraw.src.top > 0);
+                assertTrue(clippedDraw.src.bottom > clippedDraw.src.top);
+                assertTrue(clippedDraw.src.bottom < 300);
+                assertEquals(partial.plotLeft(), clippedDraw.dst.left);
+                assertEquals(partialWidth, clippedDraw.dst.right);
+                assertTrue(clippedDraw.dst.top <= 0);
+                assertTrue(clippedDraw.dst.bottom >= partial.spectrogramPlotHeightPx(height));
+                assertEquals(Collections.singletonList(Color.BLACK), clipped.clears);
+                assertTrue("Partial views must not take the covered-raster shortcut", clipped.rectDraws.isEmpty());
+                assertEquals(AtomSpectraSpectrogramView.ironColor(0),
+                        clippedDraw.bitmap.getPixel(clippedDraw.src.left, clippedDraw.src.top));
+                assertEquals(AtomSpectraSpectrogramView.ironColor(1),
+                        clippedDraw.bitmap.getPixel(clippedDraw.src.right - 1, clippedDraw.src.top));
+            } finally {
+                ui.hideLast = hidden;
+            }
+        });
+    }
+
+    @Test public void compressedTilePeaksUseExactPixelBoundsAndClipToPaletteEnds() throws Exception {
+        onMain(() -> {
+            SpectrogramUIViewState ui = SpectrogramUIViewState.instance;
+            boolean hidden = ui.hideLast;
+            try {
+                ui.hideLast = false;
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                int width = dp(120), height = dp(120);
+                plot.layout(0, 0, width, height);
+                int columns = Math.min(AtomSpectraSpectrogramData.CHANNEL_COUNT, width - plot.plotLeft());
+                assertTrue("The viewport must compress channels into several pixels",
+                        columns > 1 && columns < AtomSpectraSpectrogramData.CHANNEL_COUNT);
+                long[] peaks = new long[AtomSpectraSpectrogramData.CHANNEL_COUNT];
+                for (int pixel = 0; pixel < columns; pixel++) {
+                    int begin = pixel * AtomSpectraSpectrogramData.CHANNEL_COUNT / columns;
+                    int end = (pixel + 1) * AtomSpectraSpectrogramData.CHANNEL_COUNT / columns;
+                    assertTrue("Each compressed pixel owns at least two channels", end - begin >= 2);
+                    if ((pixel & 1) == 0) peaks[begin] = 2000;
+                    else peaks[end - 1] = 2000;
+                }
+                AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+                data.addWindowSegment(Uri.EMPTY, 8, 0, "A");
+                data.addDelta(peaks, 1, 1700000000000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+                data.addDelta(new long[AtomSpectraSpectrogramData.CHANNEL_COUNT], 1, 1700000001000L,
+                        new double[]{0, 1}, RowTelemetry.EMPTY);
+                SpectrogramUIViewState state = state();
+                state.fitChannels = true;
+                state.scale = AtomSpectraSpectrogramView.SCALE_LIN;
+                state.palette = AtomSpectraSpectrogramView.PALETTE_IRON;
+                state.colorCeiling = 1000;
+                state.colorBarMinFraction = 0f;
+                state.colorBarMaxFraction = 1f;
+                Commands drawn = draw(plot, data, state, width, height);
+                assertFalse(drawn.bitmapDraws.isEmpty());
+                int covered = 0;
+                for (Commands.BitmapDraw draw : drawn.bitmapDraws) {
+                    assertNotNull(draw.src);
+                    assertEquals("The whole tile starts at the first data row", 0, draw.src.top);
+                    assertEquals("Both data rows are selected", 2, draw.src.bottom);
+                    for (int x = draw.src.left; x < draw.src.right; x++) {
+                        covered++;
+                        assertEquals("A peak at either group edge must reach the top color at x=" + x,
+                                AtomSpectraSpectrogramView.ironColor(1), draw.bitmap.getPixel(x, 0));
+                        assertEquals("Zero counts must remain at the bottom color at x=" + x,
+                                AtomSpectraSpectrogramView.ironColor(0), draw.bitmap.getPixel(x, 1));
+                    }
+                }
+                assertEquals("Every visible compressed pixel is drawn exactly once", columns, covered);
+            } finally {
+                ui.hideLast = hidden;
+            }
+        });
+    }
+
+    @Test public void signedDifferenceCanvasKeepsNegativeZeroAndMissingTilesDistinct() throws Exception {
+        float[] peaks = {1f, -6f, 5f, Float.NaN, -8f, 2f};
+        assertEquals(1, AtomSpectraSpectrogramView.peakColumn(peaks, 0, 2, true));
+        assertEquals(2, AtomSpectraSpectrogramView.peakColumn(peaks, 0, 2, false));
+        assertEquals(4, AtomSpectraSpectrogramView.peakColumn(peaks, 1, 2, true));
+        assertEquals(5, AtomSpectraSpectrogramView.peakColumn(peaks, 1, 2, false));
+        assertEquals(-6f, AtomSpectraSpectrogramView.pixelPeak(peaks, 0, 2, true), 0f);
+        assertEquals(2f, AtomSpectraSpectrogramView.pixelPeak(peaks, 1, 2, false), 0f);
+        onMain(() -> {
+            SpectrogramUIViewState ui = SpectrogramUIViewState.instance;
+            SpectrogramProjection saved = ui.projection;
+            boolean hidden = ui.hideLast;
+            try {
+                ui.hideLast = false;
+                double[] scale = {0, 1}, other = {0, 2};
+                AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+                data.addWindowSegment(Uri.EMPTY, 8, 0, "A");
+                data.addDelta(new long[]{9, 9, 9}, 1, 1000L, scale, RowTelemetry.EMPTY);
+                data.addDelta(new long[]{0, 0, 0}, 1, 2000L, scale, RowTelemetry.EMPTY);
+                data.addDelta(new long[]{4, 4, 5}, 1, 3000L, scale, RowTelemetry.EMPTY);
+                data.addDelta(new long[]{9, 9, 9}, 1, 4000L, other, RowTelemetry.EMPTY);
+                SpectrogramRangeExporter.Sum background = new SpectrogramRangeExporter.Sum();
+                background.add(new long[]{4, 4, 5}, 1000000, 1000, scale, "A");
+                SpectrogramProjection difference = new SpectrogramProjection(1, background, 0, 0);
+                ui.projection = difference;
+                SpectrogramUIViewState state = state();
+                state.projection = difference;
+                state.fitChannels = true;
+                state.scale = AtomSpectraSpectrogramView.SCALE_LIN;
+                state.palette = AtomSpectraSpectrogramView.PALETTE_IRON;
+                state.chartMask = 0;
+                state.colorCeiling = 0;
+                state.colorBarMinFraction = 0f;
+                state.colorBarMaxFraction = 1f;
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                Commands drawn = draw(plot, data, state, dp(300), dp(160));
+                assertEquals(1, drawn.bitmapDraws.size());
+                Commands.BitmapDraw draw = drawn.bitmapDraws.get(0);
+                assertNotNull(draw.src);
+                assertNotNull(draw.dst);
+                assertEquals(0, draw.src.left);
+                assertEquals(3, draw.src.right);
+                assertEquals(0, draw.src.top);
+                assertEquals(4, draw.src.bottom);
+                assertEquals("Positive maximum uses the warm endpoint", 0xffffd746,
+                        draw.bitmap.getPixel(0, 0));
+                assertEquals("Negative minimum uses the cool endpoint", 0xff4cb8ff,
+                        draw.bitmap.getPixel(2, 1));
+                assertEquals("A zero difference stays black", Color.BLACK,
+                        draw.bitmap.getPixel(0, 2));
+                assertEquals("A missing reference cell is neutral gray", 0xff404040,
+                        draw.bitmap.getPixel(0, 3));
+            } finally {
+                ui.hideLast = hidden;
+                ui.projection = saved;
+            }
         });
     }
 }

@@ -652,6 +652,59 @@ public class SpectrogramPublicationRetryTest {
         }
     }
 
+    @Test public void livePublicationLeavesLockedEmptyDocumentWithItsOwner() throws Exception {
+        verifyLockedDestination("LockedEmpty");
+    }
+
+    @Test public void refusedReadWriteDoesNotDeleteLockedSequentialDestination() throws Exception {
+        verifyLockedDestination("LockedEmptySequential");
+        verifyLockedDestination("LockedEmptySnapshot");
+    }
+
+    private void verifyLockedDestination(String suffix) throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        DocumentFile folder = DocumentFile.fromTreeUri(app, tree);
+        assertNotNull(folder);
+        SharedPreferences settings = PrefHelper.getASSharedPreferences(isolated);
+        String title = "Run" + System.nanoTime() + suffix;
+        File source = SpectrogramStorage.newRecording(app, title, 1700000000000L);
+        String name = source.getName();
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(source.getPath(), 3)) {
+            assertTrue(settings.edit().putString(CONF_DIRECTORY_SELECTED, tree.toString()).commit());
+            SpectrogramPublication publication = new SpectrogramPublication(isolated, source);
+            writer.write(new long[]{9, 3, 5}, 1500000);
+            writer.complete();
+            publication.update(writer);
+            CountDownLatch finished = new CountDownLatch(1);
+            publication.finish(finished::countDown);
+            long deadline = SystemClock.elapsedRealtime() + 8000;
+            DocumentFile target;
+            while ((target = folder.findFile(name)) == null && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(10);
+            assertNotNull(target);
+            try (android.os.ParcelFileDescriptor.AutoCloseOutputStream owner =
+                         new android.os.ParcelFileDescriptor.AutoCloseOutputStream(
+                                 app.getContentResolver().openFileDescriptor(target.getUri(), "wa"));
+                 java.nio.channels.FileLock held = owner.getChannel().tryLock(1L << 62, 1, false)) {
+                assertNotNull(held);
+                assertNotNull(folder.createFile("text/plain", name.replace(".aswf", ".txt")));
+                assertTrue(finished.await(10, TimeUnit.SECONDS));
+                assertFalse(isolated.getSharedPreferences("live-aswf-documents", 0).contains(name));
+                assertTrue("Another writer owns the empty destination", target.exists());
+                owner.write(42);
+            }
+            try (InputStream input = app.getContentResolver().openInputStream(target.getUri())) {
+                assertEquals(42, input.read());
+                assertEquals(-1, input.read());
+            }
+        } finally {
+            settings.edit().remove(CONF_DIRECTORY_SELECTED).commit();
+            app.getSharedPreferences("aswf-native", 0).edit().remove(name).commit();
+            if (source.exists()) assertTrue(source.delete());
+            for (DocumentFile f : folder.listFiles()) if (f.getName().startsWith(title)) assertTrue(f.delete());
+        }
+    }
+
     @Test public void livePublicationRejectsBusyTargetsAndClosesAfterCaptureFailure() throws Exception {
         Uri tree = SpectrogramTestDocuments.grant(app);
         DocumentFile folder = DocumentFile.fromTreeUri(app, tree);
