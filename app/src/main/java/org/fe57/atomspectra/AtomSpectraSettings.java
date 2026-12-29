@@ -392,19 +392,17 @@ public class AtomSpectraSettings extends Activity implements OnGestureListener {
         alert.setView(input);
 
         alert.setPositiveButton("Ok", (dialog, whichButton) -> {
-            if (AtomSpectraService.lockedSourceType() == SpectrumSource.TYPE_AUDIO) {
-                SharedPreferences settings = PrefHelper.getASSharedPreferences(this);
-                int r = settings.getInt(Constants.CONFIG.CONF_NOISE, AtomSpectraAudioSource.NOISE_DISCRIMINATOR_DEFAULT);
-                String value = input.getText().toString();
-                int intValue = r;
-                try {
-                    intValue = Integer.parseInt(value);
-                } catch (NumberFormatException nfe) {
-                    System.out.println("Could not parse " + nfe);
-                }
-                intValue = StrictMath.max(0, StrictMath.min(AtomSpectraAudioSource.NOISE_DISCRIMINATOR_MAX, intValue));
-                saveNoiseDiscriminatorToPrefs(intValue);
+            SharedPreferences settings = PrefHelper.getASSharedPreferences(this);
+            int r = settings.getInt(Constants.CONFIG.CONF_NOISE, AtomSpectraAudioSource.NOISE_DISCRIMINATOR_DEFAULT);
+            String value = input.getText().toString();
+            int intValue = r;
+            try {
+                intValue = Integer.parseInt(value);
+            } catch (NumberFormatException nfe) {
+                System.out.println("Could not parse " + nfe);
             }
+            intValue = StrictMath.max(0, StrictMath.min(AtomSpectraAudioSource.NOISE_DISCRIMINATOR_MAX, intValue));
+            saveNoiseDiscriminatorToPrefs(intValue);
         });
         alert.setNegativeButton("Cancel", (dialog, whichButton) -> {
         });
