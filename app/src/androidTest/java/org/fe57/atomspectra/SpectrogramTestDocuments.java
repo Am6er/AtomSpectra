@@ -293,6 +293,29 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
             }
             if (mode.startsWith("w") && id.contains("StreamPipe")) return appendPipe(id);
         }
+        if ("r".equals(mode) && id.matches("Run[0-9]+UnlockedRead[.]aswf")) {
+            // A provider can refuse readers while an exclusive append lock is held.
+            try (java.io.RandomAccessFile source = new java.io.RandomAccessFile(file(id), "rw");
+                 java.nio.channels.FileLock lock = source.getChannel().tryLock(1L << 62, 1, false)) {
+                if (lock == null) throw new FileNotFoundException("Writer lock held");
+            } catch (IOException e) { throw new FileNotFoundException(e.toString()); }
+        }
+        if ("wa".equals(mode) && id.matches("Run[0-9]+SwapDuringCleanup[.]aswf")) {
+            // Both descriptors passed to the app point to the old, still linked file.
+            File old = file(id);
+            ParcelFileDescriptor fd = ParcelFileDescriptor.open(old, ParcelFileDescriptor.parseMode(mode));
+            try {
+                if (!old.renameTo(file(id.replace(".aswf", ".txt"))))
+                    throw new IOException("Cannot move original");
+                try (java.io.FileOutputStream replacement = new java.io.FileOutputStream(old)) {
+                    replacement.write(42);
+                }
+                return fd;
+            } catch (IOException e) {
+                try { fd.close(); } catch (IOException ignored) {}
+                throw new FileNotFoundException(e.toString());
+            }
+        }
         return ParcelFileDescriptor.open(file(id), ParcelFileDescriptor.parseMode(mode));
     }
 

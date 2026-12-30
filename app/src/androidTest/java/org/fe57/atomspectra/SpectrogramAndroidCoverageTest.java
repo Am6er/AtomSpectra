@@ -288,6 +288,50 @@ public class SpectrogramAndroidCoverageTest {
         preview.close();
     }
 
+    @Test public void previewReplacementShowsUpdatingThenReportsUnavailableForEmptySelection() throws Exception {
+        android.app.Instrumentation test = InstrumentationRegistry.getInstrumentation();
+        SpectrogramSelectionPreview preview = new SpectrogramSelectionPreview();
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch updating = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch unavailable = new java.util.concurrent.CountDownLatch(1);
+        try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                     androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            preview.worker.execute(() -> {
+                try { release.await(); }
+                catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+            });
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramPreviewView view = new AtomSpectraSpectrogramPreviewView(a) {
+                    @Override void showUpdating(String message) {
+                        super.showUpdating(message);
+                        if (message.equals(a.getString(R.string.spv_updating))) updating.countDown();
+                    }
+                    @Override void showStatus(String message) {
+                        super.showStatus(message);
+                        if (message.equals(a.getString(R.string.spg_preview_unavailable))) unavailable.countDown();
+                    }
+                };
+                a.addContentView(view, new android.view.ViewGroup.LayoutParams(400, 200));
+                preview.load(a, view, new SpectrogramArchive(), null, null);
+                assertTrue(preview.loading());
+                preview.cancel();
+                assertFalse(preview.loading());
+                preview.load(a, view, new SpectrogramArchive(), null, null);
+                preview.load(a, view, new SpectrogramArchive(), null, null);
+                assertTrue(preview.loading());
+            });
+            assertTrue(updating.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1, unavailable.getCount());
+            release.countDown();
+            assertTrue(unavailable.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            screen.onActivity(a -> assertFalse(preview.loading()));
+        } finally {
+            release.countDown();
+            test.runOnMainSync(preview::close);
+            assertTrue(preview.worker.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
     @Test public void directTreeAndDocumentKeyRejectInvalidContentUris() throws Exception {
         assertFalse(SpectrogramDirect.localTree(android.net.Uri.parse(
                 "content://com.android.externalstorage.documents/tree")));

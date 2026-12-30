@@ -975,6 +975,44 @@ public class SpectrogramStorageTest {
     }
 
     @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void cleanupOfMovedPlaceholderPreservesNewDocumentAtSameUri() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        String base = "Run" + System.nanoTime() + "SwapDuringCleanup";
+        Uri target = SpectrogramStorage.createTarget(app, tree.toString(), base + ".aswf");
+        DocumentFile original = DocumentFile.fromSingleUri(app,
+                android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, base + ".txt"));
+        DocumentFile replacement = DocumentFile.fromSingleUri(app, target);
+        try {
+            SpectrogramStorage.discardEmpty(app, target);
+            assertTrue("The provider moved the open placeholder", original.exists());
+            assertEquals(0, original.length());
+            assertTrue("The new owner must keep the original URI", replacement.exists());
+            try (java.io.InputStream in = app.getContentResolver().openInputStream(target)) {
+                assertEquals(42, in.read());
+                assertEquals(-1, in.read());
+            }
+        } finally {
+            if (replacement.exists()) assertTrue(replacement.delete());
+            if (original.exists()) assertTrue(original.delete());
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void cleanupOpensProviderReadersBeforeTakingExclusiveLock() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        Uri target = SpectrogramStorage.createTarget(app, tree.toString(),
+                "Run" + System.nanoTime() + "UnlockedRead.aswf");
+        DocumentFile placeholder = DocumentFile.fromSingleUri(app, target);
+        try {
+            assertTrue(placeholder.exists());
+            SpectrogramStorage.discardEmpty(app, target);
+            assertFalse(placeholder.exists());
+        } finally {
+            if (placeholder.exists()) assertTrue(placeholder.delete());
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
     @Test public void discardEmptyKeepsSafDocumentFilledAfterEmptySnapshotAndIgnoresMissingDocument() throws Exception {
         long stamp = System.nanoTime() & Long.MAX_VALUE;
         Uri tree = SpectrogramTestDocuments.grant(app);

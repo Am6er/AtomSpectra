@@ -255,9 +255,15 @@ final class SpectrogramStorage {
         synchronized (SpectrogramStorage.class) {
             names.addAll(privateNames(c));
             name = SpectrogramName.available(SpectrogramName.recording(title, start), names);
-            if (!origins(c).edit().putBoolean(name, true).commit()) throw new IOException("Cannot reserve ASWF");
+            reserveOrigin(c, name, true);
         }
-        return SpectrogramDirect.create(c, dir, name);
+        try {
+            return SpectrogramDirect.create(c, dir, name);
+        } catch (IOException | RuntimeException failure) {
+            // The reservation is ours. The external document may belong to another writer.
+            origins(c).edit().remove(name).apply();
+            throw failure;
+        }
     }
 
     static synchronized File createRecoveryStage(Context c, File original) throws IOException {
@@ -307,11 +313,15 @@ final class SpectrogramStorage {
             used.add(name);
             name = SpectrogramName.available(requested, used);
         }
+        reserveOrigin(c, name, recording);
+        return new File(folder, name);
+    }
+
+    private static void reserveOrigin(Context c, String name, boolean recording) throws IOException {
         if (!origins(c).edit().putBoolean(name, recording).commit()) {
             origins(c).edit().remove(name).apply();
             throw new IOException("Cannot reserve ASWF file name");
         }
-        return new File(folder, name);
     }
 
     static synchronized void abandonRecovery(Context c, File staged) {
@@ -779,15 +789,29 @@ final class SpectrogramStorage {
                 StructStat write = Os.fstat(output.getFD());
                 if (!android.system.OsConstants.S_ISREG(write.st_mode)
                         || read.st_dev != write.st_dev || read.st_ino != write.st_ino) return;
-                try (java.nio.channels.FileLock guard = output.getChannel().tryLock(1L << 62, 1, false)) {
+                boolean local = "file".equals(target.getScheme());
+                // Open the verification handle before locking. A provider can block a
+                // reader behind the writer, and Binder may close duplicate descriptors.
+                try (ParcelFileDescriptor currentFd = local ? null
+                             : c.getContentResolver().openFileDescriptor(target, "r");
+                     java.nio.channels.FileLock guard = output.getChannel().tryLock(1L << 62, 1, false)) {
                     if (guard == null || output.getChannel().size() != 0) return;
-                    if ("file".equals(target.getScheme())) discard(new File(target.getPath()));
-                    else android.provider.DocumentsContract.deleteDocument(c.getContentResolver(), target);
+                    // The lock belongs to an inode, not the name. A provider may
+                    // have moved that file while handing out the append descriptor.
+                    if (local) {
+                        if (sameEmptyFile(write, Os.lstat(target.getPath()))) discard(new File(target.getPath()));
+                    } else if (currentFd != null && sameEmptyFile(write, Os.fstat(currentFd.getFileDescriptor()))) {
+                        DocumentsContract.deleteDocument(c.getContentResolver(), target);
+                    }
                 }
             }
         } catch (ErrnoException | IOException | RuntimeException e) {
             AtomSpectraLog.error(c, TAG, "Cannot remove empty ASWF document", e);
         }
+    }
+
+    private static boolean sameEmptyFile(StructStat locked, StructStat current) {
+        return current.st_dev == locked.st_dev && current.st_ino == locked.st_ino && current.st_size == 0;
     }
 
     private static void checkCopy(Context c, Uri target, byte[] digest) throws IOException {

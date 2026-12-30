@@ -3365,4 +3365,75 @@ public class CodecRecoveryBoundaryTest {
             }
         }
     }
+    @Test public void tornGpsLatitudeIsNotCheckedBeforeItsFinalByteArrives() throws Exception {
+        File file = new File(tmp.getRoot(), "torn-gps-prefix");
+        try {
+            int start;
+            try (AswfWriter.WriterSession writer = AswfWriter.createAppendOnly(file.getPath(), 2)) {
+                writer.write(new long[]{9, 3}, 100);
+                start = Math.toIntExact(file.length());
+                byte[] gps = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                        .putDouble(90).putDouble(-180).array();
+                writer.write(Spectrum.of(20000, 200, 1, 1, 0, new long[]{1, 0}, null,
+                        java.util.Collections.singletonMap(1, gps)));
+            }
+            byte[] source = Files.readAllBytes(file.toPath());
+            ByteBuffer header = ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN);
+            int tag = start + header.getInt(start + 4) - 4 - (header.getShort(start + 42) & 0xffff);
+            assertEquals(1, source[tag]);
+            assertEquals(16, header.getShort(tag + 2) & 0xffff);
+            acceptTornField(file, Arrays.copyOf(source, tag + 11));
+        } finally {
+            Files.deleteIfExists(file.toPath());
+        }
+    }
+
+    @Test public void tornFixedFieldCannotLeaveOneToThreeUnexplainedBytes() throws Exception {
+        File file = new File(tmp.getRoot(), "torn-fixed-gap");
+        try {
+            int start;
+            try (AswfWriter.WriterSession writer = AswfWriter.createAppendOnly(file.getPath(), 2)) {
+                writer.write(new long[]{9, 3}, 100);
+                start = Math.toIntExact(file.length());
+                byte[] gps = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                        .putDouble(51.5).putDouble(12.75).array();
+                writer.write(Spectrum.of(20000, 200, 1, 1, 0, new long[]{1, 0}, null,
+                        java.util.Collections.singletonMap(1, gps)));
+            }
+            byte[] source = Files.readAllBytes(file.toPath());
+            ByteBuffer original = ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN);
+            int size = original.getInt(start + 4);
+            int fields = original.getShort(start + 42) & 0xffff;
+            int tag = start + size - 4 - fields;
+            assertEquals(1, source[tag]);
+            assertEquals(16, original.getShort(tag + 2) & 0xffff);
+            for (int gap = 1; gap <= 3; gap++) {
+                byte[] partial = Arrays.copyOf(source, tag + 3);
+                ByteBuffer damaged = ByteBuffer.wrap(partial).order(ByteOrder.LITTLE_ENDIAN);
+                damaged.putInt(start + 4, size + gap).putShort(start + 42, (short) (fields + gap));
+                rejectPartialTelemetry(file, partial, "invalid partial TLV length");
+            }
+        } finally {
+            Files.deleteIfExists(file.toPath());
+        }
+    }
+
+    @Test public void tornTwoChannelGroupRejectsLowTlvByteWithOnlyImpossiblePayloads() throws Exception {
+        File file = new File(tmp.getRoot(), "torn-group-low-byte");
+        try {
+            int start;
+            try (AswfWriter.WriterSession writer = AswfWriter.createAppendOnly(file.getPath(), 2)) {
+                writer.write(new long[]{9, 3}, 100);
+                start = Math.toIntExact(file.length());
+                writer.write(new long[]{1, 0}, 200);
+            }
+            byte[] source = Files.readAllBytes(file.toPath());
+            byte[] partial = Arrays.copyOf(source, start + 43);
+            ByteBuffer damaged = ByteBuffer.wrap(partial).order(ByteOrder.LITTLE_ENDIAN);
+            damaged.putInt(start + 4, 68).put(start + 40, (byte) 64).put(start + 42, (byte) 16);
+            rejectPartialTelemetry(file, partial, "unverified partial payload");
+        } finally {
+            Files.deleteIfExists(file.toPath());
+        }
+    }
 }

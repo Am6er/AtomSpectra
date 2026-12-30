@@ -335,6 +335,60 @@ public class SpectrogramZoomTest {
         return canvas.y;
     }
 
+    @Test public void contractionAfterHeightLossRestoresNativePitchAtFinger() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        File file = new File(app.getCacheDir(), "height-change-" + System.nanoTime() + ".aswf");
+        model.clear();
+        try {
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), 2)) {
+                for (int i = 0; i < 1600; i++) writer.write(new long[]{i, 1}, 1000000);
+                writer.complete();
+            }
+            SpectrogramArchive archive = new SpectrogramArchive();
+            CancellationToken token = new CancellationToken();
+            archive.append(new SpectrogramArchive.Part(file, 8, token));
+            model.replace(archive.window(0, 1600, token, ignored -> {}), archive, 0);
+            state.onNewRecording(archive.id);
+            state.fitTime = state.autoScroll = false;
+            AtomSpectraSpectrogramData.Snapshot page = model.takeSnapshot();
+            state.project(page);
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                plot.layout(0, 0, 800, 900);
+                plot.renderSpectrogram(page, state, false);
+                plot.setOnSpectrogramStateChangedListener(new AtomSpectraSpectrogramView.OnSpectrogramStateChangedListener() {
+                    @Override public void onRowSelectionChanged() {}
+                    @Override public void onVisibleChannelsChanged(int start, int end) {}
+                    @Override public void onTimePinch(int group, long focus, boolean overview,
+                                                      AtomSpectraSpectrogramView.TimeAnchor point) {
+                        fail("The native grouping must remain unchanged");
+                    }
+                });
+                int height = plot.spectrogramPlotHeightPx(plot.getHeight());
+                state.intervalBin = 1;
+                state.intervalLines = plot.linesPerScreen() + 50;
+                plot.centerOn(page.atRow(800));
+                drawnBottom(plot);
+                float y = .6f * height;
+                long pivot = page.globalRow(plot.rowAt(y));
+                assertTrue(pivot > 0);
+                float before = projectedY(plot, pivot);
+                pinch(plot, false, false, .19f, .22f, y / plot.getHeight(), () -> {}, () -> {});
+                assertEquals(0, state.intervalLines);
+                assertEquals(1, state.sbin);
+                assertFalse(state.fitTime);
+                assertEquals(40 * plot.linePixels(), projectedY(plot, pivot + 40) - projectedY(plot, pivot), 1);
+                assertEquals(before, projectedY(plot, pivot), plot.linePixels());
+                assertEquals(pivot, page.globalRow(plot.rowAt(projectedY(plot, pivot))));
+            });
+        } finally {
+            model.clear();
+            state.onNewRecording("");
+            if (file.exists()) assertTrue(file.delete());
+        }
+    }
+
     @Test public void cancelVisibleIntervalPreviewThenReturnToNativePitchAtSameFocus() throws Exception {
         AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
@@ -1483,6 +1537,23 @@ public class SpectrogramZoomTest {
                 float leftX = testDp(43) + testDp(16);
                 float rightX = plot.getWidth() - testDp(16);
 
+                // A notification of a touch in another window is not a drag past
+                // the top edge. The next actual drag must still grab the left handle.
+                long now = SystemClock.uptimeMillis();
+                MotionEvent outside = MotionEvent.obtain(now, now, MotionEvent.ACTION_OUTSIDE,
+                        leftX, -2f * pitch, 0);
+                try {
+                    plot.onTouchEvent(outside);
+                } finally {
+                    outside.recycle();
+                }
+                assertBound(plot.getFgLeftHandleRow(), 1, 100);
+                assertBound(state.fgLeftBound, 1, 100);
+                assertBound(plot.getFgRightHandleRow(), 1, 110);
+                assertBound(state.fgRightBound, 1, 110);
+                assertEquals(vertical, state.verticalOffsetPx);
+                assertEquals(horizontal, state.horizontalOffsetPx);
+
                 dragHandle(plot, leftX, plot.probeY(page.globalRow(start)), -2f * pitch);
                 assertBound(plot.getFgLeftHandleRow(), visibleStart.segmentIndex, visibleStart.rowIndex);
                 assertBound(state.fgLeftBound, visibleStart.segmentIndex, visibleStart.rowIndex);
@@ -1517,6 +1588,108 @@ public class SpectrogramZoomTest {
             state.previewVisible = previousPreview;
             state.chartMask = previousCharts;
             state.onNewRecording("");
+        }
+    }
+    // A continued spread keeps the measured edge of a pause under the fingers:
+    // a pivot inside the pause band falls back to the nearest data row.
+    @Test public void continuedZoomAcrossPauseAnchorsFirstRowOfNextPart() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        boolean compact = state.compactGaps, preview = state.previewVisible;
+        boolean auto = state.autoScroll, fit = state.fitTime;
+        int bin = state.sbin;
+        int charts = state.chartMask;
+        File first = SpectrogramStorage.newRecording(app), last = SpectrogramStorage.newRecording(app);
+        model.clear();
+        try {
+            int before = 31, after = 40, lines = 60;
+            for (int part = 0; part < 2; part++) {
+                model.startPart(app, new Spectrum(128), Uri.fromFile(part == 0 ? first : last),
+                        "gap-zoom", part == 0 ? null : model.getRecordingId());
+                long[] row = new long[128];
+                row[12] = 8;
+                for (int i = 1; i <= (part == 0 ? before : after); i++)
+                    model.addDelta(row, 1, (part * 100 + i) * 1000L, new double[]{0, 1}, RowTelemetry.EMPTY);
+            }
+            state.onNewRecording(model.getRecordingId(), model.archive());
+            state.fitTime = state.autoScroll = state.compactGaps = false;
+            state.previewVisible = false;
+            state.chartMask = 0;
+            state.sbin = 1;
+            AtomSpectraSpectrogramData.Snapshot page = model.takeSnapshot();
+            state.setSelection(page.atRow(0), page.atRow(0), page.atRow(0), page.atRow(0));
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                plot.layout(0, 0, 900, 1200);
+                plot.renderSpectrogram(page, state, false);
+                int pitch = plot.linePixels();
+                int chrome = plot.getHeight() - plot.spectrogramPlotHeightPx(plot.getHeight());
+                plot.layout(0, 0, 900, chrome + lines * pitch);
+                plot.renderSpectrogram(page, state, false);
+                assertEquals(lines, plot.linesPerScreen());
+                AtomSpectraSpectrogramView.TimeAnchor[] pinch = new AtomSpectraSpectrogramView.TimeAnchor[1];
+                plot.setOnSpectrogramStateChangedListener(new AtomSpectraSpectrogramView.OnSpectrogramStateChangedListener() {
+                    @Override public void onRowSelectionChanged() {}
+                    @Override public void onVisibleChannelsChanged(int start, int end) {}
+                    @Override public void onTimePinch(int group, long focus, boolean overview,
+                            AtomSpectraSpectrogramView.TimeAnchor point) { pinch[0] = point; }
+                });
+                long next = page.globalRow(new AtomSpectraSpectrogramView.SelectionBound(1, 0));
+                plot.centerOn(page.atRow(before - 1));
+                float y = plot.probeY(next) - .75f * pitch;
+                assertNull("pause band has no row", plot.rowAt(y));
+                long center = page.globalRow(plot.captureViewportCenterAnchor());
+                assertEquals(before - 1, center);
+                long now = SystemClock.uptimeMillis();
+                MotionEvent.PointerProperties[] ids = {new MotionEvent.PointerProperties(), new MotionEvent.PointerProperties()};
+                MotionEvent.PointerCoords[] points = {new MotionEvent.PointerCoords(), new MotionEvent.PointerCoords()};
+                for (int i = 0; i < 2; i++) {
+                    ids[i].id = i;
+                    points[i].x = .5f * plot.getWidth() + (i == 0 ? -10 : 10);
+                }
+                float initial = 4 * pitch, spread = 24 * pitch;
+                points[0].y = y - initial / 2;
+                points[1].y = y + initial / 2;
+                MotionEvent start = MotionEvent.obtain(now, now, MotionEvent.ACTION_POINTER_DOWN | 256, 2,
+                        ids, points, 0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+                points[0].y = y - spread / 2;
+                points[1].y = y + spread / 2;
+                MotionEvent move = MotionEvent.obtain(now, now + 16, MotionEvent.ACTION_MOVE, 2,
+                        ids, points, 0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+                try {
+                    assertTrue(plot.continueTimeZoom(start, move, AtomSpectraSpectrogramView.PinchAxis.TIME,
+                            1, center, null));
+                    float pad = testDp(28);
+                    float factor = Math.max(.125f, Math.min(8, (spread + pad) / (initial + pad)));
+                    int rawLines = Math.max(1, Math.min(lines, Math.round(lines / factor)));
+                    float stretched = plot.spectrogramPlotHeightPx(plot.getHeight()) / (float) rawLines;
+                    assertEquals(y + .25f * pitch + .5f * stretched, projectedY(plot, next), 1.5f);
+                    MotionEvent up = MotionEvent.obtain(now, now + 32, MotionEvent.ACTION_POINTER_UP | 256, 2,
+                            ids, points, 0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+                    try {
+                        assertTrue(plot.continueTimeZoom(start, up, AtomSpectraSpectrogramView.PinchAxis.TIME,
+                                1, center, null));
+                        assertNotNull(pinch[0]);
+                        assertEquals(next, pinch[0].row);
+                        assertEquals(0f, pinch[0].fraction, 0f);
+                        assertEquals(rawLines, pinch[0].rawLines);
+                    } finally { up.recycle(); }
+                } finally {
+                    move.recycle();
+                    start.recycle();
+                }
+            });
+        } finally {
+            model.clear();
+            first.delete();
+            last.delete();
+            state.onNewRecording("");
+            state.compactGaps = compact;
+            state.previewVisible = preview;
+            state.chartMask = charts;
+            state.autoScroll = auto;
+            state.fitTime = fit;
+            state.sbin = bin;
         }
     }
 }

@@ -357,6 +357,27 @@ public class SpectrogramQueueRegressionTest {
         rejectedRun();
     }
 
+    @Test public void fullQueueRejectsDateOutsideTickRangeAndKeepsLastGoodFrame() throws Exception {
+        fill();
+        // process rejects dates above Long.MAX_VALUE / 10000; follows must not merge one into the tail.
+        recorder.frame(sample(9, Long.MAX_VALUE / 10000 + 1, false),
+                "A", 1, false, null, 0, null, SensitivityProfile.NANO8);
+        rejectedRun();
+        assertEquals(app.getString(R.string.spg_queue_full), failure.get().getMessage());
+        assertEquals(Collections.singletonList(date(8)), confirmations);
+    }
+
+    @Test public void fullQueueRejectsDeviceTimeOutsideMicrosecondRangeAndKeepsLastGoodFrame() throws Exception {
+        fill();
+        // Keep the upper bound identical to process: an integral time at the limit cannot be stored as microseconds.
+        double limit = Long.MAX_VALUE / 1000000.0;
+        recorder.frame(sample(9, date(9), false).setSpectrumTime(limit),
+                "A", 1, false, null, 0, null, SensitivityProfile.NANO8);
+        rejectedRun();
+        assertEquals(app.getString(R.string.spg_queue_full), failure.get().getMessage());
+        assertEquals(Collections.singletonList(date(8)), confirmations);
+    }
+
     @Test public void fullQueueRejectsRecalibration() throws Exception {
         fill();
         Spectrum recalibrated = sample(9, date(9), false);

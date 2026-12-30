@@ -115,6 +115,221 @@ public class SpectrogramRecordingRegressionTest {
         }
     }
 
+    @Test public void failedDirectRegistrationLeavesNoPhantomInterruptedRecording() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        String title = "Journal" + java.util.UUID.randomUUID();
+        File folder = new File(app.getCacheDir(), title);
+        assertTrue(folder.mkdir());
+        String name = SpectrogramName.recording(title, TIME);
+        File target = new File(folder, name);
+        android.content.SharedPreferences journal = app.getSharedPreferences("aswf-direct", 0);
+        android.content.SharedPreferences origins = app.getSharedPreferences("aswf-native", 0);
+        try {
+            Context unavailable = SpectrogramPublicationRetryTest.onCommit(app, "aswf-direct", () -> false);
+            IOException refusal = assertThrows(IOException.class, () ->
+                    SpectrogramStorage.directRecording(unavailable, folder.getPath(), title, TIME, false));
+            assertEquals("Cannot register ASWF", refusal.getMessage());
+            assertFalse("No ASWF header was written", SpectrogramStorage.interrupted(app).contains(target));
+            assertNull(SpectrogramDirect.target(app, target));
+            assertFalse(journal.contains("id/" + name));
+            assertFalse(journal.contains("writing/" + name));
+            assertFalse(origins.contains(name));
+            // Only the test can remove its placeholder. The same name must be usable immediately.
+            Files.deleteIfExists(target.toPath());
+            try (SpectrogramDirect retry = SpectrogramStorage.directRecording(app, folder.getPath(), title, TIME, false)) {
+                assertEquals(target, retry.file);
+                assertTrue(SpectrogramDirect.interrupted(app, target));
+            }
+        } finally {
+            assertTrue(journal.edit().remove(name).remove("id/" + name).remove("writing/" + name).commit());
+            assertTrue(origins.edit().remove(name).commit());
+            Files.deleteIfExists(target.toPath());
+            Files.delete(folder.toPath());
+        }
+    }
+
+    @Test public void closingJournalDuringEnumerationDoesNotOfferFinishedFileForRecovery() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        String title = "Enumerate" + java.util.UUID.randomUUID();
+        File folder = new File(app.getCacheDir(), title);
+        assertTrue(folder.mkdir());
+        String name = SpectrogramName.recording(title, TIME);
+        File target = new File(folder, name);
+        AtomicBoolean captured = new AtomicBoolean(), finished = new AtomicBoolean();
+        try {
+            try (SpectrogramDirect writer = SpectrogramStorage.directRecording(app, folder.getPath(), title, TIME, false)) {
+                assertEquals(target, writer.file);
+            }
+            assertTrue(SpectrogramStorage.interrupted(app).contains(target));
+            // A writer closes the journal after the key snapshot but before path resolution.
+            Context closing = new android.content.ContextWrapper(app) {
+                @Override public android.content.SharedPreferences getSharedPreferences(String store, int mode) {
+                    if ("aswf-direct".equals(store) && captured.getAndSet(true) && finished.compareAndSet(false, true)) {
+                        try { SpectrogramDirect.finished(app, target); }
+                        catch (IOException e) { throw new AssertionError(e); }
+                    }
+                    return super.getSharedPreferences(store, mode);
+                }
+            };
+            List<File> interrupted = new ArrayList<>();
+            SpectrogramDirect.addInterrupted(closing, interrupted);
+            assertTrue(finished.get());
+            assertFalse(interrupted.contains(target));
+            assertTrue(target.isFile());
+            assertEquals(android.net.Uri.fromFile(target), SpectrogramDirect.target(app, target));
+        } finally {
+            app.getSharedPreferences("aswf-direct", 0).edit().remove(name)
+                    .remove("id/" + name).remove("writing/" + name).apply();
+            app.getSharedPreferences("aswf-native", 0).edit().remove(name).apply();
+            Files.deleteIfExists(target.toPath());
+            Files.delete(folder.toPath());
+        }
+    }
+
+    @Test public void failedDirectNameReservationDoesNotRenamePrivateFallback() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        String title = "Reservation" + java.util.UUID.randomUUID();
+        String name = SpectrogramName.recording(title, TIME);
+        android.content.SharedPreferences origins = app.getSharedPreferences("aswf-native", 0);
+        File folder = new File(app.getCacheDir(), title);
+        assertTrue(folder.mkdir());
+        File fallback = null;
+        try {
+            Context unavailable = SpectrogramPublicationRetryTest.onCommit(app, "aswf-native", () -> false);
+            IOException refusal = assertThrows(IOException.class, () ->
+                    SpectrogramStorage.directRecording(unavailable, folder.getPath(), title, TIME, false));
+            assertEquals("Cannot reserve ASWF file name", refusal.getMessage());
+            assertFalse(new File(folder, name).exists());
+            fallback = SpectrogramStorage.newRecording(app, title, TIME);
+            assertEquals(name, fallback.getName());
+        } finally {
+            android.content.SharedPreferences.Editor restore = origins.edit().remove(name);
+            if (fallback != null) restore.remove(fallback.getName());
+            assertTrue(restore.commit());
+            Files.delete(folder.toPath());
+        }
+    }
+
+    @Test public void failedFirstReservationPublishesExactlyOneCompleteFallbackRecording() throws Exception {
+        stop();
+        SpectrogramStorage.interrupted(app);
+        String title = "Fallback" + java.util.UUID.randomUUID();
+        File folder = new File(app.getCacheDir(), title);
+        assertTrue(folder.mkdir());
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String directory = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String oldDirectory = prefs.getString(directory, null);
+        String oldTitle = prefs.getString(SpectrogramName.PREFERENCE, null);
+        AtomicBoolean rejected = new AtomicBoolean();
+        File working = new File(folder, SpectrogramName.recording(title, TIME));
+        File local = null;
+        try {
+            assertTrue(prefs.edit().putString(directory, folder.getPath())
+                    .putString(SpectrogramName.PREFERENCE, title).commit());
+            recorder = newRecorder(SpectrogramPublicationRetryTest.onCommit(app, "aswf-native",
+                    () -> rejected.getAndSet(true)));
+            frame(sample(10, 20, 10, TIME));
+            await("opened");
+            local = parts().get(0).file;
+            assertTrue(rejected.get());
+            assertNotEquals(working, local);
+            assertEquals(working.getName(), local.getName());
+            assertNull(SpectrogramDirect.target(app, local));
+            frame(sample(14, 27, 12, TIME + 2000));
+            await("updated");
+            stop();
+            assertNull(failure);
+            long deadline = SystemClock.elapsedRealtime() + 10000;
+            while (!SpectrogramStorage.hasReceipt(app, local) && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(10);
+            assertTrue(SpectrogramStorage.hasReceipt(app, local));
+            assertArrayEquals(new String[]{working.getName()}, folder.list());
+            assertArrayEquals(Files.readAllBytes(local.toPath()), Files.readAllBytes(working.toPath()));
+            row(working, 0, new long[]{4, 7, 0, 0}, 2_000_000L, TIME + 2000);
+            assertEquals(Long.valueOf(TIME + 2000), confirmations.poll());
+            assertTrue(confirmations.isEmpty());
+        } finally {
+            if (recorder != null) stop();
+            data.clear();
+            assertTrue(prefs.edit().putString(directory, oldDirectory)
+                    .putString(SpectrogramName.PREFERENCE, oldTitle).commit());
+            if (local != null) {
+                String series = SpectrogramCatalog.id(app, local);
+                if (series != null) app.getSharedPreferences("aswf-series", 0).edit().remove(series).apply();
+                for (String store : new String[]{"pending-aswf", "published-aswf", "live-aswf-documents", "aswf-native"})
+                    app.getSharedPreferences(store, 0).edit().remove(local.getName()).apply();
+                Files.deleteIfExists(local.toPath());
+            }
+            Files.deleteIfExists(working.toPath());
+            Files.delete(folder.toPath());
+        }
+    }
+
+    @Test public void failedDirectCloseJournalReportsOnceWithoutLosingCompleteFile() throws Exception {
+        directCloseFailure(false);
+    }
+
+    @Test public void failedDirectCloseJournalKeepsInvalidFrameAsPrimaryFailure() throws Exception {
+        directCloseFailure(true);
+    }
+
+    private void directCloseFailure(boolean invalidFrame) throws Exception {
+        stop();
+        SpectrogramStorage.interrupted(app);
+        String title = "Close" + java.util.UUID.randomUUID();
+        File folder = new File(app.getCacheDir(), title);
+        assertTrue(folder.mkdir());
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String directory = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String oldDirectory = prefs.getString(directory, null);
+        String oldTitle = prefs.getString(SpectrogramName.PREFERENCE, null);
+        java.util.concurrent.atomic.AtomicInteger commits = new java.util.concurrent.atomic.AtomicInteger();
+        File target = new File(folder, SpectrogramName.recording(title, TIME));
+        try {
+            assertTrue(prefs.edit().putString(directory, folder.getPath())
+                    .putString(SpectrogramName.PREFERENCE, title).commit());
+            recorder = newRecorder(SpectrogramPublicationRetryTest.onCommit(app, "aswf-direct",
+                    () -> commits.incrementAndGet() != 2));
+            frame(sample(10, 20, 10, TIME));
+            await("opened");
+            assertEquals(target, parts().get(0).file);
+            frame(sample(14, 27, 12, TIME + 2000));
+            await("updated");
+            if (invalidFrame) frame(sample(-1, 28, 13, TIME + 3000));
+            stop();
+            assertEquals(2, commits.get());
+            assertEquals("closed", events.poll());
+            assertEquals("failed", events.poll());
+            assertTrue(events.isEmpty());
+            assertNotNull(failure);
+            if (invalidFrame) {
+                assertEquals("Negative device count", failure.getMessage());
+                assertEquals(1, failure.getSuppressed().length);
+                assertEquals("Cannot close recording journal", failure.getSuppressed()[0].getMessage());
+            } else assertEquals("Cannot close recording journal", failure.getMessage());
+            assertEquals(Long.valueOf(TIME + 2000), confirmations.poll());
+            assertTrue(confirmations.isEmpty());
+            row(target, 0, new long[]{4, 7, 0, 0}, 2_000_000L, TIME + 2000);
+            try (SpectrogramDirect retry = SpectrogramDirect.acquire(app, target,
+                    android.net.Uri.fromFile(target), false)) {
+                assertEquals(target, retry.file);
+            }
+        } finally {
+            if (recorder != null) stop();
+            data.clear();
+            assertTrue(prefs.edit().putString(directory, oldDirectory)
+                    .putString(SpectrogramName.PREFERENCE, oldTitle).commit());
+            String series = SpectrogramCatalog.id(app, target);
+            if (series != null) app.getSharedPreferences("aswf-series", 0).edit().remove(series).apply();
+            String name = target.getName();
+            app.getSharedPreferences("aswf-direct", 0).edit().remove(name)
+                    .remove("id/" + name).remove("writing/" + name).apply();
+            app.getSharedPreferences("aswf-native", 0).edit().remove(name).apply();
+            Files.deleteIfExists(target.toPath());
+            Files.delete(folder.toPath());
+        }
+    }
+
     @Test public void pauseAndRejectedCommandKeepBothPartsInOneView() throws Exception {
         frame(sample(10, 20, 10, TIME));
         await("opened");

@@ -6,10 +6,17 @@ final class SpectrogramProjection {
     static final SpectrogramProjection PEAKS = new SpectrogramProjection(2, null, -1, -1);
     final int mode;
     final SpectrogramRangeExporter.Sum reference;
+    final CancellationToken lifetime;
     final long first, last;
     final double[] rates, hidden;
 
     SpectrogramProjection(int mode, SpectrogramRangeExporter.Sum reference, long first, long last) {
+        this(mode, reference, first, last, null);
+    }
+
+    SpectrogramProjection(int mode, SpectrogramRangeExporter.Sum reference, long first, long last,
+                          CancellationToken lifetime) {
+        this.lifetime = lifetime;
         this.mode = mode;
         this.reference = reference;
         this.first = first;

@@ -3,8 +3,10 @@ package org.fe57.atomspectra;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import android.system.Os;
 
+import androidx.documentfile.provider.DocumentFile;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.junit.After;
@@ -15,9 +17,12 @@ import java.io.Closeable;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.HashSet;
@@ -400,6 +405,156 @@ public class SpectrogramDirectTest {
         }
         assertArrayEquals(recorded, bytes(live));
         assertCompleteSingleRow(live);
+    }
+
+    @Test public void failedContinuationRegistrationDoesNotReopenCompletedJournal() throws Exception {
+        workingFolder(true);
+        Session session = new Session();
+        File file = session.start();
+        session.stop();
+        assertNull(session.error.get());
+        byte[] before = bytes(file);
+        Uri target = SpectrogramDirect.target(app, file);
+        assertNotNull(target);
+        assertFalse(SpectrogramDirect.interrupted(app, file));
+        Context refused = SpectrogramPublicationRetryTest.onCommit(app, "aswf-direct", () -> false);
+        try (SpectrogramDirect direct = SpectrogramDirect.acquire(app, file, target, false);
+             aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.resumeDocument(
+                     direct.input.getChannel(), direct.output.getChannel())) {
+            assertEquals(1, writer.rowCount());
+            direct.wrote();
+            assertThrows(IOException.class, () -> direct.markResuming(refused));
+        }
+        assertArrayEquals(before, bytes(file));
+        assertFalse(SpectrogramDirect.interrupted(app, file));
+        assertFalse(SpectrogramStorage.interrupted(app).contains(file));
+        Session retry = new Session();
+        retry.recorder.requestResume(file);
+        retry.send(15, 5, START + 6000);
+        retry.expect("opened");
+        retry.send(21, 10, START + 11000);
+        retry.expect("updated");
+        retry.stop();
+        assertNull(retry.error.get());
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+            assertEquals(2, reader.rowCount());
+            assertEquals(6, reader.readRow(1).counts[0]);
+        }
+    }
+
+    @Test public void safDirectCommitFailuresReportErrorsAndUnknownUriIsUnselected() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        DocumentFile folder = DocumentFile.fromTreeUri(app, tree);
+        assertNotNull(folder);
+        String name = title + "-journal.aswf";
+        DocumentFile document = null;
+        SpectrogramDirect direct = null;
+        try {
+            document = folder.createFile("application/octet-stream", name);
+            assertNotNull(document);
+            Uri uri = document.getUri();
+            File identity = new File(new File(app.getFilesDir(), "aswf-documents"), name);
+            direct = SpectrogramDirect.acquire(app, identity, uri, true);
+            assertNull(SpectrogramDirect.selected(app, Uri.parse("content://unknown/" + UUID.randomUUID())));
+            Context refused = SpectrogramPublicationRetryTest.onCommit(app, "aswf-direct", () -> false);
+            SpectrogramDirect open = direct;
+            assertEquals("Cannot register ASWF continuation", assertThrows(IOException.class,
+                    () -> open.markResuming(refused)).getMessage());
+            assertTrue("An existing active journal must remain active", SpectrogramDirect.interrupted(app, identity));
+            direct.close();
+            direct = null;
+            assertEquals("Cannot close recording journal", assertThrows(IOException.class,
+                    () -> SpectrogramDirect.finished(refused, identity)).getMessage());
+            SharedPreferences prefs = app.getSharedPreferences("aswf-direct", Context.MODE_PRIVATE);
+            assertFalse(prefs.contains("writing/" + name));
+            assertTrue(prefs.contains(name));
+            assertTrue(prefs.contains("id/" + name));
+            assertTrue(document.exists());
+        } finally {
+            try {
+                if (direct != null) direct.close();
+            } finally { cleanupDirectDocument(document, name); }
+        }
+    }
+
+    @Test public void nonEmptySafDestinationIsRejectedWithoutRegistration() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        DocumentFile folder = DocumentFile.fromTreeUri(app, tree);
+        assertNotNull(folder);
+        String name = title + "-occupied.aswf";
+        DocumentFile document = null;
+        SpectrogramDirect unexpected = null;
+        try {
+            document = folder.createFile("application/octet-stream", name);
+            assertNotNull(document);
+            Uri uri = document.getUri();
+            try (OutputStream out = app.getContentResolver().openOutputStream(uri)) {
+                assertNotNull(out);
+                out.write(new byte[]{17, 34, 51});
+            }
+            File identity = new File(new File(app.getFilesDir(), "aswf-documents"), name);
+            try {
+                unexpected = SpectrogramDirect.acquire(app, identity, uri, true);
+                fail("A non-empty SAF destination must not be opened for creation");
+            } catch (IOException expected) {
+                assertEquals("Not an empty regular ASWF destination", expected.getMessage());
+            }
+            try (InputStream input = app.getContentResolver().openInputStream(uri)) {
+                assertNotNull(input);
+                assertEquals(17, input.read());
+                assertEquals(34, input.read());
+                assertEquals(51, input.read());
+                assertEquals(-1, input.read());
+            }
+            assertFalse(app.getSharedPreferences("aswf-direct", Context.MODE_PRIVATE).contains(name));
+        } finally {
+            try {
+                if (unexpected != null) unexpected.close();
+            } finally { cleanupDirectDocument(document, name); }
+        }
+    }
+
+    @Test public void competingSafLockReleasesDirectAcquisitionAndPreservesDocument() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        DocumentFile folder = DocumentFile.fromTreeUri(app, tree);
+        assertNotNull(folder);
+        String name = title + "-locked.aswf";
+        DocumentFile document = null;
+        SpectrogramDirect unexpected = null, reopened = null;
+        try {
+            document = folder.createFile("application/octet-stream", name);
+            assertNotNull(document);
+            Uri uri = document.getUri();
+            File identity = new File(new File(app.getFilesDir(), "aswf-documents"), name);
+            try (ParcelFileDescriptor.AutoCloseOutputStream owner = new ParcelFileDescriptor.AutoCloseOutputStream(
+                         app.getContentResolver().openFileDescriptor(uri, "rw"));
+                 FileLock held = owner.getChannel().tryLock(1L << 62, 1, false)) {
+                assertNotNull(held);
+                try {
+                    unexpected = SpectrogramDirect.acquire(app, identity, uri, true);
+                    fail("A competing lock must reject direct acquisition");
+                } catch (IOException | java.nio.channels.OverlappingFileLockException expected) {
+                    if (expected instanceof IOException)
+                        assertEquals("ASWF file is in use", expected.getMessage());
+                }
+                assertTrue(held.isValid());
+                assertFalse(app.getSharedPreferences("aswf-direct", Context.MODE_PRIVATE).contains(name));
+            }
+            reopened = SpectrogramDirect.acquire(app, identity, uri, true);
+            assertNotNull(reopened);
+            assertEquals(identity, reopened.file);
+        } finally {
+            try {
+                if (unexpected != null) unexpected.close();
+                if (reopened != null) reopened.close();
+            } finally { cleanupDirectDocument(document, name); }
+        }
+    }
+
+    private void cleanupDirectDocument(DocumentFile document, String name) throws Exception {
+        SharedPreferences.Editor edit = app.getSharedPreferences("aswf-direct", Context.MODE_PRIVATE).edit();
+        assertTrue(edit.remove(name).remove("id/" + name).remove("writing/" + name).commit());
+        if (document != null && document.exists()) assertTrue(document.delete());
     }
 
     private void assertDirectAcquireBusy(File file, Uri uri) throws Exception {

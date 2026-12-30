@@ -65,11 +65,15 @@ final class SpectrogramRecovery {
 
     static String nativeIdentity(aswf8.AswfReader reader) throws IOException {
         org.json.JSONObject meta = reader.metadata();
-        org.json.JSONObject original = meta.optJSONObject("original");
-        if (reader.mask() != 15 || !"native".equals(meta.optString("source"))
-                || !"segment".equals(meta.optString("kind")) || original == null
-                || meta.optLong("base_us", -1) < 0 || meta.optJSONArray("calibration") == null
+        if (reader.mask() != 15 || meta.optLong("base_us", -1) < 0 || meta.optJSONArray("calibration") == null
                 || reader.baseline() == null) return null;
+        return nativeDevice(meta);
+    }
+
+    private static String nativeDevice(org.json.JSONObject meta) {
+        org.json.JSONObject original = meta.optJSONObject("original");
+        if (!"native".equals(meta.optString("source")) || !"segment".equals(meta.optString("kind"))
+                || original == null) return null;
         String identity = original.optString("device_id", "");
         return identity.isEmpty() ? null : identity;
     }
@@ -96,9 +100,7 @@ final class SpectrogramRecovery {
             if (!reader.isComplete() || reader.mask() != 15 || reader.channels() != current.getDataArray().length)
                 return false;
             org.json.JSONObject meta = reader.metadata();
-            org.json.JSONObject original = meta.optJSONObject("original");
-            if (original == null || !java.util.Objects.equals(device, original.optString("device_id", null)))
-                return false;
+            if (device == null || !device.equals(nativeDevice(meta))) return false;
             org.json.JSONArray cal = meta.optJSONArray("calibration");
             double[] expectedCal = current.getSpectrumCalibration().getCoeffArray();
             if (cal == null || cal.length() != expectedCal.length) return false;

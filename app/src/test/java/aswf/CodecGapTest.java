@@ -740,6 +740,47 @@ public class CodecGapTest {
                 new LinkedHashMap<String, String>() {{ put("a", "m"); }}));
     }
 
+    @Test public void evenMaskExportEnforcesBasicRowLimit() throws Exception {
+        File file = new File(tmp.getRoot(), "basic-profile.aswf");
+        try (AswfWriter.WriterSession writer = AswfWriter.openRawHeader(
+                file.getPath(), "{\"kind\":\"export\",\"source\":\"native\"}", 2, 0, 0, 0, null)) {
+            writer.write(new long[]{7, 9}, 1000);
+            writer.complete();
+        }
+        try (AswfReader reader = AswfReader.open(file.getPath())) {
+            assertEquals(0, reader.mask());
+            assertEquals(1, reader.rowCount());
+            assertArrayEquals(new long[]{7, 9}, reader.readRow(0).counts);
+            assertEquals(1, reader.readAll().size());
+        }
+
+        byte[] bytes = Files.readAllBytes(file.toPath());
+        ByteBuffer original = ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int footer = bytes.length - 40;
+        int index = Math.toIntExact(original.getLong(footer + 16));
+        int padding = 100000;
+        byte[] padded = new byte[bytes.length + padding];
+        System.arraycopy(bytes, 0, padded, 0, index);
+        System.arraycopy(bytes, index, padded, index + padding, bytes.length - index);
+        int movedFooter = footer + padding;
+        ByteBuffer damaged = ByteBuffer.wrap(padded).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        damaged.putLong(movedFooter + 16, index + (long) padding);
+        CRC32 crc = new CRC32();
+        crc.update(padded, movedFooter, 36);
+        damaged.putInt(movedFooter + 36, (int) crc.getValue());
+        Files.write(file.toPath(), padded);
+        try (AswfReader reader = AswfReader.open(file.getPath())) {
+            assertEquals("bad row offsets",
+                    assertThrows(IOException.class, () -> reader.readRow(0)).getMessage());
+        }
+    }
+
+    @Test public void strictJsonRejectsSignBeforeNonDigitInNumber() throws Exception {
+        IOException error = assertThrows(IOException.class,
+                () -> Codec.assignRecordId("{\"record_id\":-.5}"));
+        assertEquals("invalid JSON: bad number", error.getMessage());
+    }
+
     private static void reCrc(byte[] bytes) {
         CRC32 crc = new CRC32();
         crc.update(bytes, 0, bytes.length - 4);

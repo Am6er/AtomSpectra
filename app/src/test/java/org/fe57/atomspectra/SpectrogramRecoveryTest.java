@@ -354,4 +354,48 @@ public class SpectrogramRecoveryTest {
             assertArrayEquals(problem, before, java.nio.file.Files.readAllBytes(file.toPath()));
         }
     }
+
+    @Test public void matchingCountersCannotSubstituteForNativeRecordingIdentity() throws Exception {
+        Spectrum current = new Spectrum(2).setSpectrum(new long[]{12, 24}).setSpectrumTime(3);
+        current.setSpectrumDate(1700000000000L);
+        JSONArray cal = new JSONArray();
+        for (double v : current.getSpectrumCalibration().getCoeffArray()) cal.put(v);
+        for (String problem : new String[]{"missing", "empty", "export", "foreign"}) {
+            String device = problem.equals("missing") ? null : problem.equals("empty") ? "" : "detector";
+            JSONObject meta = new JSONObject().put("kind", problem.equals("export") ? "export" : "segment")
+                    .put("source", problem.equals("foreign") ? "atom3" : "native")
+                    .put("base_us", "1000000").put("calibration", cal)
+                    .put("original", new JSONObject().put("device_id", device));
+            File file = new File(temp.getRoot(), problem + ".aswf");
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(
+                    file.getPath(), meta, 2, new long[]{10, 20})) {
+                writer.write(aswf8.Spectrum.of(1700000000000L * 10000L, 2000000, 1, 0, 0,
+                        new long[]{2, 4}, null, java.util.Collections.emptyMap()));
+                writer.complete();
+            }
+            assertNull(problem, SpectrogramRecovery.nativeIdentity(file));
+            assertFalse(problem, SpectrogramRecovery.matches(file, device, current));
+        }
+    }
+
+    @Test public void incompleteReaderDoesNotMatchOrAdoptDisplayModelAsNativeIdentity() throws Exception {
+        Spectrum current = new Spectrum(2).setSpectrum(new long[]{12, 24}).setSpectrumTime(3);
+        current.setSpectrumDate(1700000000000L);
+        JSONArray cal = new JSONArray();
+        for (double v : current.getSpectrumCalibration().getCoeffArray()) cal.put(v);
+        JSONObject metadata = new JSONObject().put("kind", "segment").put("source", "native")
+                .put("base_us", "1000000").put("model", "display-model").put("calibration", cal)
+                .put("original", new JSONObject());
+        File file = new File(temp.getRoot(), "unfinished-model.aswf");
+        try (aswf8.AswfWriter.WriterSession writer =
+                     aswf8.AswfWriter.createLive(file.getPath(), metadata, 2, new long[]{10, 20})) {
+            writer.write(aswf8.Spectrum.of(1700000000000L * 10000L, 2000000, 1, 0, 0,
+                    new long[]{2, 4}, null, java.util.Collections.emptyMap()));
+        }
+        try (aswf8.AswfReader reader = aswf8.AswfReader.openLive(file.getPath())) {
+            assertFalse(reader.isComplete());
+            assertFalse(SpectrogramRecovery.matches(reader, "display-model", current));
+            assertNull(SpectrogramRecovery.nativeIdentity(reader));
+        }
+    }
 }

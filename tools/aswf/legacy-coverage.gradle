@@ -1,11 +1,16 @@
-// Optional report over the completed suite and the five checks on Android 8.0.
+// Optional report over the completed suite and supplemental Android 8.0/7.1/5.1 checks.
 // Keep the normal verification tasks and their input sets unchanged.
 import org.gradle.testing.jacoco.tasks.JacocoReport
 
 gradle.projectsEvaluated {
     def app = gradle.rootProject.project(':app')
     def original = app.tasks.named('spectrogramCoverage', JacocoReport).get()
-    def extra = app.layout.buildDirectory.file('reports/jacoco/legacy-input/api26.ec').get().asFile
+    def apis = [26]
+    if (app.hasProperty('includeApi25')) apis << 25
+    if (app.hasProperty('includeApi22')) apis << 22
+    def extra = apis.collect { api ->
+        app.layout.buildDirectory.file("reports/jacoco/legacy-input/api${api}.ec").get().asFile
+    }
     app.tasks.register('spectrogramMultiApiCoverage', JacocoReport) {
         // The isolated E2E build can evict the regular javac output. Restore
         // classes without packaging APKs or running instrumentation again.
@@ -20,7 +25,7 @@ gradle.projectsEvaluated {
         doFirst {
             assert !classDirectories.files.empty
             assert original.executionData.files.size() == 2
-            assert executionData.files.size() == 3
+            assert executionData.files.size() == 2 + extra.size()
             executionData.files.each { f ->
                 assert f.isFile() && f.length() > 0
                 logger.lifecycle('JaCoCo input ' + f)

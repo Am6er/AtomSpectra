@@ -223,6 +223,12 @@ final class SpectrogramDisplay {
             if (detail != null) detail.cancel();
             source = page.source;
         }
+        // A series can reopen with the same ID and row numbers but different counts.
+        // Keep the reference across rotation only while the archive itself survives.
+        if (state.lastDifference != null && (source == null || state.lastDifference.lifetime != source.lifetime)) {
+            if (state.projection.difference()) state.switchProjection(SpectrogramProjection.ORIGINAL);
+            state.lastDifference = null;
+        }
         if (!state.bgSelected || !state.backgroundVisible || source == null) state.wantDifference = false;
         if (!state.wantDifference) {
             cancel();
@@ -252,7 +258,8 @@ final class SpectrogramDisplay {
                 SpectrogramRangeExporter.Sum reference = preview.sums.read(archive,
                         archive.range(range.first, range.last), true, token, () -> {});
                 if (reference.counts == null) throw new IOException("Empty reference");
-                SpectrogramProjection next = new SpectrogramProjection(1, reference, range.first, range.last);
+                SpectrogramProjection next = new SpectrogramProjection(1, reference, range.first, range.last,
+                        archive.lifetime);
                 activity.runOnUiThread(() -> {
                     if (token == pending && archive == AtomSpectraSpectrogramData.instance.archive()) change(next);
                 });

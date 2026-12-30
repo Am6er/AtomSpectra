@@ -434,6 +434,81 @@ public class SpectrogramWriteFailureTest {
         }
     }
 
+    @Test public void occupiedDirectDestinationIsPreservedAndNextRecordingCompletes() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        String prefix = "Run" + System.nanoTime();
+        String blockedName = prefix + "Occupied-1.aswf", okName = prefix + "Ready-1.aswf";
+        SharedPreferences direct = app.getSharedPreferences("aswf-direct", 0);
+        SpectrogramDirect created = null;
+        try {
+            try {
+                SpectrogramDirect.create(app, tree.toString(), blockedName);
+                fail("An occupied direct destination must be rejected");
+            } catch (IOException expected) {
+                assertEquals("Not an empty regular ASWF destination", expected.getMessage());
+            }
+            DocumentFile occupied = fixtureDocument(tree, blockedName);
+            assertNotNull(occupied);
+            assertArrayEquals(new byte[]{42}, documentBytes(occupied.getUri()));
+            created = SpectrogramDirect.create(app, tree.toString(), okName);
+            org.json.JSONObject meta = metadata(okName).put("recording_id", created.id);
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createDocument(
+                    created.input.getChannel(), created.output.getChannel(), meta, 4, new long[]{10, 20, 0, 0})) {
+                writer.write(aswf8.Spectrum.of(17000000020000000L, 2000000L, 1, 0, 0,
+                        new long[]{3, 5, 0, 0}, null, null));
+                writer.complete();
+            }
+            File written = created.file;
+            created.wrote();
+            created.close();
+            created = null;
+            SpectrogramDirect.finished(app, written);
+            DocumentFile next = fixtureDocument(tree, okName);
+            assertNotNull(next);
+            assertCompleteDocument(next.getUri());
+        } finally {
+            if (created != null) try { created.close(); } catch (IOException ignored) {}
+            deleteFixtureDocument(tree, blockedName);
+            deleteFixtureDocument(tree, okName);
+            assertTrue(direct.edit().remove(blockedName).remove(okName)
+                    .remove("id/" + blockedName).remove("id/" + okName)
+                    .remove("writing/" + blockedName).remove("writing/" + okName).commit());
+        }
+    }
+
+    @Test public void livePublicationPreservesOccupiedDestinationAndNextPublicationCompletes() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        String previousDirectory = workingDirectoryPreference();
+        String prefix = "Run" + System.nanoTime();
+        String blockedName = prefix + "Occupied-1.aswf", okName = prefix + "Live-1.aswf";
+        File blockedSource = new File(app.getCacheDir(), blockedName), okSource = new File(app.getCacheDir(), okName);
+        SharedPreferences destinations = app.getSharedPreferences("live-aswf-documents", 0);
+        try {
+            setWorkingDirectoryPreference(tree.toString());
+            publishLive(blockedSource, blockedName);
+            DocumentFile occupied = fixtureDocument(tree, blockedName);
+            assertNotNull(occupied);
+            assertArrayEquals(new byte[]{42}, documentBytes(occupied.getUri()));
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(blockedSource.getPath())) {
+                assertTrue(reader.isComplete());
+                assertEquals(1, reader.rowCount());
+            }
+            publishLive(okSource, okName);
+            DocumentFile next = fixtureDocument(tree, okName);
+            assertNotNull(next);
+            assertTrue(next.isFile());
+            assertCompleteDocument(next.getUri());
+        } finally {
+            try {
+                deleteFixtureDocument(tree, blockedName);
+                deleteFixtureDocument(tree, okName);
+                assertTrue(destinations.edit().remove(blockedName).remove(okName).commit());
+                assertTrue(blockedSource.delete() || !blockedSource.exists());
+                assertTrue(okSource.delete() || !okSource.exists());
+            } finally { setWorkingDirectoryPreference(previousDirectory); }
+        }
+    }
+
     @Test public void concurrentExportsRetainReleasedImportsUntilLastLeaseEnds() throws Exception {
         checkImportRetention(false);
     }
@@ -615,6 +690,41 @@ public class SpectrogramWriteFailureTest {
             while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
             return output.toByteArray();
         }
+    }
+
+    private void publishLive(File source, String title) throws Exception {
+        CountDownLatch finished = new CountDownLatch(1);
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(
+                source.getAbsolutePath(), metadata(title), 4, new long[]{10, 20, 0, 0})) {
+            writer.write(aswf8.Spectrum.of(17000000020000000L, 2000000L, 1, 0, 0,
+                    new long[]{3, 5, 0, 0}, null, null));
+            writer.complete();
+            SpectrogramPublication publication = new SpectrogramPublication(app, source);
+            publication.update(writer);
+            publication.finish(finished::countDown);
+            assertTrue(finished.await(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private static org.json.JSONObject metadata(String title) throws Exception {
+        org.json.JSONArray calibration = new org.json.JSONArray().put(1.0).put(0.0).put(0.0).put(0.0);
+        org.json.JSONObject original = new org.json.JSONObject()
+                .put("device_id", "detector").put("dose_source", "Atom Spectra non-compensated delta").put("gap_before", false);
+        return new org.json.JSONObject().put("kind", "segment").put("source", "native").put("base_us", "10000000")
+                .put("model", "detector").put("title", title).put("original", original).put("calibration", calibration);
+    }
+
+    private void assertCompleteDocument(Uri uri) throws Exception {
+        File readback = File.createTempFile("write-readback-", ".aswf", app.getCacheDir());
+        try {
+            try (FileOutputStream out = new FileOutputStream(readback)) { out.write(documentBytes(uri)); }
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(readback.getPath())) {
+                assertTrue(reader.isComplete());
+                assertEquals(1, reader.rowCount());
+                assertArrayEquals(new long[]{3, 5, 0, 0}, reader.readRow(0).counts);
+                assertEquals(2000000, reader.readRow(0).durationUs);
+            }
+        } finally { assertTrue(readback.delete()); }
     }
 
     private static void deleteDirectory(File directory) {

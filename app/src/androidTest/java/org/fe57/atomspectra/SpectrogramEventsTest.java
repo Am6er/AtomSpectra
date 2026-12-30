@@ -1584,4 +1584,115 @@ public class SpectrogramEventsTest {
             writer.complete();
         }
     }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test public void searchHeaderCancelDuringRetryRestoresVisibleResults() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        File file = new File(app.getCacheDir(), "search-cancel-" + System.nanoTime() + ".aswf");
+        model.clear();
+        try {
+            CancellationToken token = new CancellationToken();
+            SpectrogramArchive archive = recording(file, token);
+            model.replace(archive.window(0, 6400, token, p -> {}), archive, 0);
+            SpectrogramUIViewState.instance.onNewRecording(archive.id);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                AtomicReference<Context> localized = new AtomicReference<>();
+                screen.onActivity(a -> {
+                    localized.set(a);
+                    a.findViewById(R.id.spgSearch).performClick();
+                });
+                Context ui = localized.get();
+                click(ui.getString(R.string.search_start));
+                click(ui.getString(R.string.search_edit));
+                click("×");
+                screen.onActivity(a -> {
+                    View root = topWindow();
+                    View retry = find(root, ui.getString(R.string.search_new));
+                    assertNotNull(retry);
+                    retry.performClick();
+                    assertNotNull(findText(root, ui.getString(R.string.search_running)));
+                    View close = findText(root, "×");
+                    assertNotNull(close);
+                    close.performClick();
+                    assertNotNull(findText(root, ui.getString(R.string.search_edit)));
+                    assertNotNull(findText(root, ui.getString(R.string.search_new)));
+                    assertNull(findText(root, ui.getString(R.string.search_running)));
+                });
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    View root = topWindow();
+                    assertNotNull(find(root, ui.getString(R.string.search_edit)));
+                    assertNotNull(find(root, ui.getString(R.string.search_new)));
+                    assertNull(findText(root, ui.getString(R.string.search_running)));
+                });
+                click("×");
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> assertNull(findText(topWindow(), ui.getString(R.string.search_edit))));
+            }
+        } finally {
+            model.clear();
+            if (file.exists()) assertTrue(file.delete());
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test public void staleSearchResultAfterArchiveReplacementCannotOpenOldEvent() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        File oldFile = new File(app.getCacheDir(), "stale-open-old-" + System.nanoTime() + ".aswf");
+        File newFile = new File(app.getCacheDir(), "stale-open-new-" + System.nanoTime() + ".aswf");
+        model.clear();
+        try {
+            CancellationToken token = new CancellationToken();
+            SpectrogramArchive oldArchive = recording(oldFile, token), newArchive = recording(newFile, token);
+            AtomSpectraSpectrogramData newPage = newArchive.window(0, 6400, token, p -> {});
+            model.replace(oldArchive.window(0, 6400, token, p -> {}), oldArchive, 0);
+            SpectrogramUIViewState.instance.onNewRecording(oldArchive.id);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                AtomicReference<Context> localized = new AtomicReference<>();
+                AtomicReference<View> staleDialog = new AtomicReference<>();
+                screen.onActivity(a -> {
+                    localized.set(a);
+                    a.findViewById(R.id.spgSearch).performClick();
+                });
+                Context ui = localized.get();
+                click(ui.getString(R.string.search_start));
+                click(ui.getString(R.string.search_edit));
+                click("×");
+                screen.onActivity(a -> {
+                    View stale = topWindow();
+                    staleDialog.set(stale);
+                    View open = find(stale, ui.getString(R.string.event_open));
+                    assertNotNull(open);
+                    model.replace(newPage, newArchive, 0);
+                    a.showLiveTail();
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertSame(newArchive, plot.getSnapshot().source);
+                    open.performClick();
+                });
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    assertFalse(staleDialog.get().isAttachedToWindow());
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertSame(newArchive, plot.getSnapshot().source);
+                    assertTrue(plot.getSnapshot().rowCount() > 0);
+                    assertFalse(plot.sliceFirst() == 3333 && plot.sliceLast() == 3333);
+                    assertNotEquals(View.VISIBLE, a.findViewById(R.id.eventNav).getVisibility());
+                    assertNull(newArchive.search);
+                    a.findViewById(R.id.spgSearch).performClick();
+                });
+                instrumentation.waitForIdleSync();
+                screen.onActivity(a -> {
+                    assertNotNull(newArchive.search);
+                    View fresh = topWindow();
+                    assertNotNull(fresh.findViewById(R.id.searchBursts));
+                    assertNotNull(find(fresh, ui.getString(R.string.search_start)));
+                    assertNull(findText(fresh, ui.getString(R.string.search_edit)));
+                });
+            }
+        } finally {
+            model.clear();
+            if (oldFile.exists()) assertTrue(oldFile.delete());
+            if (newFile.exists()) assertTrue(newFile.delete());
+        }
+    }
 }

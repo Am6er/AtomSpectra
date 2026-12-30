@@ -1,7 +1,15 @@
 package org.fe57.atomspectra;
 
+import aswf.AswfWriter;
+
 import org.junit.Test;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.fail;
 
 public class SpectrogramSliceTest {
     @Test public void reverseAndCrossAnchorIncludesBothBins() {
@@ -30,5 +38,27 @@ public class SpectrogramSliceTest {
         assertEquals(134199, bottom.last);
         bottom.move(133400, 133799);
         assertEquals(bottom.first, bottom.last);
+    }
+
+    @Test public void resumeRejectsOpenLiveArchiveThatRecoveryCanComplete() throws IOException {
+        File dir = Files.createTempDirectory("spectrogram-live-").toFile();
+        File archive = new File(dir, "live.aswf");
+        try {
+            try (AswfWriter.WriterSession writer = AswfWriter.createLive(archive.getPath(), 4)) {
+                writer.write(new long[]{1, 2, 3, 4}, 1000);
+            }
+            try (AswfWriter.WriterSession ignored = AswfWriter.resume(archive.getPath())) {
+                fail("resume accepted a recording that was never completed");
+            } catch (IOException expected) {
+                assertEquals("live recording is not complete", expected.getMessage());
+            }
+            try (AswfWriter.WriterSession recovered = AswfWriter.recover(archive.getPath())) {
+                assertEquals(1, recovered.rowCount());
+                recovered.complete();
+            }
+        } finally {
+            Files.deleteIfExists(archive.toPath());
+            Files.deleteIfExists(dir.toPath());
+        }
     }
 }

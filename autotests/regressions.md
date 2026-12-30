@@ -146,3 +146,41 @@
 | Встроенная сетка не проверялась до чтения всего тела строки. | `aswf8.CodecRecoveryBoundaryTest.liveInlineFieldChecksPrefixCalibrationAndEarlierFlagsBeforeTheLastTag` |
 | При совпадении шкалы заголовка и последней строки приложение принимало несовместимую калибровку предыдущей строки. | `SpectrogramRecoveryTest.resumeChecksEveryRowsCalibrationEvenWhenTheLastGridMatches` |
 | Строка без коэффициентов считалась совместимой с калибровкой прибора. | `SpectrogramRecoveryTest.resumeRequiresAnEnergyScaleForEveryRow` |
+
+## Дополнения к b9712d5 от 30 декабря
+
+Следующие проверки воспроизводили отказ до соответствующей правки и прошли
+после неё. Уточнения и варианты сценариев приведены в общей матрице.
+
+| Наблюдаемый сбой | Метод после исправления |
+| --- | --- |
+| Отказ регистрации прямой записи оставлял в памяти ссылку на пустой файл для восстановления. | `SpectrogramRecordingRegressionTest.failedDirectRegistrationLeavesNoPhantomInterruptedRecording` |
+| При отказе сохранить происхождение файла резервная запись получала лишний суффикс имени. | `SpectrogramRecordingRegressionTest.failedDirectNameReservationDoesNotRenamePrivateFallback` |
+| Завершённый файл попадал в результат перечисления, если журнал закрывался между снимком ключей и проверкой файла. | `SpectrogramRecordingRegressionTest.closingJournalDuringEnumerationDoesNotOfferFinishedFileForRecovery` |
+| При выдаче дескриптора дозаписи провайдер перемещал пустой файл и возвращал по прежнему URI другой документ. Очистка удаляла документ с данными. | `SpectrogramStorageTest.cleanupOfMovedPlaceholderPreservesNewDocumentAtSameUri` |
+| Первая правка очистки открывала контрольный дескриптор уже под блокировкой. При отказе провайдера читать заблокированный файл заготовка сохранялась. | `SpectrogramStorageTest.cleanupOpensProviderReadersBeforeTakingExclusiveLock` |
+| Завершённая запись при отказе регистрации продолжения получала признак прерванной. Исходные байты, снятие ложного признака и успешное повторное продолжение проверяются вместе. | `SpectrogramDirectTest.failedContinuationRegistrationDoesNotReopenCompletedJournal` |
+| При отсутствии идентификатора с обеих сторон совпадение счётчиков позволяло пройти проверку совместимости. Дополнительно проверяются пустой идентификатор, экспорт и чужой источник. | `SpectrogramRecoveryTest.matchingCountersCannotSubstituteForNativeRecordingIdentity` |
+| Очистка в старом диалоге интервала снимала выделение нового архива. Проверяются также рисование, применение, переход и показ всего файла. | `SpectrogramScreenTest.staleIntervalActionsLeaveReplacementSelectionIntact` |
+| Повторный выбор тех же строк в другом архиве с тем же идентификатором серии возвращал прежний фон. Проверяются новые отсчёты и время после смены файла, затем поворот. | `SpectrogramScreenTest.replacementWithSameSeriesIdRecomputesDifferenceFromNewBackground` |
+
+Для SAF повторное открытие проверяет подмену до получения контрольного
+дескриптора. Провайдер не предоставляет атомарную операцию удаления по
+совпадению inode. Замену между последней проверкой и удалением исключить нельзя.
+
+Поведение при устаревшем подтверждении закрытия экрана сохранено по
+`SpectrogramSessionTest.staleCloseConfirmationDoesNotClearArchiveReplacedWhileSheetWasOpen`.
+Подтверждение закрывает экран, новый архив остаётся доступен. Для пункта
+закрытия завершённых частей действует отдельное правило. Устаревший пункт
+игнорируется, открытый экран сохраняется.
+
+### Гонка в проверке повторной публикации
+
+В первом полном прогоне `SpectrogramInterruptedPublicationTest.retryWhilePublicationFinishingSkipsQueueAndKeepsOriginalIntact`
+получил `ENOENT` при чтении исходника после фиксации квитанции. К этому моменту
+приложение уже вправе освободить рабочую копию без читателей. Тест теперь
+вызывает `beginExport` до публикации и `endExport` в блоке `finally`, как
+соседние сценарии чтения. Сверка байтов обеих копий, содержимого исходного
+ASWF, квитанции, состояния очереди и числа документов сохранена.
+Проверку освобождения файла после ухода последнего читателя отдельно выполняет
+`SpectrogramStorageTest.readerArrivingDuringSafVerificationDefersCleanupUntilItsLeaseCloses`.

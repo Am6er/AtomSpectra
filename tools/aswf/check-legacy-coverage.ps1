@@ -2,14 +2,26 @@
 # Run after the complete coverage suite, without rebuilding either APK.
 param(
     [Parameter(Mandatory)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
-    [Parameter(Mandatory)][string]$AvdName
+    [Parameter(Mandatory)][string]$AvdName,
+    [ValidatePattern('^emulator-[0-9]+$')][string]$Api25Serial,
+    [string]$Api25AvdName,
+    [ValidatePattern('^emulator-[0-9]+$')][string]$Api22Serial,
+    [string]$Api22AvdName
 )
 $ErrorActionPreference = 'Stop'
 $package = 'org.fe57.atomspectra'
-$name = @(adb -s $Serial emu avd name)
-if ($LASTEXITCODE -ne 0 -or !$name -or $name[0].Trim() -cne $AvdName) { throw 'Unexpected emulator' }
-if ((adb -s $Serial shell getprop ro.build.version.sdk).Trim() -ne '26') { throw 'Expected Android API 26' }
-if ((adb -s $Serial shell getprop sys.boot_completed).Trim() -ne '1') { throw 'Wait for boot to finish' }
+function Assert-SpectrogramEmulator($Device, $ExpectedName, $Api) {
+    if (!$Device -or !$ExpectedName) { throw "Supply both API $Api emulator parameters" }
+    $name = @(adb -s $Device emu avd name)
+    if ($LASTEXITCODE -or !$name -or $name[0].Trim() -cne $ExpectedName) { throw "Unexpected API $Api emulator" }
+    if ((adb -s $Device shell getprop ro.build.version.sdk).Trim() -ne "$Api" -or
+        (adb -s $Device shell getprop sys.boot_completed).Trim() -ne '1') {
+        throw "Expected a booted API $Api emulator"
+    }
+}
+Assert-SpectrogramEmulator $Serial $AvdName 26
+if ($Api25Serial -or $Api25AvdName) { Assert-SpectrogramEmulator $Api25Serial $Api25AvdName 25 }
+if ($Api22Serial -or $Api22AvdName) { Assert-SpectrogramEmulator $Api22Serial $Api22AvdName 22 }
 
 $tests = @(
     'SpectrogramDeviceTest#replacedRecordingCannotMixCachedBlocksAndNewEdges'
@@ -18,7 +30,6 @@ $tests = @(
     'SpectrogramStorageTest#readerArrivingDuringSafVerificationDefersCleanupUntilItsLeaseCloses'
     'SpectrogramStorageTest#replacedReceiptDuringSafRestoreRejectsStaleBytesAndLoadsCurrentCopy'
 )
-$targets = ($tests | ForEach-Object { "$package.$_" }) -join ','
 
 function Assert-SpectrogramMatrix {
     $passed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -67,31 +78,67 @@ try {
             $report.LastWriteTimeUtc -lt $jvm[0].LastWriteTimeUtc) { throw 'Run the full coverage suite first' }
     $inputs = $apks + @($ec[0].FullName, $jvm[0].FullName, $report.FullName)
     $before = (Get-FileHash -LiteralPath $inputs).Hash
-    foreach ($apk in $apks) {
-        if ((Get-Item $apk).LastWriteTimeUtc -gt $ec[0].LastWriteTimeUtc) { throw "APK rebuilt after suite: $apk" }
-        adb -s $Serial install -r -t $apk
-        if ($LASTEXITCODE) { throw "Installation failed: $apk" }
-    }
-
     $dir = New-Item -ItemType Directory -Force -Path 'app/build/reports/jacoco/legacy-input'
-    $id = [Guid]::NewGuid().ToString('N')
-    $remote = "/data/data/$package/files/$id.ec"
-    $log = Join-Path $dir.FullName 'instrumentation.txt'
-    $data = Join-Path $dir.FullName 'api26.ec'
-    adb -s $Serial shell am instrument -w -e class $targets -e coverage true -e coverageFile $remote `
-        "$package.test/androidx.test.runner.AndroidJUnitRunner" > $log
-    $status = $LASTEXITCODE
-    Get-Content $log
-    if ($status -or !(Select-String -Quiet -SimpleMatch "OK ($($tests.Count) tests)" $log)) {
-        throw 'Incomplete API 26 test run'
+    $traces = [Collections.Generic.List[string]]::new()
+    function Invoke-SpectrogramInstrumentation($Device, $Api, $Methods) {
+        foreach ($apk in $apks) {
+            if ((Get-Item $apk).LastWriteTimeUtc -gt $ec[0].LastWriteTimeUtc) { throw "APK rebuilt after suite: $apk" }
+            adb -s $Device install -r -t $apk
+            if ($LASTEXITCODE) { throw "Installation failed: $apk" }
+        }
+        if ($Api -eq 25) {
+            $permissions = adb -s $Device shell dumpsys package $package
+            if ($LASTEXITCODE -or !$permissions -or ($permissions -match 'WRITE_EXTERNAL_STORAGE: granted=true')) {
+                throw 'Use an API 25 emulator without granted storage permissions'
+            }
+        }
+        $targets = ($Methods | ForEach-Object { "$package.$_" }) -join ','
+        $id = [Guid]::NewGuid().ToString('N')
+        # A view-only test on a fresh install may never create files/.
+        $remote = "/data/data/$package/$id.ec"
+        $log = Join-Path $dir.FullName "instrumentation-$Api.txt"
+        $data = Join-Path $dir.FullName "api$Api.ec"
+        adb -s $Device shell am instrument -w -e class $targets -e coverage true -e coverageFile $remote `
+            "$package.test/androidx.test.runner.AndroidJUnitRunner" > $log
+        $status = $LASTEXITCODE
+        Get-Content $log
+        if ($status -or !(Select-String -Quiet -Pattern "^OK \($($Methods.Count) tests?\)\s*$" $log) -or
+                (Select-String -Quiet -Pattern 'Failed to generate .*coverage' $log)) {
+            throw "Incomplete API $Api test run"
+        }
+        # PowerShell 7.4+ preserves native stdout bytes on redirection.
+        adb -s $Device exec-out run-as $package cat $remote > $data
+        # Old adb versions can write a cat error to stdout and return success.
+        if ($LASTEXITCODE -or (Get-Item $data).Length -lt 100 -or
+                [Convert]::ToHexString([byte[]](Get-Content $data -AsByteStream -TotalCount 3)) -ne '01C0C0') {
+            throw "Missing or invalid API $Api coverage data"
+        }
+        $traces.Add($data)
     }
-    # PowerShell 7.4+ preserves native stdout bytes on redirection.
-    adb -s $Serial exec-out run-as $package cat $remote > $data
-    if ($LASTEXITCODE -or (Get-Item $data).Length -lt 100) { throw 'Missing API 26 coverage data' }
+    Invoke-SpectrogramInstrumentation $Serial 26 $tests
+    $options = @()
+    if ($Api25Serial) {
+        # Exercise the picker before storage permissions, GPS without speed
+        # accuracy, and the rendering paths without hardware RenderNode.
+        Invoke-SpectrogramInstrumentation $Api25Serial 25 @(
+            'SpectrogramDeviceTest#openPickerShowsDeviceFilesWithoutAConfiguredFolder'
+            'SpectrogramDeviceTest#zeroSpeedAndItsOptionalAccuracyRoundTripWithoutInventingOtherFixFields'
+            'SpectrogramNavigationTest#drawReverseCancelAndClearSlice'
+            'SpectrogramZoomTest#shortLiveWindowKeepsHeightAndZoomCommitsColorsBeforeLastFingerUp'
+        )
+        $options += '-PincludeApi25'
+    }
+    if ($Api22Serial) {
+        # The selected mode has no LayerDrawable underline before API 23.
+        Invoke-SpectrogramInstrumentation $Api22Serial 22 @(
+            'SpectrogramAndroidCoverageTest#comparisonViewButtonsPickerAndMeasurePaths'
+        )
+        $options += '-PincludeApi22'
+    }
     if (Compare-Object $before (Get-FileHash -LiteralPath $inputs).Hash) { throw 'Coverage inputs changed' }
-    Get-FileHash -LiteralPath ($inputs + $data) | Format-Table Hash, Path -AutoSize
+    Get-FileHash -LiteralPath ($inputs + $traces.ToArray()) | Format-Table Hash, Path -AutoSize
     $buildLog = Join-Path $dir.FullName 'merge.log'
-    & .\gradlew.bat -I "$PSScriptRoot/legacy-coverage.gradle" -PspectrogramCoverage `
+    & .\gradlew.bat -I "$PSScriptRoot/legacy-coverage.gradle" -PspectrogramCoverage @options `
         :app:spectrogramMultiApiCoverage *> $buildLog
     $status = $LASTEXITCODE
     Get-Content $buildLog

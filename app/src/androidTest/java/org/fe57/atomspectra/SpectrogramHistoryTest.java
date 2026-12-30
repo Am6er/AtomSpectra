@@ -1095,4 +1095,22 @@ public class SpectrogramHistoryTest {
             if (file != null && file.exists()) assertTrue(file.delete());
         }
     }
+    @Test public void directRecordingRejectsPrivateSpectrogramsDirectory() throws Exception {
+        File privateDir = new File(app.getFilesDir(), "spectrograms");
+        boolean created = privateDir.mkdirs();
+        assertTrue(created || privateDir.isDirectory());
+        SpectrogramDirect opened = null;
+        try {
+            opened = SpectrogramStorage.directRecording(app, privateDir.getAbsolutePath(),
+                    "history", 1700000000000L, false);
+            assertNull(opened);
+        } finally {
+            if (opened != null) {
+                try { opened.close(); }
+                finally { opened.file.delete(); }
+            }
+            if (created) privateDir.delete();
+        }
+    }
+
 }

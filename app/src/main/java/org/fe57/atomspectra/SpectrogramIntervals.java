@@ -322,16 +322,28 @@ final class SpectrogramIntervals {
         hi.input.addTextChangedListener(watch);
         refresh.run();
         if (!viewport) {
-            if (selected) sheet.option(R.string.water_show,() -> navigator.reveal(from,to));
+            if (selected) sheet.option(R.string.water_show,() -> {
+                if (valid(source, serial)) navigator.reveal(from,to);
+            });
             sheet.option(R.string.water_draw,() -> {
+                if (!valid(source, serial)) return;
                 plot.armSlice(bg);
                 ToastHelper.showToastOnly(activity,activity.getString(R.string.water_draw_hint));
             });
-            if (selected) sheet.option(bg ? R.string.spg_clear_bg : R.string.spg_slice_clear,() -> activity.clearRegion(bg));
+            if (selected) sheet.option(bg ? R.string.spg_clear_bg : R.string.spg_slice_clear,() -> {
+                if (valid(source, serial)) activity.clearRegion(bg);
+            });
         }
         sheet.cancelButton();
-        if (viewport) sheet.action(R.string.water_all,() -> { sheet.dismiss(); navigator.fitRecording(); });
+        if (viewport) sheet.action(R.string.water_all,() -> {
+            sheet.dismiss();
+            if (valid(source, serial)) navigator.fitRecording();
+        });
         sheet.accept(viewport ? android.R.string.ok : R.string.water_apply,() -> {
+            if (!valid(source, serial)) {
+                sheet.dismiss();
+                return;
+            }
             long min = clock ? t[0] : 0, max = clock ? t[1] : source.total - 1;
             Long x = lo.checked(min, max, bounds), y = hi.checked(min, max, bounds);
             status.setTextColor(0xffff9a90);

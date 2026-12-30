@@ -697,6 +697,126 @@ public class SpectrogramLevelsWindowTest {
         }
     }
 
+    private static final class BalancedLevels implements AutoCloseable {
+        private final android.content.Context app =
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getTargetContext();
+        private final android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        private final int old = prefs.getInt(SpectrogramMemory.KEY, -1);
+
+        BalancedLevels() {
+            SpectrogramMemory.reset();
+            prefs.edit().putInt(SpectrogramMemory.KEY, 1).apply();
+            SpectrogramMemory.configure(app);
+        }
+
+        @Override public void close() {
+            SpectrogramMemory.reset();
+            if (old < 0) prefs.edit().remove(SpectrogramMemory.KEY).apply();
+            else prefs.edit().putInt(SpectrogramMemory.KEY, old).apply();
+            SpectrogramMemory.configure(app);
+        }
+    }
+
+    @Test public void halvedDetailLevelsKeepAlignedPartialTailAcrossWindowChanges() throws Exception {
+        Path directory = Files.createTempDirectory("spectrogram-levels-tail-");
+        try (BalancedLevels ignored = new BalancedLevels()) {
+            File file = directory.resolve("tail.aswf").toFile();
+            writeRows(file, 144, new long[]{10, 20});
+            SpectrogramArchive archive = new SpectrogramArchive();
+            SpectrogramArchive.Part part = new SpectrogramArchive.Part(file, 8, new CancellationToken());
+            archive.append(part);
+            CancellationToken token = new CancellationToken();
+            SpectrogramLevels levels = new SpectrogramLevels();
+            List<Integer> progress = new ArrayList<>();
+            AtomSpectraSpectrogramData full = levels.window(archive, 0, 144, 64, token, progress::add, true);
+            assertFalse(progress.isEmpty());
+            AtomSpectraSpectrogramData.SegmentData all = full.takeSnapshot().getSegments().get(0);
+            assertEquals(144, full.rowCount());
+            assertEquals(64, all.stride);
+            assertEquals(3, all.getSpectrogram().size());
+            assertEquals(64f, all.getDurations().get(0), 0f);
+            assertEquals(64f, all.getDurations().get(1), 0f);
+            assertEquals(16f, all.getDurations().get(2), 0f);
+            for (float[] row : all.getSpectrogram()) assertArrayEquals(new float[]{10, 20}, row, 0f);
+            assertEquals(32, levels.pinchBin(part, 30, Integer.MAX_VALUE));
+            assertEquals(16, levels.pinchBin(part, 14, Integer.MAX_VALUE));
+            List<Integer> hit = new ArrayList<>();
+            AtomSpectraSpectrogramData shortened = levels.window(archive, 0, 100, 64, token, hit::add, false);
+            assertTrue(hit.isEmpty());
+            AtomSpectraSpectrogramData.SegmentData head = shortened.takeSnapshot().getSegments().get(0);
+            assertEquals(128, shortened.rowCount());
+            assertEquals(2, head.getSpectrogram().size());
+            for (float[] row : head.getSpectrogram()) assertArrayEquals(new float[]{10, 20}, row, 0f);
+            AtomSpectraSpectrogramData shifted = levels.window(archive, 64, 80, 64, token, ignoreProgress(), false);
+            AtomSpectraSpectrogramData.SegmentData tail = shifted.takeSnapshot().getSegments().get(0);
+            assertEquals(80, shifted.rowCount());
+            assertEquals(2, tail.getSpectrogram().size());
+            assertEquals(64f, tail.getDurations().get(0), 0f);
+            assertEquals(16f, tail.getDurations().get(1), 0f);
+            for (float[] row : tail.getSpectrogram()) assertArrayEquals(new float[]{10, 20}, row, 0f);
+        } finally {
+            SpectrogramMemory.reset();
+            deleteTree(directory);
+        }
+    }
+
+    @Test public void detailLevelsRespectBudgetAndReleaseCacheUnderMemoryPressure() throws Exception {
+        Path directory = Files.createTempDirectory("spectrogram-levels-limit-");
+        try (BalancedLevels ignored = new BalancedLevels()) {
+            int budget = SpectrogramMemory.levelRows();
+            assertTrue(budget > 0);
+            CancellationToken token = new CancellationToken();
+            int groups = budget / 3 + 1, rows = groups * 8;
+            File budgetFile = directory.resolve("budget.aswf").toFile();
+            writeRows(budgetFile, rows, new long[]{10, 20});
+            SpectrogramArchive budgetArchive = new SpectrogramArchive();
+            budgetArchive.append(new SpectrogramArchive.Part(budgetFile, 8, token));
+            SpectrogramLevels budgetLevels = new SpectrogramLevels();
+            AtomSpectraSpectrogramData budgetPage = budgetLevels.window(budgetArchive, 0, rows, 8, token,
+                    ignoreProgress(), true);
+            AtomSpectraSpectrogramData.SegmentData budgetCoarse =
+                    budgetPage.takeSnapshot().getSegments().get(0);
+            assertEquals(rows, budgetCoarse.getRowCount());
+            assertEquals(groups, budgetCoarse.getSpectrogram().size());
+            assertEquals(8, budgetCoarse.stride);
+            for (float[] row : budgetCoarse.getSpectrogram()) assertArrayEquals(new float[]{10, 20}, row, 0f);
+            assertEquals(8, budgetLevels.pinchBin(budgetArchive.snapshot().get(0), 6, Integer.MAX_VALUE));
+            // Under explicit memory pressure no fitted page should remain available.
+            SpectrogramMemory.trim();
+            AtomSpectraSpectrogramData fallback = budgetLevels.window(budgetArchive, 0, rows, 8, token,
+                    ignoreProgress(), true);
+            assertEquals(rows, fallback.takeSnapshot().rowCount());
+            assertEquals(6, budgetLevels.pinchBin(budgetArchive.snapshot().get(0), 6, Integer.MAX_VALUE));
+        } finally {
+            SpectrogramMemory.reset();
+            deleteTree(directory);
+        }
+    }
+
+    @Test public void fittedLevelEvictionReleasesFirstEqualRankDetailBeforeOverviewAndCoarserFit() throws Exception {
+        Path directory = Files.createTempDirectory("spectrogram-levels-evict-");
+        try (BalancedLevels ignored = new BalancedLevels()) {
+            File file = directory.resolve("evict.aswf").toFile();
+            writeRows(file, 24, new long[]{10, 20});
+            SpectrogramArchive archive = new SpectrogramArchive();
+            SpectrogramArchive.Part part = new SpectrogramArchive.Part(file, 8, new CancellationToken());
+            archive.append(part);
+            CancellationToken token = new CancellationToken();
+            SpectrogramLevels levels = new SpectrogramLevels();
+            levels.window(archive, 0, 24, 3, token, ignoreProgress(), true);
+            levels.window(archive, 0, 24, 12, token, ignoreProgress(), false);
+            levels.window(archive, 0, 24, 24, token, ignoreProgress(), false);
+            assertEquals(12, levels.pinchBin(part, 11, Integer.MAX_VALUE));
+            levels.retainOverview(10);
+            assertEquals(11, levels.pinchBin(part, 11, Integer.MAX_VALUE));
+            assertEquals(3, levels.pinchBin(part, 4, Integer.MAX_VALUE));
+            assertEquals(24, levels.pinchBin(part, 23, Integer.MAX_VALUE));
+        } finally {
+            SpectrogramMemory.reset();
+            deleteTree(directory);
+        }
+    }
+
     private static void writeRows(File file, int rows, long[] counts) throws Exception {
         try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), counts.length)) {
             for (int i = 0; i < rows; i++) writer.write(counts, 1_000_000L);

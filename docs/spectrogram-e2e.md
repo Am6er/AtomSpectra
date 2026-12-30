@@ -294,3 +294,18 @@ adb devices -l
 | P1 | Диалог поиска проверяет пользовательский разрыв, отмену и сброс при повторном открытии | SpectrogramScreenTest.searchDialogValidatesCancelsAndResetsCustomGapAcrossReopen |
 | P2 | После пересоздания настроек возврат стрелкой сохраняет изменённое имя записи | SpectrogramStartupTest.settingsHomeSavesEditedRecordingNameAfterRecreation |
 | P1 | После отмены растяжения и малого жеста сжатие возвращает исходный масштаб, строка и оба значения спектра под пальцами сохранены | SpectrogramZoomTest.cancelVisibleIntervalPreviewThenReturnToNativePitchAtSameFocus |
+| P0 | Отказ при чтении второго файла SAF освобождает копии, прежний срез экспортируется, после повтора читаются обе части | SpectrogramEndToEndTest.multiSafReadFailureRollsBackCopiesAndReopensBothFiles |
+| P0 | После отказа первого резервирования запись завершается и сохраняется под выбранным именем в одном файле | SpectrogramRecordingRegressionTest.failedFirstReservationPublishesExactlyOneCompleteFallbackRecording |
+| P1 | Сбой при закрытии журнала прямой записи оставляет читаемый завершённый файл и одно сообщение об ошибке | SpectrogramRecordingRegressionTest.failedDirectCloseJournalReportsOnceWithoutLosingCompleteFile |
+| P1 | Устаревший диалог операций с выделениями не очищает новый архив, после повторного выбора работают перенос среза в фон и очистка | SpectrogramScreenTest.regionOptionsIgnoreChangedSourceOrSelectionAndAllowRetry |
+| P1 | Без настроенной рабочей папки выбор записи показывает локальные файлы устройства | SpectrogramDeviceTest.openPickerShowsDeviceFilesWithoutAConfiguredFolder |
+| P0 | Отказ регистрации продолжения оставляет завершённую запись без ложного восстановления и разрешает повторное продолжение | SpectrogramDirectTest.failedContinuationRegistrationDoesNotReopenCompletedJournal |
+| P1 | Отмена повторного поиска через заголовок сохраняет результаты предыдущего поиска | SpectrogramEventsTest.searchHeaderCancelDuringRetryRestoresVisibleResults |
+| P1 | Открытие события из устаревшего поиска не меняет новый архив и позволяет искать в нём | SpectrogramEventsTest.staleSearchResultAfterArchiveReplacementCannotOpenOldEvent |
+| P0 | После восстановления журнала продолжения готовый оригинал публикуется отдельно, новая копия остаётся доступной для восстановления | SpectrogramInterruptedPublicationTest.coldResumePublishesCompletedOriginalSeparatelyFromInterruptedCopy |
+| P1 | Повтор при занятом провайдере сохраняет исходник и единственную публикацию | SpectrogramInterruptedPublicationTest.retryWhilePublicationFinishingSkipsQueueAndKeepsOriginalIntact |
+| P0 | При повторном выборе тех же строк в новом архиве серии разность вычисляется с новым фоном и сохраняется при повороте | SpectrogramScreenTest.replacementWithSameSeriesIdRecomputesDifferenceFromNewBackground |
+| P1 | Устаревший диалог интервала не меняет выделение, режим рисования, границы и масштаб окна нового архива | SpectrogramScreenTest.staleIntervalActionsLeaveReplacementSelectionIntact |
+| P0 | Закрытие предыдущих частей снимает пересекающий их срез и сохраняет фон и продолжение записи | SpectrogramSessionTest.closeCompletedDropsFinishedSelectionAndKeepsRecordingTail |
+| P1 | При закрытии предыдущих частей поиск закрывается, срез текущей записи остаётся, пересекающий границу фон снят | SpectrogramSessionTest.closeCompletedPreservesCurrentSelectionAndClosesSearch |
+| P1 | Устаревший пункт закрытия предыдущих частей не меняет подменивший запись архив | SpectrogramSessionTest.staleCloseCompletedMenuActionLeavesReplacementArchiveIntact |

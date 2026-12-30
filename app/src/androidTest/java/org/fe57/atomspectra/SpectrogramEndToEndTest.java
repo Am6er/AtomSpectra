@@ -452,6 +452,77 @@ public class SpectrogramEndToEndTest {
         assertFalse(state.fgSelected);
     }
 
+    @Test public void multiSafReadFailureRollsBackCopiesAndReopensBothFiles() throws Exception {
+        open("First");
+        select(false, "10:00:20", "10:00:40", 20, 39);
+        SpectrogramArchive previous = data.archive();
+        File original = previous.tail().file;
+        java.util.Set<File> before = stagingFiles();
+        writeRecording("BatchGood", 500, 33);
+        writeRecording("NullHandle", 300, 41, i -> 60_000L);
+        DocumentFile bad = folder.findFile(prefix + "NullHandle.aswf");
+        assertNotNull(bad);
+        DocumentFile offline = folder.createFile("text/plain", prefix + "Offline.txt");
+        assertNotNull(offline);
+        try {
+            button(R.id.spgOpen);
+            use("batch filter", v -> v.getId() == R.id.pickerSearch,
+                    v -> ((EditText) v).setText(prefix + "BatchGood"));
+            chooseFile("BatchGood");
+            use("second batch filter", v -> v.getId() == R.id.pickerSearch,
+                    v -> ((EditText) v).setText(prefix + "NullHandle"));
+            chooseFile("NullHandle");
+            waitFor("both batch files selected", () -> window().stream().anyMatch(v ->
+                    v.getId() == R.id.pickerOpen && v.isEnabled()
+                            && activity.getString(R.string.spg_picker_open, 2).contentEquals(((TextView) v).getText())));
+            expectToast(app.getString(R.string.spectrogram_load_error, bad.getUri().toString()),
+                    () -> button(R.id.pickerOpen));
+            waitFor("whole failing batch rolled back to old slice", () -> activity.hasWindowFocus()
+                    && plot().getSnapshot().source == previous && plot().sliceFirst() == 20 && plot().sliceLast() == 39
+                    && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+            assertSame(previous, data.archive());
+            waitOnWorker("failed batch released every staged copy", () -> stagingFiles().equals(before));
+            assertTrue(original.isFile());
+            assertTrue(folder.findFile(prefix + "BatchGood.aswf").isFile());
+            assertTrue(bad.isFile());
+            button(R.id.buttonExportSpectrum);
+            fields(1, edits -> edits.get(0).setText(prefix + "AfterFailure"));
+            label(R.string.spg_save);
+            waitFor("old window still exports", () -> activity.hasWindowFocus()
+                    && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+            assertFile(prefix + "AfterFailure", 20, 40);
+        } finally {
+            if (offline.exists()) assertTrue(offline.delete());
+        }
+        assertNull(folder.findFile(prefix + "Offline.txt"));
+        button(R.id.spgOpen);
+        use("reopen batch filter", v -> v.getId() == R.id.pickerSearch,
+                v -> ((EditText) v).setText(prefix + "BatchGood"));
+        chooseFile("BatchGood");
+        use("reopen second filter", v -> v.getId() == R.id.pickerSearch,
+                v -> ((EditText) v).setText(prefix + "NullHandle"));
+        chooseFile("NullHandle");
+        button(R.id.pickerOpen);
+        waitFor("both previously selected files reopened", () -> activity.hasWindowFocus()
+                && data.archive() != null && data.archive() != previous && data.archive().total == 74
+                && plot().getSnapshot().source == data.archive() && plot().getSnapshot().totalRows() == 74);
+        List<SpectrogramArchive.Part> parts = data.archive().snapshot();
+        assertEquals(2, parts.size());
+        java.util.Set<File> active = new java.util.HashSet<>();
+        for (int i = 0; i < 2; i++) {
+            File file = parts.get(i).file;
+            active.add(file);
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+                assertEquals(i == 0 ? 33 : 41, reader.rowCount());
+                assertEquals(i == 0 ? 501 : 301, reader.readRow(0).counts[10]);
+                assertEquals(i == 0 ? 533 : 341, reader.readRow(i == 0 ? 32 : 40).counts[10]);
+            }
+        }
+        waitOnWorker("old copy replaced without extra staging", () -> !original.exists() && stagingFiles().equals(active));
+        assertTrue(folder.findFile(prefix + "BatchGood.aswf").isFile());
+        assertTrue(bad.isFile());
+    }
+
     @Test public void delayedSafCopyContinuesAfterRotationAndUsesExactlyOneStagingFile() throws Exception {
         delayedRead(false, false);
     }

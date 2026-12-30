@@ -746,6 +746,14 @@ public class SpectrogramNavigationTest {
 
     @Test public void drawReverseCancelAndClearSlice() throws Exception {
         model.clear();
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String binKey = Constants.CONFIG.CONF_SPG_SBIN;
+        String previewKey = Constants.CONFIG.CONF_SPG_PREVIEW_VISIBLE;
+        int bin = state.sbin;
+        boolean preview = state.previewVisible, fit = state.fitTime;
+        Integer savedBin = prefs.contains(binKey) ? prefs.getInt(binKey, 1) : null;
+        Boolean savedPreview = prefs.contains(previewKey) ? prefs.getBoolean(previewKey, false) : null;
         File file = new File(app.getCacheDir(), "slice-" + System.nanoTime() + ".aswf");
         try {
             try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), 5)) {
@@ -756,10 +764,9 @@ public class SpectrogramNavigationTest {
             CancellationToken token = new CancellationToken();
             archive.append(new SpectrogramArchive.Part(file, 8, token));
             model.replace(SpectrogramBins.window(archive, 0, 4000, 4, token, p -> {}), archive, 0);
-            SpectrogramUIViewState state = SpectrogramUIViewState.instance;
             state.onNewRecording(archive.id);
             state.fitTime = false;
-            state.setSbin(4, PrefHelper.getASSharedPreferences(app));
+            state.setSbin(4, prefs);
             try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
                 instrumentation.waitForIdleSync();
                 screen.onActivity(a -> {
@@ -828,6 +835,16 @@ public class SpectrogramNavigationTest {
             }
         } finally {
             model.clear();
+            state.onNewRecording("");
+            state.sbin = bin;
+            state.fitTime = fit;
+            state.previewVisible = preview;
+            SharedPreferences.Editor restore = prefs.edit();
+            if (savedBin == null) restore.remove(binKey);
+            else restore.putInt(binKey, savedBin);
+            if (savedPreview == null) restore.remove(previewKey);
+            else restore.putBoolean(previewKey, savedPreview);
+            restore.apply();
             file.delete();
         }
     }
@@ -1521,8 +1538,18 @@ public class SpectrogramNavigationTest {
                 loader[0].detach();
             });
             screen.recreate();
-            screen.onActivity(a -> loader[0].attach(a, loaded::countDown, () -> {}));
+            java.util.concurrent.atomic.AtomicInteger deliveries = new java.util.concurrent.atomic.AtomicInteger();
+            Runnable success = () -> {
+                deliveries.incrementAndGet();
+                loaded.countDown();
+            };
+            screen.onActivity(a -> loader[0].attach(a, success, () -> {}));
             assertTrue(loaded.await(15, TimeUnit.SECONDS));
+            screen.onActivity(a -> loader[0].detach());
+            screen.recreate();
+            screen.onActivity(a -> loader[0].attach(a, success, () -> {}));
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            assertEquals(1, deliveries.get());
             assertEquals(1, model.rowCount());
         } finally { model.clear(); file.delete(); }
     }

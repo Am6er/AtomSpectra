@@ -61,7 +61,77 @@ public class SpectrogramDeviceTest {
         }
     }
 
+    @Test public void openPickerShowsDeviceFilesWithoutAConfiguredFolder() throws Exception {
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String previous = prefs.getString(key, null);
+        android.app.Instrumentation test = InstrumentationRegistry.getInstrumentation();
+        android.app.UiAutomation ui = test.getUiAutomation();
+        android.accessibilityservice.AccessibilityServiceInfo info = ui.getServiceInfo();
+        int flags = info.flags;
+        try {
+            info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+            ui.setServiceInfo(info);
+            assertTrue(prefs.edit().remove(key).commit());
+            File source = SpectrogramStorage.newRecording(app);
+            created.add(source);
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(source.getPath(), 2)) {
+                writer.write(new long[]{10, 20}, 1000000);
+                writer.complete();
+            }
+            SpectrogramCatalog.register(app, source, java.util.UUID.randomUUID().toString());
+            assertTrue(SpectrogramCatalog.localFiles(app).contains(source));
+            try (ActivityScenario<AtomSpectraSpectrogram> screen =
+                         ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                AtomicReference<String> label = new AtomicReference<>();
+                screen.onActivity(a -> {
+                    label.set(a.getString(R.string.spg_ui_device));
+                    assertTrue(a.findViewById(R.id.spgOpen).performClick());
+                });
+                long until = android.os.SystemClock.uptimeMillis() + 5000;
+                do {
+                    android.view.accessibility.AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+                    if (root != null) {
+                        for (android.view.accessibility.AccessibilityNodeInfo node :
+                                root.findAccessibilityNodeInfosByViewId(app.getResources().getResourceName(R.id.pickerLocation)))
+                            if (node.isVisibleToUser() && label.get().equals(String.valueOf(node.getText()))) return;
+                    }
+                    android.os.SystemClock.sleep(25);
+                } while (android.os.SystemClock.uptimeMillis() < until);
+                fail("Device file picker was not visible");
+            }
+        } finally {
+            info.flags = flags;
+            ui.setServiceInfo(info);
+            assertTrue(prefs.edit().putString(key, previous).commit());
+        }
+    }
+
+    @Test public void rangeExportRejectsCalibrationAbovePolynomialLimit() throws Exception {
+        int channels = 64;
+        double[] coefficients = new double[Constants.MAX_POLI_SIZE + 2];
+        coefficients[1] = 1;
+        coefficients[coefficients.length - 1] = 1e-10;
+        Calibration scale = new Calibration(channels);
+        scale.Calculate(coefficients);
+        assertTrue(scale.isCorrect());
+        assertEquals(Constants.MAX_POLI_SIZE + 1, scale.getFactor());
+        SpectrogramRangeExporter.Sum sum = new SpectrogramRangeExporter.Sum();
+        sum.add(new long[channels], 1000, 2000, coefficients, "detector");
+        assertEquals(app.getString(R.string.spg_uncalibrated),
+                assertThrows(java.io.IOException.class, () -> sum.spectrum(app, "range")).getMessage());
+    }
+
     @Test public void replacedRecordingCannotMixCachedBlocksAndNewEdges() throws Exception {
+        verifyBlockCacheInvalidation(false);
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 27)
+    @Test public void inPlaceRewriteWithRestoredMtimeInvalidatesCachedBlocks() throws Exception {
+        verifyBlockCacheInvalidation(true);
+    }
+
+    private void verifyBlockCacheInvalidation(boolean inPlace) throws Exception {
         File original = File.createTempFile("block-old", ".aswf", app.getCacheDir());
         File next = File.createTempFile("block-new", ".aswf", app.getCacheDir());
         try {
@@ -89,7 +159,22 @@ public class SpectrogramDeviceTest {
             assertTrue(part.blocks.current(part));
             SpectrogramArchive.Range range = new SpectrogramArchive.Range(archive.id, 11, 511, Collections.emptyList());
             assertEquals(5010, SpectrogramSelectionSums.readBlocks(archive, range, token, () -> {}).counts[0]);
-            android.system.Os.rename(next.getPath(), original.getPath());
+            if (inPlace) {
+                android.system.StructStat before = android.system.Os.stat(original.getPath());
+                try (java.io.FileInputStream input = new java.io.FileInputStream(next);
+                     FileOutputStream output = new FileOutputStream(original)) {
+                    byte[] buffer = new byte[8192];
+                    for (int n; (n = input.read(buffer)) != -1;) output.write(buffer, 0, n);
+                }
+                assertTrue(original.setLastModified(1700000000000L));
+                android.system.StructStat after = android.system.Os.stat(original.getPath());
+                assertEquals(before.st_ino, after.st_ino);
+                assertEquals(before.st_size, after.st_size);
+                assertEquals(before.st_mtim, after.st_mtim);
+                assertNotEquals(before.st_ctim, after.st_ctim);
+            } else {
+                android.system.Os.rename(next.getPath(), original.getPath());
+            }
             assertFalse(part.blocks.current(part));
             assertArrayEquals(new long[]{10020, 501},
                     SpectrogramSelectionSums.readBlocks(archive, range, token, () -> {}).counts);

@@ -299,6 +299,108 @@ public class SpectrogramMetadataCacheTest {
         } finally { assertTrue(file.delete()); }
     }
 
+    @Test public void openedRejectsInvalidatedChangedAndDeniedSafDocuments() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        ContentResolver resolver = app.getContentResolver();
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        long run = System.nanoTime() & Long.MAX_VALUE;
+        String refusedName = "Run" + run + "ListingOnly.txt";
+        Uri staleUri = null, changedUri = null, refusedUri = null, barrierUri = null;
+        List<Document> owned = new ArrayList<>();
+        try {
+            staleUri = createSafSpectrum(parent, "Run" + run + "OpenedStale.txt", "Stale");
+            changedUri = createSafSpectrum(parent, "Run" + run + "OpenedChanged.txt", "Before");
+            refusedUri = createSafSpectrum(parent, refusedName, "Refused");
+            barrierUri = createSafSpectrum(parent, "Run" + run + "OpenedBarrier.txt", "Barrier");
+            Document staleBefore = SpectrogramMetadataCache.stat(app, staleUri, null);
+            assertNotNull(staleBefore);
+            owned.add(staleBefore);
+            SpectrogramMetadataCache.refresh(app, staleUri);
+            SpectrogramMetadataCache.refresh(app, changedUri);
+            assertEquals("Stale", cached(staleBefore).title);
+
+            // A failed clear bumps the epoch while preserving the table on disk.
+            Context noCache = new android.content.ContextWrapper(app) {
+                @Override public File getCacheDir() { throw new SecurityException("cache unavailable"); }
+            };
+            assertFalse(SpectrogramMetadataCache.clear(noCache));
+            Document stale = SpectrogramMetadataCache.stat(app, staleUri, null);
+            Document changed = SpectrogramMetadataCache.stat(app, changedUri, null);
+            Document refused = listedDocument(tree, refusedUri, refusedName);
+            Document barrier = SpectrogramMetadataCache.stat(app, barrierUri, null);
+            assertNotNull(stale); assertNotNull(changed); assertNotNull(refused); assertNotNull(barrier);
+            owned.addAll(Arrays.asList(stale, changed, refused, barrier));
+            assertEquals("Before", cached(changed).title);
+
+            SpectrogramMetadataCache.opened(app, staleBefore, new SpectrogramMetadata(3, "Stale ignored", 1470000000000L));
+            SpectrogramMetadataCache.opened(app, refused, new SpectrogramMetadata(3, "Refused ignored", 1470000000000L));
+            try (OutputStream out = resolver.openOutputStream(changedUri)) {
+                assertNotNull(out);
+                out.write(SpectrogramTestDocuments.legacyRecording("Changed content", 1470000000000L));
+            }
+            SpectrogramMetadataCache.opened(app, changed, new SpectrogramMetadata(3, "Changed ignored", 1470000000000L));
+            SpectrogramMetadataCache.opened(app, barrier, new SpectrogramMetadata(3, "Barrier", 1470000000000L));
+            awaitCache(barrier, "Barrier");
+
+            assertEquals("Stale", cached(stale).title);
+            assertEquals("Before", cached(changed).title);
+            assertNull(cached(refused));
+            Document changedAfter = SpectrogramMetadataCache.stat(app, changedUri, null);
+            assertNotNull(changedAfter);
+            owned.add(changedAfter);
+            assertTrue(changedAfter.known());
+            assertNull(cached(changedAfter));
+        } finally {
+            deleteSaf(staleUri); deleteSaf(changedUri); deleteSaf(refusedUri); deleteSaf(barrierUri);
+            SpectrogramMetadataCache.lookup(app, owned, true);
+        }
+    }
+
+    @Test public void publishedRequestInvalidatedBeforeExecutionSkipsRefresh() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        ContentResolver resolver = app.getContentResolver();
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        long run = System.nanoTime() & Long.MAX_VALUE;
+        Uri delayed = null, hold = null, target = null, barrier = null;
+        List<Document> owned = new ArrayList<>();
+        try {
+            delayed = DocumentsContract.createDocument(resolver, parent,
+                    "application/octet-stream", "Run" + run + "Delayed.aswf");
+            hold = DocumentsContract.createDocument(resolver, parent,
+                    "text/plain", "Run" + run + "Hold.txt");
+            assertNotNull(delayed); assertNotNull(hold);
+            target = createSafSpectrum(parent, "Run" + run + "PublishedTarget.txt", "Ignored");
+            barrier = createSafSpectrum(parent, "Run" + run + "PublishedBarrier.txt", "Barrier");
+
+            SpectrogramMetadataCache.published(app, delayed);
+            long limit = SystemClock.uptimeMillis() + 5000, held = 0;
+            while (SystemClock.uptimeMillis() < limit) {
+                Document signal = SpectrogramMetadataCache.stat(app, hold, null);
+                if (signal != null) held = signal.size;
+                if (held > 0) break;
+                Thread.yield();
+            }
+            assertTrue("Delayed refresh did not reach provider", held > 0);
+
+            SpectrogramMetadataCache.published(app, target);
+            Context noCache = new android.content.ContextWrapper(app) {
+                @Override public File getCacheDir() { throw new SecurityException("cache unavailable"); }
+            };
+            assertFalse(SpectrogramMetadataCache.clear(noCache));
+            Document targetDoc = SpectrogramMetadataCache.stat(app, target, null);
+            Document barrierDoc = SpectrogramMetadataCache.stat(app, barrier, null);
+            assertNotNull(targetDoc); assertNotNull(barrierDoc);
+            owned.add(targetDoc); owned.add(barrierDoc);
+            SpectrogramMetadataCache.published(app, barrier);
+            deleteSaf(hold);
+            awaitCache(barrierDoc, "Barrier");
+            assertNull(cached(targetDoc));
+        } finally {
+            deleteSaf(hold); deleteSaf(delayed); deleteSaf(target); deleteSaf(barrier);
+            SpectrogramMetadataCache.lookup(app, owned, true);
+        }
+    }
+
     private void awaitCache(Document doc, String title) throws Exception {
         long limit = SystemClock.uptimeMillis() + 5000;
         do {

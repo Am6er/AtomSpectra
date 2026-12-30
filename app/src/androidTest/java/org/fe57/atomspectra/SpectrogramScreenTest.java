@@ -3,6 +3,7 @@ package org.fe57.atomspectra;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
+import java.util.concurrent.atomic.AtomicReference;
 import android.view.View;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
@@ -2498,5 +2499,257 @@ public class SpectrogramScreenTest {
             if (!fields.isEmpty()) return true;
         }
         return false;
+    }
+
+    @Test public void replacementWithSameSeriesIdRecomputesDifferenceFromNewBackground() throws Exception {
+        File first = new File(app.getCacheDir(), "projection-a-" + System.nanoTime() + ".aswf");
+        File second = new File(app.getCacheDir(), "projection-b-" + System.nanoTime() + ".aswf");
+        AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        boolean previous = state.backgroundVisible;
+        try {
+            writeBandArchive(first, 32, 32);
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(second.getPath(), 1024)) {
+                for (int i = 0; i < 32; i++) {
+                    long[] counts = new long[1024];
+                    counts[11] = 100;
+                    writer.write(aswf8.Spectrum.of((1700000000000L + 15000L * (i + 1)) * 10000L,
+                            15000000, 1, i, 255, counts, new double[]{0, 1.76}, null));
+                }
+                writer.complete();
+            }
+            SpectrogramArchive replacement = new SpectrogramArchive();
+            replacement.append(new SpectrogramArchive.Part(second, 8, new CancellationToken()));
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = launchBandScreen(first)) {
+                replacement.id = data.archive().id;
+                AtomSpectraSpectrogramData page = replacement.window(0, 32, new CancellationToken(), n -> {});
+                screen.onActivity(a -> {
+                    state.backgroundVisible = true;
+                    selectRegion(a, true, 0, 3);
+                    state.wantDifference = true;
+                    a.publishPage(-1, 0);
+                });
+                SpectrogramProjection original = awaitDifference();
+                assertEquals(1, original.reference.counts[11]);
+                screen.onActivity(a -> {
+                    assertEquals(state.recordingId, replacement.id);
+                    assertTrue(state.bgSelected);
+                    data.replace(page, replacement, 0);
+                    a.publishPage(-1, 0);
+                    assertEquals(replacement.id, state.recordingId);
+                    selectRegion(a, true, 0, 3);
+                    state.wantDifference = true;
+                    a.publishPage(-1, 0);
+                    assertTrue(state.bgSelected);
+                    assertNotSame("Old reference must not be shown for a new file", original, state.projection);
+                });
+                SpectrogramProjection updated = awaitDifference();
+                assertEquals(400, updated.reference.counts[11]);
+                assertEquals(60000000L, updated.reference.micros);
+                screen.recreate();
+                assertEquals(400, awaitDifference().reference.counts[11]);
+            }
+        } finally {
+            data.clear();
+            state.onNewRecording("");
+            state.backgroundVisible = previous;
+            first.delete();
+            second.delete();
+        }
+    }
+
+    private static SpectrogramProjection awaitDifference() {
+        long until = SystemClock.uptimeMillis() + 5000;
+        do {
+            SpectrogramProjection result = SpectrogramUIViewState.instance.projection;
+            if (result.difference()) return result;
+            SystemClock.sleep(10);
+        } while (SystemClock.uptimeMillis() < until);
+        throw new AssertionError("Background was not applied");
+    }
+
+    @Test public void staleIntervalActionsLeaveReplacementSelectionIntact() throws Exception {
+        for (int action : new int[]{R.string.spg_slice_clear, R.string.water_draw, R.string.water_show,
+                R.string.water_apply, R.string.water_all}) staleArchiveAction(action);
+    }
+
+    private void staleArchiveAction(int action) throws Exception {
+        File first = new File(app.getCacheDir(), "first-" + System.nanoTime() + ".aswf");
+        File second = new File(app.getCacheDir(), "next-" + System.nanoTime() + ".aswf");
+        AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
+        try {
+            writeBandArchive(first, true);
+            writeBandArchive(second, 32, 32);
+            SpectrogramArchive replacement = new SpectrogramArchive();
+            replacement.append(new SpectrogramArchive.Part(second, 8, new CancellationToken()));
+            AtomSpectraSpectrogramData page = replacement.window(0, 32, new CancellationToken(), n -> {});
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = launchBandScreen(first)) {
+                screen.onActivity(a -> {
+                    selectRegion(a, false, 1, 4);
+                    a.intervals.show(action == R.string.water_all, false);
+                });
+                AtomicReference<View> option = new AtomicReference<>();
+                long until = SystemClock.uptimeMillis() + 5000;
+                do {
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                    screen.onActivity(a -> {
+                        for (View root : WindowInspector.getGlobalWindowViews()) {
+                            View found = shownTextInRoot(root, a.getString(action));
+                            if (found != null) option.set(found);
+                        }
+                    });
+                } while (option.get() == null && SystemClock.uptimeMillis() < until);
+                assertNotNull("Stale action must be visible", option.get());
+                screen.onActivity(a -> {
+                    data.replace(page, replacement, 0);
+                    a.publishPage(-1, 0);
+                    selectRegion(a, false, 8, 13);
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+                    state.fitTime = state.autoScroll = false;
+                    state.intervalBin = state.sbin;
+                    state.intervalLines = 7;
+                    plot.centerOn(plot.getSnapshot().atRow(21));
+                    long top = plot.getSnapshot().globalRow(plot.getVisibleStartRow());
+                    long bottom = plot.getSnapshot().globalRow(plot.getVisibleEndRow());
+                    assertTrue("Previous selection must be outside the viewport", top > 4);
+                    assertTrue("Viewport must not include the entire file", bottom < 31);
+                    assertRegion(plot, false, 8, 13);
+                    assertTrue(option.get().performClick());
+                    assertFalse(state.fitTime);
+                    assertEquals(7, state.intervalLines);
+                    assertEquals(top, plot.getSnapshot().globalRow(plot.getVisibleStartRow()));
+                    assertEquals(bottom, plot.getSnapshot().globalRow(plot.getVisibleEndRow()));
+                    assertFalse(plot.sliceArmed());
+                    assertFalse("Replacement must remain visible", a.isFinishing());
+                    assertSame(replacement, data.archive());
+                    assertRegion(plot, false, 8, 13);
+                });
+            }
+        } finally {
+            data.clear();
+            SpectrogramUIViewState.instance.onNewRecording("");
+            first.delete();
+            second.delete();
+        }
+    }
+
+    @Test public void regionOptionsIgnoreChangedSourceOrSelectionAndAllowRetry() throws Exception {
+        File file = new File(app.getCacheDir(), "region-options-" + System.nanoTime() + ".aswf");
+        File other = new File(app.getCacheDir(), "region-other-" + System.nanoTime() + ".aswf");
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        SpectrogramBand savedBand = state.band;
+        boolean savedFit = state.fitTime, savedBackground = state.backgroundVisible, savedPreview = state.previewVisible;
+        String savedRecording = state.recordingId;
+        int savedSbin = state.sbin, savedPrefSbin = prefs.getInt(Constants.CONFIG.CONF_SPG_SBIN, 1);
+        ActivityScenario<AtomSpectraSpectrogram> screen = null;
+        try {
+            writeBandArchive(file, true);
+            writeBandArchive(other, 32, 32);
+            SpectrogramArchive replacement = new SpectrogramArchive();
+            replacement.append(new SpectrogramArchive.Part(other, 8, new CancellationToken()));
+            AtomSpectraSpectrogramData page = replacement.window(0, 32, new CancellationToken(), n -> {});
+            screen = launchBandScreen(file);
+            screen.onActivity(a -> {
+                state.backgroundVisible = true; state.previewVisible = false;
+                selectRegion(a, false, 4, 12);
+                selectRegion(a, true, 20, 28);
+                assertTrue(a.findViewById(R.id.spgBackground).performLongClick());
+            });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            screen.onActivity(a -> {
+                model.replace(page, replacement, 0);
+                a.publishPage(-1, 0);
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                assertSame(replacement, plot.getSnapshot().source);
+                state.clearSelection();
+                selectRegion(a, false, 2, 4);
+                selectRegion(a, true, 10, 20);
+            });
+            // The open dialog belongs to the old archive: clearing must not touch the new selection.
+            assertTrue(chooseShownListItem(screen, app.getString(R.string.spg_clear_bg)));
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                assertSame(model.archive(), plot.getSnapshot().source);
+                assertTrue(state.fgSelected && state.bgSelected);
+                assertRegion(plot, false, 2, 4);
+                assertRegion(plot, true, 10, 20);
+                assertTrue(a.findViewById(R.id.spgBackground).performLongClick());
+            });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            assertTrue(chooseShownListItem(screen, app.getString(R.string.spg_clear_bg)));
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                assertTrue(state.fgSelected); assertFalse(state.bgSelected);
+                assertEquals(-1, plot.regionEdge(true, true));
+                assertRegion(plot, false, 2, 4);
+                selectRegion(a, true, 20, 28);
+                assertTrue(a.findViewById(R.id.spgBackground).performLongClick());
+            });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            screen.onActivity(a -> {
+                a.clearRegion(false);
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                assertFalse(state.fgSelected); assertTrue(state.bgSelected);
+                assertRegion(plot, true, 20, 28);
+            });
+            // The foreground vanished after opening: "use as background" must keep the background.
+            assertTrue(chooseShownListItem(screen, app.getString(R.string.event_bg_use)));
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                assertFalse(state.fgSelected); assertTrue(state.bgSelected);
+                assertRegion(plot, true, 20, 28);
+                selectRegion(a, false, 6, 10);
+                assertTrue(a.findViewById(R.id.spgBackground).performLongClick());
+            });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            assertTrue(chooseShownListItem(screen, app.getString(R.string.event_bg_use)));
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                assertTrue(state.fgSelected && state.bgSelected);
+                assertRegion(plot, false, 6, 10);
+                assertRegion(plot, true, 6, 10);
+                assertTrue(a.findViewById(R.id.spgSelect).performLongClick());
+            });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            assertTrue(chooseShownListItem(screen, app.getString(R.string.spg_slice_clear)));
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                assertFalse(state.fgSelected);
+                assertEquals(-1, plot.regionEdge(false, true));
+                assertTrue(state.bgSelected);
+                assertRegion(plot, true, 6, 10);
+            });
+        } finally {
+            if (screen != null) screen.close();
+            model.clear();
+            file.delete(); other.delete();
+            state.clearSelection();
+            state.band = savedBand; state.fitTime = savedFit; state.recordingId = savedRecording;
+            state.sbin = savedSbin; state.backgroundVisible = savedBackground; state.previewVisible = savedPreview;
+            prefs.edit().putInt(Constants.CONFIG.CONF_SPG_SBIN, savedPrefSbin).apply();
+        }
+    }
+
+    private static void selectRegion(AtomSpectraSpectrogram a, boolean bg, int first, int last) {
+        AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+        AtomSpectraSpectrogramData.Snapshot page = plot.getSnapshot();
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        state.selectRegion(bg);
+        if (bg) { state.bgLeftBound = page.project(first); state.bgRightBound = page.project(last); }
+        else { state.fgLeftBound = page.project(first); state.fgRightBound = page.project(last); }
+        a.publishPage(-1, 0);
+    }
+
+    private static void assertRegion(AtomSpectraSpectrogramView plot, boolean bg, int first, int last) {
+        assertEquals(first, plot.regionEdge(bg, true));
+        assertEquals(last, plot.regionEdge(bg, false));
     }
 }

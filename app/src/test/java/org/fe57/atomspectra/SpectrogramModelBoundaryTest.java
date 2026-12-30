@@ -1,9 +1,12 @@
 package org.fe57.atomspectra;
 
+import aswf.AswfWriter;
 import org.junit.Test;
 
+import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -534,5 +537,93 @@ public class SpectrogramModelBoundaryTest {
         assertEquals(74, SpectrogramLevels.fitBin(73, 1000, 97));
         assertEquals(74, SpectrogramLevels.fitBin(73, 1000, 42));
         assertEquals(73, SpectrogramLevels.fitBin(73, 1000, 41));
+    }
+
+    private static File writeNative(File dir, String name) throws Exception {
+        File file = new File(dir, name);
+        try (AswfWriter.WriterSession writer = AswfWriter.open(file.getPath(), 2)) {
+            for (int i = 0; i < 256; i++) writer.write(new long[]{i + 1, 5}, 1000000L);
+            writer.complete();
+        }
+        return file;
+    }
+
+    private static SpectrogramBlockSums cachedBlocks(File file, double[] grid) throws Exception {
+        SpectrogramBlockSums blocks = SpectrogramBlockSums.create(
+                new SpectrogramArchive.Part(file, "A", 2, 256), 64, 1000);
+        assertNotNull(blocks);
+        long[] group = new long[2];
+        long[] seen = {0};
+        try (SpectrogramReader reader = new SpectrogramReader(file, 7)) {
+            reader.scanRange(0, 256, row -> {
+                blocks.time(row);
+                for (int c = 0; c < group.length; c++) group[c] += row.counts[c];
+                if (++seen[0] % 64 == 0) {
+                    blocks.group(seen[0], group.clone(), grid, false, "A");
+                    Arrays.fill(group, 0L);
+                }
+            });
+        }
+        return blocks;
+    }
+
+    @Test public void trimmedPrefixWithChangedCalibrationFallsBackToRawSums() throws Exception {
+        File dir = Files.createTempDirectory("spg-block-calibration").toFile();
+        try {
+            File file = writeNative(dir, "changed.aswf");
+            double[][] calibration = new double[1][];
+            try (SpectrogramReader reader = new SpectrogramReader(file, 7)) {
+                reader.scanRange(0, 1, row -> calibration[0] = row.calibration == null ? null : row.calibration.clone());
+            }
+            double[] old = {1, 2};
+            if (Arrays.equals(old, calibration[0])) old = new double[]{3, 4};
+            assertFalse(Arrays.equals(old, calibration[0]));
+            SpectrogramBlockSums blocks = cachedBlocks(file, old);
+            SpectrogramRangeExporter.Sum result = new SpectrogramRangeExporter.Sum();
+            try (SpectrogramReader reader = new SpectrogramReader(file, 7)) {
+                blocks.add(reader, 80, 256, result, new CancellationToken(), () -> {});
+            }
+            SpectrogramRangeExporter.Sum raw = new SpectrogramRangeExporter.Sum();
+            try (SpectrogramReader reader = new SpectrogramReader(file, 7)) {
+                SpectrogramBlockSums.raw(reader, 80, 256, raw, new CancellationToken(), () -> {});
+            }
+            assertArrayEquals(new long[]{29656, 880}, result.counts);
+            assertEquals(176000000L, result.micros);
+            assertArrayEquals(raw.counts, result.counts);
+            assertEquals(raw.micros, result.micros);
+            assertEquals(raw.end, result.end);
+            assertEquals(raw.startMillis, result.startMillis);
+            assertTrue(Arrays.equals(raw.calibration, result.calibration));
+            assertTrue(Arrays.equals(calibration[0], result.calibration));
+        } finally {
+            Files.deleteIfExists(new File(dir, "changed.aswf").toPath());
+            Files.deleteIfExists(dir.toPath());
+        }
+    }
+
+    @Test public void interiorSelectionOfACachedBlockMatchesRawScan() throws Exception {
+        File dir = Files.createTempDirectory("spg-block-interior").toFile();
+        File file = new File(dir, "interior.aswf");
+        try {
+            writeNative(dir, "interior.aswf");
+            SpectrogramBlockSums blocks = cachedBlocks(file, new double[]{0, 1});
+            SpectrogramRangeExporter.Sum result = new SpectrogramRangeExporter.Sum();
+            try (SpectrogramReader reader = new SpectrogramReader(file, 7)) {
+                blocks.add(reader, 72, 200, result, new CancellationToken(), () -> {});
+            }
+            SpectrogramRangeExporter.Sum raw = new SpectrogramRangeExporter.Sum();
+            try (SpectrogramReader reader = new SpectrogramReader(file, 7)) {
+                SpectrogramBlockSums.raw(reader, 72, 200, raw, new CancellationToken(), () -> {});
+            }
+            assertArrayEquals(new long[]{17472, 640}, result.counts);
+            assertEquals(128000000L, result.micros);
+            assertArrayEquals(raw.counts, result.counts);
+            assertEquals(raw.micros, result.micros);
+            assertEquals(raw.end, result.end);
+            assertTrue(Arrays.equals(raw.calibration, result.calibration));
+        } finally {
+            Files.deleteIfExists(file.toPath());
+            Files.deleteIfExists(dir.toPath());
+        }
     }
 }

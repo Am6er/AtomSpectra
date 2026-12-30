@@ -31,6 +31,11 @@ import static org.junit.Assert.*;
 public class SpectrogramInterruptedPublicationTest {
     private final Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
 
+    @org.junit.Before public void bindDirectDocumentsToApplicationDirectory() {
+        // A sandbox Application must never become the process-wide owner of direct SAF documents.
+        SpectrogramDirect.resolve(app, new File(app.getFilesDir(), "spectrograms"));
+    }
+
     private byte[] bytes(File file) throws Exception {
         try (FileInputStream in = new FileInputStream(file); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buf = new byte[4096];
@@ -1190,6 +1195,71 @@ public class SpectrogramInterruptedPublicationTest {
         }
     }
 
+    @Test public void coldResumePublishesCompletedOriginalSeparatelyFromInterruptedCopy() throws Exception {
+        Set<String> accounts = Collections.synchronizedSet(new HashSet<>());
+        Context isolated = isolatedContext("resume-original-" + UUID.randomUUID() + "-", accounts);
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        DocumentFile folder = DocumentFile.fromTreeUri(app, tree);
+        assertNotNull(folder);
+        String title = "Run" + System.nanoTime() + "ResumeOriginal";
+        String identity = UUID.randomUUID().toString();
+        String series = "completed-" + identity;
+        String detached = "recovered-original-" + identity;
+        SharedPreferences pending = isolated.getSharedPreferences("pending-aswf", 0);
+        SharedPreferences catalog = isolated.getSharedPreferences("aswf-series", 0);
+        SpectrogramStorage.beginExport();
+        try {
+            File original, target;
+            byte[] expected;
+            try (ColdState first = ColdState.reset()) {
+                assertTrue(PrefHelper.getASSharedPreferences(isolated).edit()
+                        .putString(Constants.CONFIG.CONF_DIRECTORY_SELECTED, tree.toString()).commit());
+                original = SpectrogramStorage.newRecording(isolated, title, 1700000000000L);
+                try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(
+                        original.getPath(), nativeMetadata(identity), 3, new long[]{0, 0, 0})) {
+                    writer.write(new long[]{1, 2, 3}, 1000000);
+                    writer.complete();
+                }
+                expected = bytes(original);
+                assertTrue(pending.edit().putLong(original.getName(), 1L).commit());
+                File staged = SpectrogramRecovery.recoverCopy(isolated, original);
+                target = SpectrogramCatalog.recoveryTarget(isolated, staged);
+                // Process stopped after replaceTail committed the journal, before the rename.
+                assertTrue(catalog.edit().putString(series, target.getName())
+                        .putString(detached, original.getName())
+                        .putString("pending-recovery/" + target.getName(), detached).commit());
+                assertTrue(staged.isFile());
+                assertFalse(target.exists());
+            }
+            try (ColdState restart = ColdState.reset()) {
+                assertEquals(Collections.singletonList(target), SpectrogramStorage.interrupted(isolated));
+                assertFalse(catalog.contains("pending-recovery/" + target.getName()));
+                assertEquals(Collections.singletonList(target), SpectrogramCatalog.lastSeries(isolated, target));
+                assertEquals(1L, pending.getLong(original.getName(), 0));
+                assertTrue(SpectrogramStorage.hasPending(isolated));
+                byte[] resumed = bytes(target);
+                retryPublication(isolated);
+                assertFalse(SpectrogramStorage.hasPending(isolated));
+                assertTrue(SpectrogramStorage.hasReceipt(isolated, original));
+                assertFalse(SpectrogramStorage.hasReceipt(isolated, target));
+                assertEquals(Collections.singletonList(target), SpectrogramStorage.interrupted(isolated));
+                assertArrayEquals(expected, bytes(original));
+                assertArrayEquals(resumed, bytes(target));
+                DocumentFile document = folder.findFile(original.getName());
+                assertNotNull(document);
+                assertArrayEquals(expected, providerBytes(document.getUri()));
+                assertNull(folder.findFile(target.getName()));
+                retryPublication(isolated);
+                assertEquals(1, matchingDocuments(folder, title));
+            }
+        } finally {
+            SpectrogramStorage.endExport();
+            forgetPreferences(accounts);
+            for (DocumentFile doc : folder.listFiles())
+                if (doc.getName() != null && doc.getName().startsWith(title)) assertTrue(doc.delete());
+        }
+    }
+
     @Test public void recoveredCopyPublishesThroughProviderWhileOriginalKeepsMinusThreeTombstone() throws Exception {
         String tag = Long.toString(System.nanoTime());
         String title = "Run" + tag + "Recovered";
@@ -1267,6 +1337,100 @@ public class SpectrogramInterruptedPublicationTest {
                 DocumentFile published = folder.findFile(copy.getName());
                 if (published != null && published.exists()) assertTrue(published.delete());
             }
+        }
+    }
+
+    @Test public void retryWhilePublicationFinishingSkipsQueueAndKeepsOriginalIntact() throws Exception {
+        String tag = Long.toString(System.nanoTime());
+        String title = "Run" + tag + "Delayed";
+        String holdName = "Run" + tag + "Hold.txt";
+        Set<String> accounts = Collections.synchronizedSet(new HashSet<>());
+        Context isolated = isolatedContext("finishing-retry-" + UUID.randomUUID() + "-", accounts);
+        DocumentFile folder = null;
+        DocumentFile hold = null;
+        // The original is read after the receipt is committed. A verified working
+        // copy without an active reader is eligible for asynchronous eviction.
+        SpectrogramStorage.beginExport();
+        try (ColdState cold = ColdState.reset()) {
+            Uri tree = SpectrogramTestDocuments.grant(app);
+            folder = DocumentFile.fromTreeUri(app, tree);
+            assertNotNull(folder);
+            assertTrue(PrefHelper.getASSharedPreferences(isolated).edit()
+                    .putString(Constants.CONFIG.CONF_DIRECTORY_SELECTED, tree.toString()).commit());
+            File directory = new File(isolated.getFilesDir(), "spectrograms");
+            assertTrue(directory.isDirectory() || directory.mkdirs());
+            File source = new File(directory, title + ".aswf");
+            String identity = UUID.randomUUID().toString();
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(
+                    source.getPath(), nativeMetadata(identity), 3, new long[]{0, 0, 0})) {
+                writer.write(new long[]{7, 8, 9}, 1000000);
+                writer.complete();
+            }
+            byte[] original = bytes(source);
+            hold = folder.createFile("text/plain", holdName);
+            assertNotNull(hold);
+            SharedPreferences pending = isolated.getSharedPreferences("pending-aswf", 0);
+            SharedPreferences destinations = isolated.getSharedPreferences("live-aswf-documents", 0);
+            CountDownLatch pendingCleared = new CountDownLatch(1);
+            CountDownLatch bindingCleared = new CountDownLatch(1);
+            SharedPreferences.OnSharedPreferenceChangeListener watchPending = (prefs, key) -> {
+                if (source.getName().equals(key) && !prefs.contains(key)) pendingCleared.countDown();
+            };
+            SharedPreferences.OnSharedPreferenceChangeListener watchBinding = (prefs, key) -> {
+                if (source.getName().equals(key) && !prefs.contains(key)) bindingCleared.countDown();
+            };
+            pending.registerOnSharedPreferenceChangeListener(watchPending);
+            destinations.registerOnSharedPreferenceChangeListener(watchBinding);
+            try {
+                SpectrogramStorage.publishLater(isolated, source, 1);
+                long deadline = SystemClock.elapsedRealtime() + 10000;
+                while (hold.length() == 0 && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(10);
+                assertEquals("Publication did not reach the delayed destination read", 1L, hold.length());
+                String name = source.getName();
+                DocumentFile first = folder.findFile(name);
+                assertNotNull(first);
+                assertEquals(1L, pending.getLong(name, -1));
+                assertEquals(first.getUri().toString(), destinations.getString(name, null));
+                assertFalse(SpectrogramStorage.hasReceipt(isolated, source));
+
+                // Explicit retries must skip the record while its first publication is still finishing.
+                retryPublication(isolated);
+                retryPublication(isolated);
+                assertArrayEquals(original, bytes(source));
+                assertEquals(1L, pending.getLong(name, -1));
+                assertEquals(first.getUri().toString(), destinations.getString(name, null));
+                assertFalse(SpectrogramStorage.hasReceipt(isolated, source));
+                assertNull(folder.findFile("Retry-" + name));
+
+                assertTrue(hold.delete());
+                hold = null;
+                assertTrue("Publication did not clear its pending marker",
+                        pendingCleared.await(20, TimeUnit.SECONDS));
+                assertTrue("Publication did not clear its live binding",
+                        bindingCleared.await(20, TimeUnit.SECONDS));
+            } finally {
+                pending.unregisterOnSharedPreferenceChangeListener(watchPending);
+                destinations.unregisterOnSharedPreferenceChangeListener(watchBinding);
+            }
+            assertPublishedReceipt(isolated, source, identity, original, tree.getAuthority());
+            assertArrayEquals(original, bytes(source));
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(source.getPath())) {
+                assertTrue(reader.isComplete());
+                assertEquals(1, reader.rowCount());
+                assertArrayEquals(new long[]{7, 8, 9}, reader.readRow(0).counts);
+            }
+            assertEquals(1, matchingDocuments(folder, title));
+        } finally {
+            SpectrogramStorage.endExport();
+            if (hold != null && hold.exists()) assertTrue(hold.delete());
+            if (folder != null) {
+                for (DocumentFile file : folder.listFiles()) {
+                    String name = file.getName();
+                    if (name.startsWith(title) || name.startsWith("Retry-" + title))
+                        assertTrue(file.delete());
+                }
+            }
+            forgetPreferences(accounts);
         }
     }
 }

@@ -323,6 +323,63 @@ public class SpectrogramRenderingRegressionTest {
         });
     }
 
+    @Test public void archiveReplayKeepsProbeOnlyForTheSameChannelAndEnergyGrid() throws Exception {
+        onMain(() -> {
+            AtomSpectraSpectrogramPreviewView view = new AtomSpectraSpectrogramPreviewView(app);
+            view.layout(0, 0, dp(500), dp(220));
+            double[] signal = {1, 7, 9};
+            int[] channels = {10, 11, 12};
+            view.setArchiveSpectra(null, signal, null, channels);
+            view.inspectPoint();
+            assertPreviewReading(view, 11, R.string.spg_channel, true);
+            view.setArchiveSpectra(null, signal.clone(), null, channels);
+            assertPreviewReading(view, 11, R.string.spg_channel, true);
+            view.showUpdating("refreshing");
+            view.setArchiveSpectra(null, signal, null, channels.clone());
+            assertPreviewReading(view, 11, R.string.spg_channel, true);
+
+            int[] shifted = {21, 22, 23};
+            view.setArchiveSpectra(null, signal, null, shifted);
+            assertPreviewReading(view, 11, R.string.spg_channel, false);
+            view.inspectPoint();
+            assertPreviewReading(view, 22, R.string.spg_channel, true);
+            view.setArchiveSpectra(null, signal, new double[]{40, 42, 44}, shifted);
+            assertPreviewReading(view, 22, R.string.spg_channel, false);
+            view.inspectPoint();
+            assertPreviewReading(view, 42, R.string.spg_kev, true);
+            view.setArchiveSpectra(null, signal, new double[]{40, 43, 44}, shifted);
+            assertPreviewReading(view, 42, R.string.spg_kev, false);
+            view.inspectPoint();
+            assertPreviewReading(view, 43, R.string.spg_kev, true);
+        });
+    }
+
+    private void assertPreviewReading(AtomSpectraSpectrogramPreviewView view, int x, int unit, boolean visible) {
+        Commands canvas = new Commands();
+        view.draw(canvas);
+        String reading = app.getString(R.string.water_reading,
+                AtomSpectraSpectrogramPreviewView.formatTick(x), app.getString(unit),
+                AtomSpectraSpectrogramPreviewView.formatTick(7), app.getString(R.string.water_cps));
+        assertEquals(reading, visible, containsText(canvas, reading));
+        assertFalse(containsText(canvas, "refreshing"));
+    }
+
+    @Test public void restoringOnlyTheHiddenOverflowChannelShowsTheLastUsableChannel() throws Exception {
+        onMain(() -> {
+            AtomSpectraSpectrogramPreviewView view = new AtomSpectraSpectrogramPreviewView(app);
+            view.layout(0, 0, dp(500), dp(220));
+            view.setInteractive(true);
+            view.hideLastRawChannel(true);
+            view.setArchiveSpectra(null, new double[]{1, 2, 7, 999}, null, new int[]{0, 1, 2, 3});
+            view.restoreZoom(3, 4, 1, Float.NaN);
+            assertEquals(2, view.zoomFirst());
+            assertEquals(1, view.zoomWidth());
+            assertEquals(1f, view.zoomVertical(), 0f);
+            view.inspectPoint();
+            assertPreviewReading(view, 2, R.string.spg_channel, true);
+        });
+    }
+
     @Test public void previewDrawsComparisonModesStylesAndPendingStates() throws Exception {
         onMain(() -> {
             AtomSpectraSpectrogramPreviewView view = new AtomSpectraSpectrogramPreviewView(app);
@@ -2607,6 +2664,111 @@ public class SpectrogramRenderingRegressionTest {
             } finally {
                 ui.hideLast = hidden;
                 ui.projection = saved;
+            }
+        });
+    }
+
+    @Test public void dataOnlyViewportSkipsDistantGapsAndClipsLabelsAtABandEdge() throws Exception {
+        onMain(() -> {
+            AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+            double[] grid = {0, 1}; long start = 1700000000000L;
+            data.addWindowSegment(Uri.EMPTY, 8, 0, "A");
+            for (int i = 0; i < 4; i++) data.addBin(1, new long[]{1, 2, 3}, 1, grid,
+                    start + i * 1000L, start + (i + 1) * 1000L, RowTelemetry.EMPTY,
+                    Double.NaN, Double.NaN, false, 1, null, 0, 0, 0);
+            data.addWindowSegment(Uri.EMPTY, 8, 0, "A");
+            for (int i = 0; i < 300; i++) data.addBin(1, new long[]{i + 1, 2, 3}, 1, grid,
+                    start + 10000 + i * 1000L, start + 11000 + i * 1000L, RowTelemetry.EMPTY,
+                    Double.NaN, Double.NaN, false, 1, null, 0, 0, 0);
+            String label = app.getString(R.string.spectrogram_gap_label,
+                    app.getString(R.string.spectrogram_gap_duration_seconds, 6));
+            SpectrogramUIViewState state = state(); AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+            int width = dp(500), height = dp(120);
+            draw(plot, data, state, width, height);
+            AtomSpectraSpectrogramData.Snapshot page = plot.getSnapshot();
+            plot.alignTop(page.atRow(page.totalRows() - 200));
+            assertEquals(1, plot.getVisibleStartRow().segmentIndex); assertEquals(100, plot.getVisibleStartRow().rowIndex);
+            Commands dataOnly = new Commands(); plot.draw(dataOnly);
+            assertFalse(dataOnly.bitmapDraws.isEmpty()); assertFalse(containsText(dataOnly, label));
+            int pitch = plot.linePixels();
+            plot.centerOn(page.atRow(4), (plot.spectrogramPlotHeightPx(height) / pitch / 2) * pitch - 1);
+            assertNull("The viewport starts inside the gap band", plot.rowAt(0.5f));
+            assertEquals(1, plot.getVisibleStartRow().segmentIndex); assertEquals(0, plot.getVisibleStartRow().rowIndex);
+            Commands clipped = new Commands(); plot.draw(clipped);
+            assertFalse("Rows after the clipped gap band are still drawn", clipped.bitmapDraws.isEmpty());
+            assertFalse("A label centred above the plot is omitted", containsText(clipped, label));
+        });
+    }
+
+    @Test public void zeroRangeSignedDifferenceUsesNeutralMidpointAndKeepsMissingCellsGray() throws Exception {
+        onMain(() -> {
+            SpectrogramUIViewState ui = SpectrogramUIViewState.instance;
+            SpectrogramProjection saved = ui.projection; boolean hidden = ui.hideLast;
+            try {
+                ui.hideLast = false;
+                double[] scale = {0, 1}, other = {0, 2};
+                AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+                data.addWindowSegment(Uri.EMPTY, 8, 0, "A");
+                data.addDelta(new long[]{4, 4, 5}, 1, 1000L, scale, RowTelemetry.EMPTY);
+                data.addDelta(new long[]{9, 9, 9}, 1, 2000L, other, RowTelemetry.EMPTY);
+                SpectrogramRangeExporter.Sum background = new SpectrogramRangeExporter.Sum();
+                background.add(new long[]{4, 4, 5}, 1000000, 1000, scale, "A");
+                SpectrogramProjection difference = new SpectrogramProjection(1, background, 0, 0);
+                ui.projection = difference;
+                SpectrogramUIViewState state = state();
+                state.projection = difference; state.fitChannels = true;
+                state.scale = AtomSpectraSpectrogramView.SCALE_LOG; state.palette = AtomSpectraSpectrogramView.PALETTE_IRON;
+                state.chartMask = 0; state.colorCeiling = 0; state.colorBarMinFraction = 0f; state.colorBarMaxFraction = 1f;
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                Commands drawn = draw(plot, data, state, dp(300), dp(160));
+                assertEquals(0.0, plot.colorLow(), 0.0); assertEquals(0.0, plot.colorHigh(), 0.0);
+                assertEquals(1, drawn.bitmapDraws.size());
+                Commands.BitmapDraw draw = drawn.bitmapDraws.get(0);
+                assertNotNull(draw.src); assertEquals(0, draw.src.top); assertEquals(2, draw.src.bottom);
+                for (int x = draw.src.left; x < draw.src.right; x++) {
+                    assertEquals("Zero difference at a zero-width range stays neutral", Color.BLACK,
+                            draw.bitmap.getPixel(x, 0));
+                    assertEquals("Missing reference stays distinct", 0xff404040, draw.bitmap.getPixel(x, 1));
+                }
+            } finally {
+                ui.hideLast = hidden; ui.projection = saved;
+            }
+        });
+    }
+
+    @Test public void logarithmicAndSquareRootScalesCapOverflowAndIncompleteBinsAtPaletteEnds() throws Exception {
+        onMain(() -> {
+            SpectrogramUIViewState ui = SpectrogramUIViewState.instance;
+            boolean hidden = ui.hideLast;
+            try {
+                ui.hideLast = false;
+                double[] grid = {0, 1};
+                AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+                data.addWindowSegment(Uri.EMPTY, 8, 0, "A");
+                data.addDelta(new long[]{0, 0, 0, 0, 0}, 1, 1000L, grid, RowTelemetry.EMPTY);
+                data.addDelta(new long[]{0, 0, 0, 0, 3000}, 1, 2000L, grid, RowTelemetry.EMPTY);
+                data.addDelta(new long[]{3000, 3000, 3000, 3000, 3000}, 1, 3000L, grid, RowTelemetry.EMPTY);
+                SpectrogramUIViewState state = state();
+                state.fitChannels = false; state.cbinPortrait = state.cbinLandscape = 3;
+                state.palette = AtomSpectraSpectrogramView.PALETTE_IRON; state.chartMask = 0;
+                state.colorCeiling = 1000; state.colorBarMinFraction = 0f; state.colorBarMaxFraction = 1f;
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                for (String scale : new String[]{AtomSpectraSpectrogramView.SCALE_LOG, AtomSpectraSpectrogramView.SCALE_SQRT}) {
+                    state.scale = scale;
+                    Commands drawn = draw(plot, data, state, dp(300), dp(150));
+                    assertEquals(scale, 1, drawn.bitmapDraws.size());
+                    Commands.BitmapDraw image = drawn.bitmapDraws.get(0);
+                    assertNotNull(image.src); assertEquals(0, image.src.left); assertEquals(2, image.src.right);
+                    assertEquals(0, image.src.top); assertEquals(3, image.src.bottom);
+                    assertEquals(AtomSpectraSpectrogramView.ironColor(0), image.bitmap.getPixel(0, 0));
+                    assertEquals(AtomSpectraSpectrogramView.ironColor(0), image.bitmap.getPixel(1, 0));
+                    assertEquals(AtomSpectraSpectrogramView.ironColor(0), image.bitmap.getPixel(0, 1));
+                    assertEquals(AtomSpectraSpectrogramView.ironColor(1), image.bitmap.getPixel(1, 1));
+                    assertEquals(AtomSpectraSpectrogramView.ironColor(1), image.bitmap.getPixel(0, 2));
+                    assertEquals(AtomSpectraSpectrogramView.ironColor(1), image.bitmap.getPixel(1, 2));
+                }
+            } finally {
+                ui.hideLast = hidden;
             }
         });
     }

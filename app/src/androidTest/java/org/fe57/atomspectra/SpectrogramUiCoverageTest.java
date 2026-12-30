@@ -32,6 +32,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -1053,6 +1055,114 @@ public class SpectrogramUiCoverageTest {
                     throw new AssertionError(e);
                 }
             });
+        }
+    }
+
+    private static android.text.TextWatcher captionUpdate(CountDownLatch updated) {
+        return new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(android.text.Editable s) { updated.countDown(); }
+        };
+    }
+
+    @Test public void labelOffWindowReadFailureLeavesFallback() throws Exception {
+        AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        File loaded = writeCoverageRecording("label-loaded");
+        File missing = writeCoverageRecording("label-missing");
+        File markerFile = writeCoverageRecording("label-marker");
+        try {
+            SpectrogramArchive archive = new SpectrogramArchive();
+            archive.append(new SpectrogramArchive.Part(loaded, 8, new CancellationToken()));
+            archive.append(new SpectrogramArchive.Part(missing, 8, new CancellationToken()));
+            archive.append(new SpectrogramArchive.Part(markerFile, 8, new CancellationToken()));
+            AtomSpectraSpectrogramData partial = archive.window(0, 1, new CancellationToken(), ignored -> {});
+            data.clear();
+            AtomicReference<TextView> target = new AtomicReference<>();
+            CountDownLatch markerUpdated = new CountDownLatch(1);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen =
+                         ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(activity -> {
+                    data.replace(partial, archive, 0);
+                    state.onNewRecording(archive.id);
+                    state.fitTime = false;
+                    state.sbin = 1;
+                    AtomSpectraSpectrogramView plot = activity.findViewById(R.id.viewSpectrogram);
+                    AtomSpectraSpectrogramData.Snapshot snapshot = data.takeSnapshot();
+                    state.project(snapshot);
+                    plot.renderSpectrogram(snapshot, state, false);
+                    assertEquals(1, plot.getSnapshot().rowCount());
+                    assertTrue("Missing source was not removed", missing.delete());
+                    TextView label = new TextView(activity);
+                    TextView marker = new TextView(activity);
+                    target.set(label);
+                    activity.intervals.label(label, false, 1, 1, false);
+                    activity.intervals.label(marker, false, 2, 2, false);
+                    // Skip the immediate placeholder. Only a queued result can release the latch.
+                    marker.addTextChangedListener(captionUpdate(markerUpdated));
+                });
+                assertTrue("Marker read did not finish", markerUpdated.await(5, TimeUnit.SECONDS));
+                test.runOnMainSync(() -> assertEquals(
+                        target.get().getContext().getString(R.string.spg_slice) + " —",
+                        target.get().getContentDescription()));
+            }
+        } finally {
+            data.clear();
+            state.onNewRecording("");
+            archiveCleanup(loaded);
+            if (missing.exists()) archiveCleanup(missing);
+            archiveCleanup(markerFile);
+        }
+    }
+
+    @Test public void labelStaleOffWindowCallbackDoesNotReplaceNewCaption() throws Exception {
+        AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        File loaded = writeCoverageRecording("label-current");
+        File outside = writeCoverageRecording("label-outside");
+        try {
+            SpectrogramArchive archive = new SpectrogramArchive();
+            archive.append(new SpectrogramArchive.Part(loaded, 8, new CancellationToken()));
+            archive.append(new SpectrogramArchive.Part(outside, 8, new CancellationToken()));
+            AtomSpectraSpectrogramData partial = archive.window(0, 1, new CancellationToken(), ignored -> {});
+            data.clear();
+            AtomicReference<TextView> target = new AtomicReference<>();
+            AtomicReference<String> expected = new AtomicReference<>();
+            CountDownLatch markerUpdated = new CountDownLatch(1);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen =
+                         ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(activity -> {
+                    data.replace(partial, archive, 0);
+                    state.onNewRecording(archive.id);
+                    state.fitTime = false;
+                    state.sbin = 1;
+                    AtomSpectraSpectrogramView plot = activity.findViewById(R.id.viewSpectrogram);
+                    AtomSpectraSpectrogramData.Snapshot snapshot = data.takeSnapshot();
+                    state.project(snapshot);
+                    plot.renderSpectrogram(snapshot, state, false);
+                    assertEquals(1, plot.getSnapshot().rowCount());
+                    TextView label = new TextView(activity);
+                    TextView marker = new TextView(activity);
+                    target.set(label);
+                    activity.intervals.label(label, false, 1, 1, false);
+                    assertEquals(activity.getString(R.string.spg_slice) + " —",
+                            label.getContentDescription());
+                    activity.intervals.label(label, true, 0, 0, true);
+                    expected.set(label.getContentDescription().toString());
+                    assertEquals(activity.getString(R.string.event_bg) + " "
+                            + activity.getString(android.R.string.cancel), expected.get());
+                    activity.intervals.label(marker, false, 1, 1, false);
+                    marker.addTextChangedListener(captionUpdate(markerUpdated));
+                });
+                assertTrue("Marker read did not finish", markerUpdated.await(5, TimeUnit.SECONDS));
+                test.runOnMainSync(() -> assertEquals(expected.get(), target.get().getContentDescription()));
+            }
+        } finally {
+            data.clear();
+            state.onNewRecording("");
+            archiveCleanup(loaded);
+            archiveCleanup(outside);
         }
     }
 }

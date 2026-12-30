@@ -91,11 +91,20 @@ final class SpectrogramDirect implements Closeable {
     }
 
     static void addInterrupted(Context c, java.util.List<File> result) {
-        for (String key : store(c).getAll().keySet()) {
+        SharedPreferences journal = store(c);
+        Map<String, ?> snapshot = journal.getAll();
+        for (String key : snapshot.keySet()) {
             if (!key.startsWith(ACTIVE)) continue;
-            File file = resolve(c, new File(key.substring(ACTIVE.length())));
+            String name = key.substring(ACTIVE.length());
+            File file = resolve(c, new File(name));
             if (!document(file) && !file.isFile()) continue;
-            synchronized (writers) { if (writers.containsKey(file)) continue; }
+            // The writer may have finished, rolled back or replaced this registration
+            // while we were resolving a name from the snapshot.
+            synchronized (writers) {
+                if (writers.containsKey(file) || !interrupted(c, file)
+                        || !java.util.Objects.equals(snapshot.get(ID + name), journal.getString(ID + name, null)))
+                    continue;
+            }
             if (!SpectrogramCatalog.alreadyRecovered(c, file)) result.add(file);
         }
     }
@@ -181,7 +190,13 @@ final class SpectrogramDirect implements Closeable {
             fd = descriptor(c, uri, create);
             direct = new SpectrogramDirect(file, uri, id, fd, create);
             if (create && !records.edit().putString(name, uri.toString()).putString(ID + name, id)
-                    .putBoolean(ACTIVE + name, true).commit()) throw new IOException("Cannot register ASWF");
+                    .putBoolean(ACTIVE + name, true).commit()) {
+                // commit() can publish all three keys in memory even on disk failure.
+                // No header exists yet. Undo this registration before releasing the writer.
+                if (id.equals(records.getString(ID + name, null)))
+                    records.edit().remove(name).remove(ID + name).remove(ACTIVE + name).apply();
+                throw new IOException("Cannot register ASWF");
+            }
             synchronized (writers) { writers.put(file, direct); }
             return direct;
         } catch (IOException | RuntimeException failure) {
@@ -195,8 +210,14 @@ final class SpectrogramDirect implements Closeable {
     }
 
     void markResuming(Context c) throws IOException {
-        if (!store(c).edit().putBoolean(ACTIVE + file.getName(), true).commit())
+        SharedPreferences records = store(c);
+        String key = ACTIVE + file.getName();
+        boolean alreadyActive = records.contains(key);
+        if (!records.edit().putBoolean(key, true).commit()) {
+            // resumeDocument has only positioned the writer. No new row was written.
+            if (!alreadyActive) records.edit().remove(key).apply();
             throw new IOException("Cannot register ASWF continuation");
+        }
     }
 
     void wrote() throws IOException { expectedSize = output.getChannel().size(); }
