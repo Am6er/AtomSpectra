@@ -1,7 +1,7 @@
 # Регрессионные сценарии спектрограмм
 
-Проверяемая версия истории — `aswfv8` до `b9712d5` включительно. У ветки 34 коммита
-после `e2b29c7`, всего в её истории 479 коммитов. Указаны коммиты, в которых
+Проверяемая версия истории — `aswfv8` до `b3773fa` включительно. У ветки 36 коммитов
+после `e2b29c7`, всего в её истории 481 коммит. Указаны коммиты, в которых
 появился или менялся проверяемый контракт. Включены исправления предшествующего
 просмотрщика, если функция осталась в новой версии. Тесты SRS относятся к
 экспорту основного спектра, их результаты учитываются в общем прогоне JVM.
@@ -80,11 +80,16 @@ Gradle продолжает учитывать все строки и ветви
 запусков не складываются. В основном отчёте также остаются
 защитные ветви `SpectrogramReader.java:145–147` (освобождение ресурсов при
 неожиданном `RuntimeException`), `SpectrogramRecovery.java:197,203` (проверки
-неизменности копии между чтениями), `SpectrogramCatalog.java:60–74`
-(несовпадение inode/размера при проверке резерва, ошибки `fstat`/`lstat`/`close`
-и компенсирующая проверка после неудачного `rename`) и границы
+неизменности копии между чтениями), `SpectrogramCatalog.java:73–74`
+(ошибка закрытия резерва) и границы
 `WriterState.encode` (`total < 64 || total > MAX_BYTES` уже гарантированы
 предыдущими проверками).
+
+В `SpectrogramInterruptedPublicationTest` отдельно проверены замена inode,
+заполнение и исчезновение резерва до проверки, а также сохранность чужого
+файла при неудачном переименовании. В `SpectrogramDirectTest` потеря
+дескриптора прерывает чтение до следующего запроса размера. Обработка
+отказа `fstat` на `SpectrogramDirect.java:326` остаётся непроверенной.
 
 Задача `checkSpectrogramScenarios` также проверяет [сквозные маршруты](spectrogram-e2e.md).
 Для отдельного отчёта о покрытии кода только этими маршрутами используйте
@@ -1109,3 +1114,27 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
 | b9712d5 | Сумма внутри кэшированного блока совпадает с прямым чтением строк и времени | SpectrogramModelBoundaryTest.interiorSelectionOfACachedBlockMatchesRawScan |
 | b9712d5 | Совпадение счётчиков не разрешает продолжение экспорта, импорта или записи без идентификатора | SpectrogramRecoveryTest.matchingCountersCannotSubstituteForNativeRecordingIdentity |
 | b9712d5 | Незавершённая запись требует восстановления перед продолжением и сохраняет исходную строку | SpectrogramSliceTest.resumeRejectsOpenLiveArchiveThatRecoveryCanComplete |
+| b3773fa | Потеря дескриптора прерывает чтение и освобождает запись для повтора | SpectrogramDirectTest.lostDescriptorFailsSharedReadsAndReleasesWriterForRetry |
+| b3773fa | Открытые читатели задерживают повторное открытие, чужой идентификатор не допускается | SpectrogramDirectTest.sharedReadersDeferReopenAndRejectForeignResumeIdentity |
+| b3773fa | Ошибка сброса кэша сохраняет прежний обзор и позволяет перестроить его повторно | SpectrogramHistoryTest.overviewFlushFailureDropsOnlyTemporarySummaryAndAllowsRetry |
+| b3773fa | Замена, заполнение и исчезновение резерва до проверки не затрагивают подготовленный файл | SpectrogramInterruptedPublicationTest.reservationReplacedFilledOrRemovedBeforeStatNeverConsumesTheStage |
+| b3773fa | Отказ переименования сохраняет заменённый или заполненный резерв | SpectrogramInterruptedPublicationTest.renameFailureCannotDiscardReplacedOrFilledReservation |
+| b3773fa | Начало страницы выравнивается по текущей записи с пропуском пустых частей | SpectrogramNavigationTest.groupedPageStartSkipsEmptyPartsAndAlignsToTheContainingRecording |
+| b3773fa | После отказа удалить резерв блокировка освобождается, повторная попытка успешна | SpectrogramStorageTest.refusedPlaceholderDeletionReleasesLockAndRetriesExactlyOnce |
+| b3773fa | Сброс выделения до размещения предпросмотра отменяет переход к прежнему интервалу | SpectrogramZoomTest.clearingSelectionBeforePreviewLayoutDoesNotJumpToTheOldInterval |
+| b3773fa | Сжатие за пределами частичной страницы на стыке файлов привязывается к последней проецируемой строке | SpectrogramZoomTest.contractionOutsidePartialPageAcrossTwoFilesUsesLastProjectedRow |
+| b3773fa | Жест с центром на поле привязывается к первой строке и сохраняет прокрутку | SpectrogramZoomTest.centerInTheMarginAfterPinchAnchorsFirstRowAndAllowsScrollingAgain |
+| b3773fa | Выбор TXT учитывает базовую строку и однозначные поля при разделителях CR и CRLF | AtomTxtConverterTest.pickerChecksBaselineAndSingleDigitGrammarAcrossCarriageReturnBoundaries |
+| b3773fa | Отложенная очистка временного файла сохраняет причину ошибки конвертации | AtomTxtConverterTest.failedStagingDeletionDefersCleanupAndPreservesConversionError |
+| b3773fa | Индексированный файл нельзя продолжить даже с новой минорной версией формата | aswf.CodecGapTest.indexedFilesCannotResumeEvenWithRecentMinorVersions, aswf8.CodecGapTest.indexedFilesCannotResumeEvenWithRecentMinorVersions |
+| b3773fa | После обрыва записи документа каналы остаются у вызывающего кода, восстановление сохраняет подтверждённую строку | aswf.CodecGapTest.brokenDocumentResumeKeepsCallerChannelsAndLastPublishedRow, aswf8.CodecGapTest.brokenDocumentResumeKeepsCallerChannelsAndLastPublishedRow |
+| b3773fa | Слишком большой документ и индекс без места под заявленные строки отклоняются до чтения данных | aswf.CodecGapTest.rejectImpossibleDocumentAndIndexLengthsBeforeReadingRows, aswf8.CodecGapTest.rejectImpossibleDocumentAndIndexLengthsBeforeReadingRows |
+| b3773fa | Восстановление после потери контрольной точки сохраняет все 256 строк и длительности | aswf.CodecGapTest.pendingCheckpointAtBlockBoundaryKeepsEveryRowThroughRepair, aswf8.CodecGapTest.pendingCheckpointAtBlockBoundaryKeepsEveryRowThroughRepair |
+| b3773fa | При 65 536 именах разрешён знакомый датчик, следующий новый отклоняется | aswf.CodecGapTest.accountingAllowsExistingSensorAtLimitButRejectsANewName, aswf8.CodecGapTest.accountingAllowsExistingSensorAtLimitButRejectsANewName |
+| b3773fa | Короткая база сохраняет полный снимок, обрезанные снимок и строка не меняют исходный файл | aswf.CodecGapTest.shortSnapshotBaseKeepsFullStateAndRejectsTruncatedLastBlock, aswf8.CodecGapTest.shortSnapshotBaseKeepsFullStateAndRejectsTruncatedLastBlock |
+| b3773fa | Ссылка на сам блок или за его пределы блокирует запись, после исправления повтор добавляет одну строку | aswf.CodecGapTest.changedDeltaBaseCannotRedirectNextBlockOrPublishAnotherRow, aswf8.CodecGapTest.changedDeltaBaseCannotRedirectNextBlockOrPublishAnotherRow |
+| b3773fa | После срыва первого закрытия восстановление использует исходное поколение и не создаёт строк | aswf.CodecGapTest.initialGenerationCanRepairInterruptedFirstClose, aswf8.CodecGapTest.initialGenerationCanRepairInterruptedFirstClose |
+| b3773fa | Ошибка подтверждения длины закрытого состояния не разрешает восстановить файл как незакрытый | aswf.CodecGapTest.unstableClosedStateLengthMustNotBecomeAnInterruptedOpenCheckpoint, aswf8.CodecGapTest.unstableClosedStateLengthMustNotBecomeAnInterruptedOpenCheckpoint |
+| b3773fa | Поставщик заменил файл без изменения размера и числа строк, смещение блока обнаруживается до выдачи последней строки | aswf.CodecGapTest.sameLengthReplacementCannotMoveTheFinalBlockOfAnOpenSlice, aswf8.CodecGapTest.sameLengthReplacementCannotMoveTheFinalBlockOfAnOpenSlice |
+| b3773fa | При сдвиге курсора общего канала читатель возвращается к началу строк без изменения записи | aswf.CodecGapTest.appendOnlyReaderRestoresCursorAfterOtherChannelUserSeeks, aswf8.CodecGapTest.appendOnlyReaderRestoresCursorAfterOtherChannelUserSeeks |
+| b3773fa | При замене закрытого состояния новой строкой видны обе строки, подтверждена только первая и снимок остаётся незавершённым | aswf.CodecGapTest.publisherReplacingClosedStateWithRowCannotLeaveSnapshotComplete, aswf8.CodecGapTest.publisherReplacingClosedStateWithRowCannotLeaveSnapshotComplete |

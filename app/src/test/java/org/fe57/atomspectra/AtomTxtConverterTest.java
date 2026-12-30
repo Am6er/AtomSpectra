@@ -16,6 +16,65 @@ public class AtomTxtConverterTest {
     private static final String HEADER = "\ufeffFORMAT: 3\nспектр\n0\n0\n0\n0\nname\ndevice\n0.000123\n2\n1\n0\n3\n0.125\n10\n";
     private static final String ROW = "1700000000000\n0\n30\n1.000001\n2\t3.0\t\n";
 
+    @Test public void pickerChecksBaselineAndSingleDigitGrammarAcrossCarriageReturnBoundaries() throws Exception {
+        String header = HEADER.substring(HEADER.indexOf("device"));
+        for (String end : new String[]{"\r", "\r\n", "\n"}) {
+            for (int buffer : new int[]{1, 2, 7, 128}) {
+                for (String invalid : new String[]{"", "0.125", "10"}) {
+                    String record = (invalid.isEmpty() ? header : header.replace(invalid + "\n", "\n")) + ROW;
+                    try (AtomTxtConverter.Lines lines = new AtomTxtConverter.Lines(
+                            new java.io.ByteArrayInputStream(record.replace("\n", end)
+                                    .getBytes(StandardCharsets.UTF_8)), buffer)) {
+                        assertEquals("baseline " + invalid + ", buffer " + buffer,
+                                invalid.isEmpty(), AtomTxtConverter.hasTimedRow(lines));
+                    }
+                }
+            }
+        }
+        for (String invalid : new String[]{"0\n1", "65537\n1", "2\n-1", "2\n33"}) {
+            try (AtomTxtConverter.Lines lines = new AtomTxtConverter.Lines(
+                    new java.io.ByteArrayInputStream((header.replace("2\n1", invalid) + ROW)
+                            .getBytes(StandardCharsets.UTF_8)), 3)) {
+                assertFalse(invalid, AtomTxtConverter.hasTimedRow(lines));
+            }
+        }
+        for (char digit : new char[]{'/', '0', '9', ':'}) {
+            String row = ROW.replace("2\t", digit + "\t");
+            try (AtomTxtConverter.Lines lines = new AtomTxtConverter.Lines(
+                    new java.io.ByteArrayInputStream((header + row).getBytes(StandardCharsets.UTF_8)), 1)) {
+                assertEquals("character " + digit, digit == '0' || digit == '9',
+                        AtomTxtConverter.hasTimedRow(lines));
+            }
+        }
+    }
+
+    @Test public void failedStagingDeletionDefersCleanupAndPreservesConversionError() throws Exception {
+        File src = tmp.newFile();
+        byte[] bytes = (HEADER + ROW + "invalid-time\n").getBytes(StandardCharsets.UTF_8);
+        Files.write(src.toPath(), bytes);
+        class BusyDestination extends File {
+            int deletions, deferred;
+            BusyDestination() { super(tmp.getRoot(), "locked.aswf"); }
+            @Override public boolean delete() { deletions++; return false; }
+            @Override public void deleteOnExit() { deferred++; }
+        }
+        BusyDestination dest = new BusyDestination();
+        IOException error = assertThrows(IOException.class,
+                () -> AtomTxtConverter.convert(src, dest, new CancellationToken(), ignored -> {}));
+        assertTrue(error.toString(), error.getMessage().contains("#2"));
+        assertEquals(1, dest.deletions);
+        assertEquals(1, dest.deferred);
+        assertTrue(dest.isFile());
+        assertArrayEquals(bytes, Files.readAllBytes(src.toPath()));
+        // A subsequent collision must not schedule an existing file for cleanup.
+        byte[] staged = Files.readAllBytes(dest.toPath());
+        assertThrows(IOException.class,
+                () -> AtomTxtConverter.convert(src, dest, new CancellationToken(), ignored -> {}));
+        assertEquals(1, dest.deletions);
+        assertEquals(1, dest.deferred);
+        assertArrayEquals(staged, Files.readAllBytes(dest.toPath()));
+    }
+
     @Test public void metadataJsonFailureIsWrappedAsIOException() throws Exception {
         File src = tmp.newFile();
         Files.write(src.toPath(), (HEADER + ROW).getBytes(StandardCharsets.UTF_8));

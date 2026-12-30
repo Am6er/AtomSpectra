@@ -17,7 +17,7 @@ function Assert-RejectedReport([string]$Expected, [scriptblock]$Action) {
 foreach ($metric in 'LINE','BRANCH') {
     $item = $actual | Where-Object Metric -eq $metric
     $raw = $fixture.report.SelectSingleNode("counter[@type='$metric']")
-    $removed = if ($metric -eq 'LINE') { 4 } else { 17 }
+    $removed = if ($metric -eq 'LINE') { 17 } else { 95 }
     if ($item.Covered -ne [int]$raw.covered -or $item.Excluded -ne $removed -or
         $item.Remaining -ne [int]$raw.missed - $removed -or
         $item.Reachable -ne $item.Covered + $item.Remaining -or
@@ -39,6 +39,13 @@ $before = $actual | Where-Object Metric -eq BRANCH
 if ($changed.Remaining -ne $before.Remaining + 1 -or $changed.Reachable -ne $before.Reachable) {
     throw 'Reachable branch disappeared from the denominator'
 }
+$gaps = @(Get-SpectrogramGaps $copy)
+$guardGap = @($gaps | Where-Object { $_.Source -eq 'aswf8/AswfWriter.java' -and $_.Line -eq 774 })
+if ($guardGap.Count -ne 1 -or $guardGap[0].MissedBranches -ne 1 -or $guardGap[0].MissedLine -ne 0 -or
+    ($gaps | Measure-Object MissedBranches -Sum).Sum -ne $changed.Remaining -or
+    ($gaps | Where-Object { $_.Source -like '*/AswfWriter.java' -and $_.Line -eq 775 })) {
+    throw 'Inventory lost a reachable outcome or included a proven exclusion'
+}
 
 $guard.mb = '0'
 $guard.cb = '2'
@@ -52,7 +59,10 @@ Assert-RejectedReport 'Unexpected spectrogram class set' { Measure-SpectrogramRe
 $copy = $fixture.Clone()
 $copy.report.SelectSingleNode("counter[@type='LINE']").missed = '0'
 Assert-RejectedReport 'Inconsistent JaCoCo totals' { Measure-SpectrogramReport 'Bad totals' $copy }
-$hashes['aswf8/WriterState.java'] = 'outdated'
+$copy = $fixture.Clone()
+$copy.SelectSingleNode("//sourcefile[@name='SpectrogramBins.java']").name = 'Renamed.java'
+Assert-RejectedReport 'Missing or duplicate source' { Measure-SpectrogramReport 'Missing proof dependency' $copy }
+$hashes['aswf8/AswfReader.java'] = 'outdated'
 Assert-RejectedReport 'Review reachability for changed source' { Assert-SpectrogramSources }
 
 # Completion is exact even if the displayed percentage rounds to 100.

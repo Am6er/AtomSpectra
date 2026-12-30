@@ -1497,6 +1497,145 @@ public class SpectrogramZoomTest {
         }
     }
 
+    @Test public void clearingSelectionBeforePreviewLayoutDoesNotJumpToTheOldInterval() {
+        AtomSpectraSpectrogramData.Snapshot page = pausedData(600).takeSnapshot();
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        boolean savedPreview = state.previewVisible;
+        try {
+            state.onNewRecording("");
+            state.fitTime = false;
+            state.autoScroll = false;
+            state.previewVisible = false;
+            state.setSelection(page.atRow(0), page.atRow(0), page.atRow(510), page.atRow(550));
+            state.selectRegion(false);
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                plot.layout(0, 0, 900, 600);
+                plot.renderSpectrogram(page, state, false);
+                plot.alignTop(page.atRow(80));
+                assertEquals(80, page.globalRow(plot.getVisibleStartRow()));
+                assertTrue(page.globalRow(plot.getVisibleEndRow()) < 510);
+                plot.previewVisibilityChanged(true);
+                state.previewVisible = true;
+                state.clearSelection();
+                // Match the activity's reset for a non-empty snapshot.
+                state.setSelection(page.atRow(0), page.atRow(0), page.atRow(0), page.atRow(0));
+                plot.renderSpectrogram(page, state, false);
+                plot.layout(0, 0, 900, 300);
+                assertFalse(state.fgSelected || state.bgSelected);
+                assertBound(plot.getFgLeftHandleRow(), 0, 0);
+                assertBound(plot.getFgRightHandleRow(), 0, 0);
+                assertEquals(80, page.globalRow(plot.getVisibleStartRow()));
+                assertTrue(page.globalRow(plot.getVisibleEndRow()) < 510);
+
+                // A new background selected after the cancellation must still fit.
+                state.setSelection(page.atRow(510), page.atRow(550), page.atRow(0), page.atRow(0));
+                state.selectRegion(true);
+                plot.renderSpectrogram(page, state, false);
+                plot.restoreOnLayout(-1, true);
+                plot.layout(0, 0, 900, 400);
+                assertTrue(page.globalRow(plot.getVisibleStartRow()) <= 510);
+                assertTrue(page.globalRow(plot.getVisibleEndRow()) >= 550);
+                assertTrue(state.bgSelected);
+                assertFalse(state.fgSelected);
+            });
+        } finally {
+            state.previewVisible = savedPreview;
+            state.onNewRecording("");
+        }
+    }
+
+    @Test public void contractionOutsidePartialPageAcrossTwoFilesUsesLastProjectedRow() throws Exception {
+        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        boolean compact = state.compactGaps;
+        int charts = state.chartMask;
+        org.junit.rules.TemporaryFolder folder = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        folder.create();
+        File a = new File(folder.getRoot(), "left.aswf");
+        File b = new File(folder.getRoot(), "right.aswf");
+        model.clear();
+        try {
+            SpectrogramArchive archive = new SpectrogramArchive();
+            CancellationToken token = new CancellationToken();
+            for (File file : new File[]{a, b}) {
+                try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), 2)) {
+                    for (int i = 0; i < 520; i++) writer.write(new long[]{i, file == a ? 1 : 2}, 1000000);
+                    writer.complete();
+                }
+                archive.append(new SpectrogramArchive.Part(file, 8, token));
+            }
+            model.replace(archive.window(500, 40, token, ignored -> {}), archive, 500);
+            state.onNewRecording(archive.id);
+            state.fitTime = state.autoScroll = false;
+            state.compactGaps = true;
+            state.chartMask = 0;
+            AtomSpectraSpectrogramData.Snapshot page = model.takeSnapshot();
+            state.project(page);
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                plot.layout(0, 0, 900, 900);
+                plot.renderSpectrogram(page, state, false);
+                assertEquals(2, page.getSegments().size());
+                assertTrue(plot.probeY(539) < plot.getHeight() * .4f);
+                assertFalse(plot.canReplayZoomTouch(2));
+                long[] target = {-1};
+                plot.setOnSpectrogramStateChangedListener(new AtomSpectraSpectrogramView.OnSpectrogramStateChangedListener() {
+                    @Override public void onRowSelectionChanged() { fail("Unexpected selection"); }
+                    @Override public void onVisibleChannelsChanged(int start, int end) {}
+                    @Override public void onTimePinch(int group, long focus, boolean overview,
+                                                      AtomSpectraSpectrogramView.TimeAnchor point) {
+                        assertTrue(group > 1);
+                        assertNull(point);
+                        assertEquals(-1L, target[0]);
+                        target[0] = focus;
+                    }
+                });
+                pinch(plot, false, false, .03f, .16f, .6f, () -> {}, () -> {});
+                assertEquals(539L, target[0]);
+                assertSame(page, plot.getSnapshot());
+                assertFalse(state.fgSelected || state.bgSelected);
+                assertEquals(500, page.globalRow(plot.getVisibleStartRow()));
+                assertEquals(539, page.globalRow(plot.getVisibleEndRow()));
+            });
+        } finally {
+            model.clear();
+            state.compactGaps = compact;
+            state.chartMask = charts;
+            state.onNewRecording("");
+            folder.delete();
+        }
+    }
+
+    @Test public void centerInTheMarginAfterPinchAnchorsFirstRowAndAllowsScrollingAgain() {
+        AtomSpectraSpectrogramData.Snapshot page = pausedData(400).takeSnapshot();
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        try {
+            state.onNewRecording("");
+            state.fitTime = false;
+            state.autoScroll = false;
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                plot.layout(0, 0, 900, 400);
+                int height = plot.spectrogramPlotHeightPx(plot.getHeight());
+                state.setSelection(page.atRow(0), page.atRow(0), page.atRow(0), page.atRow(0));
+                state.verticalOffsetPx = state.pinchOffset = -3 * height / 4;
+                plot.renderSpectrogram(page, state, false);
+                assertTrue(state.verticalOffsetPx < -height / 2);
+                assertEquals(0, page.globalRow(plot.getVisibleStartRow()));
+                assertBound(plot.captureViewportCenterAnchor(), 0, 0);
+                assertTrue(plot.probeY(0) > height / 2f);
+                plot.alignTop(page.atRow(43));
+                assertEquals(0, state.pinchOffset);
+                assertEquals(43, page.globalRow(plot.getVisibleStartRow()));
+                assertTrue(page.globalRow(plot.captureViewportCenterAnchor()) > 43);
+                assertSame(page, plot.getSnapshot());
+            });
+        } finally {
+            state.onNewRecording("");
+        }
+    }
+
     @Test public void selectionHandleDragOutsideViewportClampsToVisibleStartAndEnd() {
         AtomSpectraSpectrogramData data = pausedData(200, 200, 200);
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;

@@ -294,6 +294,13 @@ public class CodecGapTest {
         byte[] partial = {2, (byte) 0x55, 0x03};
         long[] values = (long[]) invoke(buffered, null, 64, partial, 0, partial.length, 5, buffer);
         assertArrayEquals(new long[]{1, 1, 1, 1, 3}, values);
+        // Nonzero padding must not create an out-of-range channel or poison the next scan.
+        byte[] padded = {2, 0x55, 0x07};
+        assertEquals("nonzero G64 padding", assertThrows(IOException.class,
+                () -> invoke(buffered, null, 64, padded, 0, padded.length, 5, buffer)).getMessage());
+        assertArrayEquals(new long[]{1, 1, 1, 1, 3}, (long[]) invoke(buffered, null,
+                64, partial, 0, partial.length, 5, buffer));
+
         long[] sparseValid = (long[]) invoke(buffered, null, 64, new byte[]{(byte) 129, 3}, 0, 2, 64, buffer);
         assertEquals(1, sparseValid[3]);
         long[] sparseWide = (long[]) invoke(buffered, null, 64,
@@ -398,6 +405,29 @@ public class CodecGapTest {
                     }
                 }
             }
+            // With two channels eight bytes cannot be one group. Four TLV bytes
+            // leave an impossible 4-byte payload, five leave a valid 3-byte payload.
+            assertEquals(true, invoke(groupedFields, reader, 8, 2, -1, -1, 0));
+            assertEquals(false, invoke(groupedFields, reader, 8, 2, 4, -1, 0));
+            assertEquals(true, invoke(groupedFields, reader, 8, 2, 5, -1, 0));
+            JSONObject saved = reader.h.metadata;
+            reader.h.metadata = new JSONObject().put("source", "native")
+                    .put("fields", new JSONObject().put("16384", "temperature"));
+            byte[] declared = new byte[46];
+            declared[45] = 0x40;
+            invoke(fields, reader, declared, 44, 56, false, 2);
+            byte[] undeclared = declared.clone();
+            undeclared[44] = 1;
+            assertEquals("invalid partial TLV tag", assertThrows(IOException.class,
+                    () -> invoke(fields, reader, undeclared, 44, 56, false, 2)).getMessage());
+            byte[] conflicting = new byte[58];
+            conflicting[44] = 4;
+            conflicting[46] = 8;
+            conflicting[56] = 10;
+            conflicting[57] = (byte) 0x80;
+            assertEquals("invalid partial TLV tag", assertThrows(IOException.class,
+                    () -> invoke(fields, reader, conflicting, 44, 70, false, 65536)).getMessage());
+            reader.h.metadata = saved;
             // Four field bytes and one sparse count in a full group.
             assertEquals(true, invoke(groupedFields, reader, 6, 64, 4, 4, 4));
             assertEquals(false, invoke(groupedFields, reader, 6, 64, 5, -1, 4));
@@ -608,8 +638,461 @@ public class CodecGapTest {
         return map;
     }
 
+    @Test public void brokenDocumentResumeKeepsCallerChannelsAndLastPublishedRow() throws Exception {
+        File file = liveFile("borrowed-resume.aswf");
+        try (FileChannel input = FileChannel.open(file.toPath(), StandardOpenOption.READ);
+             FileChannel output = FileChannel.open(file.toPath(), StandardOpenOption.WRITE)) {
+            TestChannel failing = new TestChannel(output) {
+                @Override public int write(ByteBuffer data) throws IOException {
+                    if (data.get(data.position()) == 'R') {
+                        // Only the first byte of the next row reaches the document.
+                        super.write(ByteBuffer.wrap(new byte[]{data.get()}));
+                        throw new IOException("interrupted row");
+                    }
+                    return super.write(data);
+                }
+            };
+            long start;
+            try (AswfWriter.WriterSession writer = AswfWriter.resumeDocument(input, failing)) {
+                start = output.position();
+                assertEquals("interrupted row", assertThrows(IOException.class,
+                        () -> writer.write(new long[]{9, 8}, 1000000)).getMessage());
+                assertEquals(1, writer.rowCount());
+                assertEquals(1, writer.confirmedRowCount());
+                assertThrows(IOException.class, writer::complete);
+            }
+            assertEquals(start + 1, output.size());
+            assertThrows(IOException.class, () -> AswfWriter.resumeDocument(input, failing));
+            assertTrue(input.isOpen());
+            assertTrue(output.isOpen());
+            assertTrue(failing.isOpen());
+            assertEquals(start + 1, output.size());
+        }
+        try (AswfWriter.WriterSession recovery = AswfWriter.recover(file.getPath())) {
+            assertEquals(1, recovery.rowCount());
+            recovery.complete();
+        }
+        try (AswfReader reader = AswfReader.open(file.getPath())) {
+            assertEquals(1, reader.rowCount());
+            assertArrayEquals(new long[]{1, 2}, reader.readRow(0).counts);
+        }
+    }
+
+    @Test public void rejectImpossibleDocumentAndIndexLengthsBeforeReadingRows() throws Exception {
+        byte[] live = Files.readAllBytes(liveFile("too-large.aswf").toPath());
+        int[] releases = {0};
+        AswfReader.Document huge = new AswfReader.Document() {
+            @Override public long size() { return 1L << 62; }
+            @Override public int read(long position, byte[] dest, int offset, int count) {
+                int start = Math.toIntExact(position);
+                System.arraycopy(live, start, dest, offset, count);
+                return count;
+            }
+        };
+        assertEquals("newest live checkpoint exceeds file bounds", assertThrows(IOException.class,
+                () -> AswfReader.openDocument(huge, () -> releases[0]++, true, false)).getMessage());
+        assertEquals(1, releases[0]);
+
+        File export = new File(tmp.getRoot(), "too-many-rows.aswf");
+        try (AswfWriter.WriterSession writer = AswfWriter.open(export.getPath(), 2)) {
+            writer.write(new long[]{1, 2}, 1000000);
+            writer.complete();
+        }
+        byte[] raw = Files.readAllBytes(export.toPath());
+        int footer = raw.length - 40;
+        ByteBuffer b = ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        // A consistent table length and footer CRC cannot fit two rows in one row's space.
+        b.putLong(footer + 8, 2L);
+        b.putLong(footer + 16, footer - 16L);
+        CRC32 crc = new CRC32();
+        crc.update(raw, footer - 16, 16);
+        b.putInt(footer + 24, (int) crc.getValue());
+        crc.reset();
+        crc.update(raw, footer, 36);
+        b.putInt(footer + 36, (int) crc.getValue());
+        Files.write(export.toPath(), raw);
+        assertEquals("invalid footer or index size", assertThrows(IOException.class,
+                () -> AswfReader.open(export.getPath())).getMessage());
+        assertArrayEquals(raw, Files.readAllBytes(export.toPath()));
+    }
+
+    @Test public void pendingCheckpointAtBlockBoundaryKeepsEveryRowThroughRepair() throws Exception {
+        File file = new File(tmp.getRoot(), "pending-block.aswf");
+        try (AswfWriter.WriterSession writer = AswfWriter.createAppendOnly(file.getPath(), 2)) {
+            for (int i = 0; i < 256; i++) writer.write(new long[]{i, 1}, i + 1);
+            assertEquals(256, writer.confirmedRowCount());
+        }
+        try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
+            raf.seek(raf.length() - 48);
+            assertEquals('C', raf.read());
+            raf.setLength(raf.length() - 48);
+        }
+        try (AswfReader reader = AswfReader.openLive(file.getPath())) {
+            assertFalse(reader.isComplete());
+            assertFalse(reader.ambiguousTail());
+            assertTrue(reader.needsCheckpoint());
+            assertEquals(0, reader.confirmedRowCount());
+            assertEquals(256, reader.rowCount());
+            assertArrayEquals(new long[]{255, 1}, reader.readRow(255).counts);
+        }
+        try (AswfWriter.WriterSession writer = AswfWriter.recover(file.getPath())) {
+            writer.complete();
+        }
+        try (AswfReader reader = AswfReader.open(file.getPath())) {
+            assertEquals(256, reader.confirmedRowCount());
+            assertFalse(reader.needsCheckpoint());
+            java.util.List<Spectrum> rows = reader.readAll();
+            assertEquals(256, rows.size());
+            for (int i = 0; i < rows.size(); i++) {
+                assertArrayEquals(new long[]{i, 1}, rows.get(i).counts);
+                assertEquals(i + 1, rows.get(i).durationUs);
+            }
+        }
+    }
+
+    @Test public void accountingAllowsExistingSensorAtLimitButRejectsANewName() throws Throwable {
+        Method account = method(Codec.Reader.class, "account", WriterState.class, Codec.Row.class, boolean.class);
+        WriterState state = new WriterState();
+        for (int i = 0; i < 65536; i++) state.units.put("sensor" + i, "K");
+        state.checkBudget();
+        Codec.Row row = new Codec.Row();
+        row.telemetry = new JSONObject("{\"sensor65535\":{\"value\":280,\"unit\":\"K\"}}");
+        invoke(account, null, state, row, false);
+        assertEquals(65536, state.units.size());
+        assertTrue(state.contains(0, 0));
+        row.index = row.sequence = 1;
+        row.telemetry = new JSONObject("{\"sensor65536\":{\"value\":281,\"unit\":\"K\"}}");
+        assertEquals("live sensor-name limit exceeded", assertThrows(IOException.class,
+                () -> invoke(account, null, state, row, false)).getMessage());
+    }
+
+    @Test public void shortSnapshotBaseKeepsFullStateAndRejectsTruncatedLastBlock() throws Exception {
+        File file = new File(tmp.getRoot(), "small-base.aswf");
+        try (AswfWriter.WriterSession writer = AswfWriter.openRawHeader(file.getPath(),
+                "{\"kind\":\"export\",\"source\":\"native\"}", 2, 4, 15, 0, null)) {
+            for (int i = 0; i < 513; i++) {
+                int session = i < 256 ? 1 : 2;
+                writer.write(Spectrum.of(10000L * i, 100, session, i, 0, new long[]{i, 1},
+                        null, java.util.Collections.emptyMap()));
+            }
+            writer.complete();
+        }
+        byte[] raw = Files.readAllBytes(file.toPath());
+        ByteBuffer b = ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int slots = 32 + b.getInt(8);
+        int slot = b.getLong(slots + 8) > b.getLong(slots + 56) ? slots : slots + 48;
+        int block = Math.toIntExact(b.getLong(slot + 32));
+        int prior = Math.toIntExact(b.getLong(block + 12));
+        assertEquals(76, b.getInt(prior + 36));
+        // A 12-byte common region cannot offset the 20-byte delta overhead.
+        assertEquals('S', b.get(block + 32));
+        assertEquals(88, b.getInt(block + 36));
+        try (AswfReader reader = AswfReader.open(file.getPath())) {
+            assertEquals(513, reader.readAll().size());
+            assertArrayEquals(new long[]{512, 1}, reader.readRow(512).counts);
+        }
+        for (int remaining : new int[]{7, 88 + 47}) {
+            int end = block + 32 + remaining;
+            byte[] broken = Arrays.copyOf(raw, end);
+            ByteBuffer damaged = ByteBuffer.wrap(broken).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            damaged.putInt(slot + 4, 0);
+            damaged.putLong(slot + 24, end);
+            CRC32 crc = new CRC32();
+            crc.update(broken, slot, 44);
+            damaged.putInt(slot + 44, (int) crc.getValue());
+            Files.write(file.toPath(), broken);
+            assertEquals(remaining == 7 ? "short block state" : "short live row header",
+                    assertThrows(IOException.class, () -> AswfWriter.recover(file.getPath())).getMessage());
+            assertArrayEquals(broken, Files.readAllBytes(file.toPath()));
+        }
+    }
+
+    @Test public void changedDeltaBaseCannotRedirectNextBlockOrPublishAnotherRow() throws Exception {
+        File file = new File(tmp.getRoot(), "redirected-base.aswf");
+        try (AswfWriter.WriterSession writer = AswfWriter.openRawHeader(file.getPath(),
+                "{\"kind\":\"export\",\"source\":\"native\"}", 2, 4, 15, 0, null)) {
+            for (int i = 0; i < 768; i++) {
+                writer.write(Spectrum.of(i * 10000L, 100, i + 1, 0, 0, new long[]{i, 1},
+                        null, java.util.Collections.emptyMap()));
+            }
+            byte[] original = Files.readAllBytes(file.toPath());
+            ByteBuffer b = ByteBuffer.wrap(original).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int slots = 32 + b.getInt(8);
+            int slot = b.getLong(slots + 8) > b.getLong(slots + 56) ? slots : slots + 48;
+            int block = Math.toIntExact(b.getLong(slot + 32));
+            int image = block + 32;
+            assertEquals('D', b.get(image));
+            int length = b.getInt(image + 4);
+            Spectrum next = Spectrum.of(7680000, 100, 769, 0, 0, new long[]{768, 1},
+                    null, java.util.Collections.emptyMap());
+            try (RandomAccessFile other = new RandomAccessFile(file, "rw")) {
+                for (int ref : new int[]{block, block + 1}) {
+                    byte[] changed = original.clone();
+                    ByteBuffer damaged = ByteBuffer.wrap(changed).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                    damaged.putLong(image + 60, ref);
+                    CRC32 crc = new CRC32();
+                    crc.update(changed, image, length - 4);
+                    damaged.putInt(image + length - 4, (int) crc.getValue());
+                    other.seek(image);
+                    other.write(changed, image, length);
+                    assertEquals(ref == block ? "chained state reference" : "invalid base address",
+                            assertThrows(IOException.class, () -> writer.write(next)).getMessage());
+                    assertEquals(768, writer.rowCount());
+                    assertEquals(768, writer.confirmedRowCount());
+                    assertArrayEquals(changed, Files.readAllBytes(file.toPath()));
+                }
+                other.seek(image);
+                other.write(original, image, length);
+            }
+            writer.write(next);
+            writer.complete();
+        }
+        try (AswfReader reader = AswfReader.open(file.getPath())) {
+            assertEquals(769, reader.readAll().size());
+            assertArrayEquals(new long[]{768, 1}, reader.readRow(768).counts);
+        }
+        // The encoded delta still fits the limit, but reattaching 21 base bytes
+        // in place of the 20-byte delta overhead would exceed it by one byte.
+        byte[] valid = Files.readAllBytes(file.toPath());
+        ByteBuffer data = ByteBuffer.wrap(valid).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int slots = 32 + data.getInt(8);
+        int slot = data.getLong(slots + 8) > data.getLong(slots + 56) ? slots : slots + 48;
+        int image = Math.toIntExact(data.getLong(slot + 32)) + 32;
+        assertEquals('D', data.get(image));
+        int end = image + WriterState.MAX_BYTES;
+        byte[] expanded = Arrays.copyOf(valid, end);
+        ByteBuffer bad = ByteBuffer.wrap(expanded).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bad.putInt(image + 4, WriterState.MAX_BYTES);
+        bad.putInt(image + 68, 21).putInt(image + 72, 0);
+        bad.putInt(slot + 4, 0).putLong(slot + 24, end);
+        CRC32 crc = new CRC32();
+        crc.update(expanded, image, WriterState.MAX_BYTES - 4);
+        bad.putInt(end - 4, (int) crc.getValue());
+        crc.reset();
+        crc.update(expanded, slot, 44);
+        bad.putInt(slot + 44, (int) crc.getValue());
+        Files.write(file.toPath(), expanded);
+        assertEquals("invalid snapshot spans", assertThrows(IOException.class,
+                () -> AswfReader.openLive(file.getPath())).getMessage());
+        assertEquals("invalid snapshot spans", assertThrows(IOException.class,
+                () -> AswfWriter.recover(file.getPath())).getMessage());
+        assertArrayEquals(expanded, Files.readAllBytes(file.toPath()));
+    }
+
+    @Test public void sameLengthReplacementCannotMoveTheFinalBlockOfAnOpenSlice() throws Exception {
+        byte[][] versions = new byte[2][];
+        int first = 0;
+        byte[] empty = null;
+        long[] lastBlock = new long[2];
+        for (int version = 0; version < 2; version++) {
+            File file = new File(tmp.getRoot(), "moved-block-" + version);
+            try (AswfWriter.WriterSession writer = AswfWriter.openRawHeader(file.getPath(),
+                    "{\"kind\":\"export\",\"source\":\"native\"}", 2, 4, 3, 0, null)) {
+                if (version == 0) empty = Files.readAllBytes(file.toPath());
+                for (int i = 0; i < 257; i++) {
+                    int value = i == 255 + version ? 100000 : 1;
+                    writer.write(new long[]{value, value}, 10000);
+                }
+                writer.complete();
+            }
+            versions[version] = Files.readAllBytes(file.toPath());
+            ByteBuffer data = ByteBuffer.wrap(versions[version]).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int slots = 32 + data.getInt(8);
+            first = slots + 96;
+            int slot = data.getLong(slots + 8) > data.getLong(slots + 56) ? slots : slots + 48;
+            lastBlock[version] = data.getLong(slot + 32);
+            try (AswfReader check = AswfReader.open(file.getPath())) {
+                assertEquals(257, check.readAll().size());
+                assertEquals(100000, check.readRow(255 + version).counts[0]);
+            }
+        }
+        assertEquals(versions[0].length, versions[1].length);
+        assertTrue(lastBlock[0] > lastBlock[1]);
+        assertEquals(first, empty.length);
+        for (boolean published : new boolean[]{true, false}) {
+            if (!published) System.arraycopy(empty, 0, versions[0], 0, empty.length);
+            final int start = first;
+            class Replaced implements AswfReader.Document {
+                boolean armed, changed;
+                @Override public long size() { return versions[0].length; }
+                @Override public int read(long position, byte[] dest, int offset, int count) {
+                    // After following the original back-link, the provider switches to
+                    // a valid file in which the wide row is on the other side of it.
+                    if (armed && position == start) changed = true;
+                    System.arraycopy(versions[changed ? 1 : 0], Math.toIntExact(position), dest, offset, count);
+                    return count;
+                }
+            }
+            Replaced doc = new Replaced();
+            try (AswfReader reader = AswfReader.openDocument(doc, () -> {}, true, false)) {
+                assertEquals(257, reader.rowCount());
+                assertEquals(published ? 257 : 0, reader.confirmedRowCount());
+                assertEquals(1, reader.readRow(256).counts[0]);
+                doc.armed = true;
+                int[] delivered = {0};
+                IOException failure = assertThrows(IOException.class,
+                        () -> reader.readSlice(0, 257, row -> delivered[0]++));
+                assertTrue(doc.changed);
+                assertEquals(published ? "checkpoint does not match row chain" : "live end mismatch",
+                        failure.getMessage());
+                assertEquals(256, delivered[0]);
+            }
+        }
+    }
+
+    @Test public void appendOnlyReaderRestoresCursorAfterOtherChannelUserSeeks() throws Exception {
+        File file = new File(tmp.getRoot(), "shared-cursor.aswf");
+        try (AswfWriter.WriterSession writer = AswfWriter.createAppendOnly(file.getPath(), 2)) {
+            writer.write(new long[]{11, 12}, 1000);
+            writer.complete();
+        }
+        byte[] original = Files.readAllBytes(file.toPath());
+        int rows = 32 + ByteBuffer.wrap(original).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(8) + 96;
+        AtomicBoolean moved = new AtomicBoolean();
+        try (FileChannel input = FileChannel.open(file.toPath(), StandardOpenOption.READ);
+             FileChannel output = FileChannel.open(file.toPath(), StandardOpenOption.WRITE)) {
+            TestChannel shared = new TestChannel(input) {
+                @Override public int read(ByteBuffer b) throws IOException {
+                    int n = super.read(b);
+                    if (input.position() == rows && moved.compareAndSet(false, true)) input.position(0);
+                    return n;
+                }
+            };
+            try (AswfWriter.WriterSession writer = AswfWriter.resumeDocument(shared, output)) {
+                assertTrue(moved.get());
+                assertEquals(1, writer.rowCount());
+                writer.complete();
+            }
+        }
+        assertArrayEquals(original, Files.readAllBytes(file.toPath()));
+    }
+
+    @Test public void publisherReplacingClosedStateWithRowCannotLeaveSnapshotComplete() throws Exception {
+        File file = new File(tmp.getRoot(), "reopened-state.aswf");
+        try (AswfWriter.WriterSession writer = AswfWriter.openRawHeader(file.getPath(),
+                "{\"kind\":\"export\",\"source\":\"native\"}", 2, 4, 7, 0, null)) {
+            writer.write(new long[]{1, 2}, 10000);
+            writer.complete();
+        }
+        byte[] before = Files.readAllBytes(file.toPath());
+        ByteBuffer b = ByteBuffer.wrap(before).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int slots = 32 + b.getInt(8);
+        int slot = b.getLong(slots + 8) > b.getLong(slots + 56) ? slots : slots + 48;
+        int state = Math.toIntExact(b.getLong(slot + 24));
+        assertEquals('S', before[state]);
+        try (AswfWriter.WriterSession writer = AswfWriter.resume(file.getPath())) {
+            writer.write(new long[]{3, 4}, 20000);
+            writer.complete();
+        }
+        byte[] after = Files.readAllBytes(file.toPath());
+        assertEquals('R', after[state]);
+        AswfReader.Document growing = new AswfReader.Document() {
+            boolean replaced;
+            @Override public long size() { return before.length; }
+            @Override public int read(long position, byte[] dest, int offset, int count) {
+                if (position == state && count == 4) replaced = true;
+                System.arraycopy(replaced ? after : before, Math.toIntExact(position), dest, offset, count);
+                return count;
+            }
+        };
+        try (AswfReader reader = AswfReader.openDocument(growing, () -> {}, true, false)) {
+            assertFalse(reader.isComplete());
+            assertEquals(1, reader.confirmedRowCount());
+            assertEquals(2, reader.rowCount());
+            assertArrayEquals(new long[]{3, 4}, reader.readRow(1).counts);
+        }
+    }
+
+    @Test public void unstableClosedStateLengthMustNotBecomeAnInterruptedOpenCheckpoint() throws Exception {
+        File file = liveFile("changed-trailer.aswf");
+        byte[] bytes = Files.readAllBytes(file.toPath());
+        ByteBuffer b = ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int slots = 32 + b.getInt(8);
+        int slot = b.getLong(slots + 8) > b.getLong(slots + 56) ? slots : slots + 48;
+        int trailer = Math.toIntExact(b.getLong(slot + 24));
+        assertEquals('S', bytes[trailer]);
+        int[] releases = {0};
+        AswfReader.Document unstable = new AswfReader.Document() {
+            @Override public long size() { return bytes.length; }
+            @Override public int read(long position, byte[] dest, int offset, int count) {
+                System.arraycopy(bytes, Math.toIntExact(position), dest, offset, count);
+                // The provider returns a different length on the final confirmation.
+                if (position == trailer + 4 && count == 4) dest[offset] ^= 1;
+                return count;
+            }
+        };
+        assertEquals("live recording changed during open", assertThrows(IOException.class,
+                () -> AswfReader.openDocument(unstable, () -> releases[0]++, false, false)).getMessage());
+        assertEquals(1, releases[0]);
+        try (AswfReader reader = AswfReader.openDocument(unstable, () -> releases[0]++, true, true)) {
+            assertFalse(reader.isComplete());
+            assertEquals(1, reader.confirmedRowCount());
+            assertEquals(bytes.length - trailer, reader.incompleteTailBytes());
+            assertEquals("unrecognized interrupted STA" + Codec.MAJOR + " trailer",
+                    assertThrows(IOException.class, reader::validateRecoveryTail).getMessage());
+        }
+        assertEquals(2, releases[0]);
+        try (AswfReader stable = AswfReader.open(file.getPath())) {
+            assertTrue(stable.isComplete());
+            assertArrayEquals(new long[]{1, 2}, stable.readRow(0).counts);
+        }
+    }
+
+    @Test public void initialGenerationCanRepairInterruptedFirstClose() throws Exception {
+        for (int mask : new int[]{7, 15}) {
+            File file = new File(tmp.getRoot(), "initial-" + mask + ".aswf");
+            try (AswfWriter.WriterSession writer = AswfWriter.openRawHeader(file.getPath(),
+                    "{\"kind\":\"export\",\"source\":\"native\"}", 2, 4, mask, 0, null)) {
+                writer.complete();
+            }
+            byte[] raw = Files.readAllBytes(file.toPath());
+            ByteBuffer b = ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int slots = 32 + b.getInt(8);
+            assertEquals(0, b.getLong(slots + 8));
+            assertEquals(1, b.getLong(slots + 56));
+            Arrays.fill(raw, slots + 48, slots + 96, (byte) 0);
+            Files.write(file.toPath(), Arrays.copyOf(raw, slots + 96 + 18));
+            try (AswfWriter.WriterSession writer = AswfWriter.recover(file.getPath())) {
+                assertEquals(0, writer.rowCount());
+                assertEquals(18, writer.incompleteTailBytes());
+                writer.complete();
+            }
+            try (AswfReader reader = AswfReader.open(file.getPath())) {
+                assertTrue(reader.isComplete());
+                assertTrue(reader.readAll().isEmpty());
+            }
+        }
+    }
+
+    @Test public void indexedFilesCannotResumeEvenWithRecentMinorVersions() throws Exception {
+        for (int minor : new int[]{1, 2, 4}) {
+            for (int mask : new int[]{0, 1}) {
+                File file = new File(tmp.getRoot(), "index-" + minor + "-" + mask + ".aswf");
+                try (AswfWriter.WriterSession writer = AswfWriter.openRawHeader(file.getPath(),
+                        "{\"kind\":\"export\",\"source\":\"native\"}", 2, minor, mask, 0, null)) {
+                    writer.write(new long[]{11, 12}, 1000000);
+                    writer.complete();
+                }
+                byte[] original = Files.readAllBytes(file.toPath());
+                assertEquals("not a live ASWF file",
+                        assertThrows(IOException.class, () -> AswfWriter.resume(file.getPath())).getMessage());
+                assertEquals("not a supported live ASWF file",
+                        assertThrows(IOException.class, () -> AswfWriter.recover(file.getPath())).getMessage());
+                try (AswfReader reader = AswfReader.open(file.getPath())) {
+                    assertTrue(reader.isComplete());
+                    assertEquals(1, reader.rowCount());
+                    assertArrayEquals(new long[]{11, 12}, reader.readRow(0).counts);
+                }
+                assertArrayEquals(original, Files.readAllBytes(file.toPath()));
+            }
+        }
+    }
+
     @Test public void writerReaderFailureAndRecoveryTailBranches() throws Throwable {
         JSONObject metadata = new JSONObject("{\"kind\":\"export\",\"source\":\"native\"}");
+        String root = tmp.getRoot().toPath().toAbsolutePath().getRoot().toString();
+        assertEquals("parent directory does not exist",
+                assertThrows(IOException.class, () -> AswfWriter.open(root, 2)).getMessage());
         File nonempty = new File(tmp.getRoot(), "nonempty.bin");
         Files.write(nonempty.toPath(), new byte[]{1, 2, 3});
         try (FileChannel input = FileChannel.open(nonempty.toPath(), StandardOpenOption.READ);
@@ -618,6 +1101,13 @@ public class CodecGapTest {
         }
         File positioned = new File(tmp.getRoot(), "positioned.bin");
         assertTrue(positioned.createNewFile());
+        try (FileChannel input = FileChannel.open(positioned.toPath(), StandardOpenOption.READ);
+             FileChannel output = FileChannel.open(nonempty.toPath(), StandardOpenOption.WRITE)) {
+            assertThrows(IOException.class, () -> AswfWriter.createDocument(input, output, metadata, 2, null));
+            assertTrue(input.isOpen() && output.isOpen());
+            assertEquals(0, output.position());
+            assertArrayEquals(new byte[]{1, 2, 3}, Files.readAllBytes(nonempty.toPath()));
+        }
         try (FileChannel input = FileChannel.open(positioned.toPath(), StandardOpenOption.READ);
              FileChannel output = FileChannel.open(positioned.toPath(), StandardOpenOption.WRITE)) {
             output.position(1);

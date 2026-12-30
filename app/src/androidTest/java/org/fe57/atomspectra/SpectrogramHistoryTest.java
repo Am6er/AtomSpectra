@@ -372,6 +372,64 @@ public class SpectrogramHistoryTest {
         } finally { assertTrue(file.delete()); }
     }
 
+    @Test public void overviewFlushFailureDropsOnlyTemporarySummaryAndAllowsRetry() throws Exception {
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        try {
+            Context local = new android.content.ContextWrapper(app) {
+                @Override public File getCacheDir() { return sandbox.getRoot(); }
+            };
+            SpectrogramOverview.clear(local);
+            Class<?> type = Class.forName(SpectrogramOverview.class.getName() + "$Cache");
+            java.lang.reflect.Constructor<?> create = type.getDeclaredConstructor(
+                    Context.class, String.class, long.class);
+            java.lang.reflect.Method publish = type.getDeclaredMethod("publish");
+            java.lang.reflect.Field out = type.getDeclaredField("out");
+            java.lang.reflect.Field tmp = type.getDeclaredField("tmp");
+            java.lang.reflect.Field target = type.getDeclaredField("target");
+            for (java.lang.reflect.AccessibleObject member : new java.lang.reflect.AccessibleObject[]{
+                    create, publish, out, tmp, target}) member.setAccessible(true);
+            File summary;
+            String key = "test/generation-1";
+            try (java.io.Closeable cache = (java.io.Closeable) create.newInstance(local, key, 0L)) {
+                summary = (File) target.get(cache);
+                File staging = (File) tmp.get(cache);
+                assertTrue(staging.isFile());
+                byte[] previous = {4, 2};
+                try (java.io.FileOutputStream saved = new java.io.FileOutputStream(summary)) {
+                    saved.write(previous);
+                }
+                // Force the last flush to fail after the previous summary was published.
+                java.io.DataOutputStream stream = (java.io.DataOutputStream) out.get(cache);
+                out.set(cache, new java.io.DataOutputStream(stream) {
+                    @Override public void flush() throws java.io.IOException {
+                        throw new java.io.IOException("summary storage unavailable");
+                    }
+                });
+                assertEquals(Boolean.FALSE, publish.invoke(cache));
+                assertNull(out.get(cache));
+                assertFalse(staging.exists());
+                try (java.io.FileInputStream input = new java.io.FileInputStream(summary)) {
+                    assertEquals(4, input.read());
+                    assertEquals(2, input.read());
+                    assertEquals(-1, input.read());
+                }
+            }
+            try (java.io.Closeable retry = (java.io.Closeable) create.newInstance(local, key, 0L)) {
+                assertEquals(Boolean.TRUE, publish.invoke(retry));
+                try (java.io.DataInputStream input = new java.io.DataInputStream(
+                        new java.io.FileInputStream(summary))) {
+                    assertEquals(key, input.readUTF());
+                    assertEquals(0, input.readLong());
+                    input.readLong(); // CRC
+                    assertEquals(-1, input.read());
+                }
+            }
+        } finally {
+            sandbox.delete();
+        }
+    }
+
     @Test public void unavailableAndInvalidatedOverviewCacheNeverDropsOrRepeatsARecord() throws Exception {
         org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
         sandbox.create();

@@ -2374,6 +2374,53 @@ public class SpectrogramNavigationTest {
         }
     }
 
+    @Test public void groupedPageStartSkipsEmptyPartsAndAlignsToTheContainingRecording() throws Exception {
+        model.clear();
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        java.lang.reflect.Method start = SpectrogramNavigator.class.getDeclaredMethod(
+                "pageStart", long.class, int.class);
+        java.lang.reflect.Method size = SpectrogramNavigator.class.getDeclaredMethod("windowSize", int.class);
+        start.setAccessible(true);
+        size.setAccessible(true);
+        try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(a);
+                plot.layout(0, 0, 700, 500);
+                SpectrogramNavigator nav = new SpectrogramNavigator(a, plot, () -> fail("no I/O while planning"));
+                try {
+                    SpectrogramArchive archive = new SpectrogramArchive();
+                    state.onNewRecording(archive.id);
+                    state.fitTime = false;
+                    model.replace(new AtomSpectraSpectrogramData(), archive, 0);
+                    nav.bind(model.takeSnapshot());
+                    // The planner is total even before the first publication.
+                    assertEquals(0L, start.invoke(nav, 500L, 8));
+                    File dir = app.getCacheDir();
+                    archive.append(new SpectrogramArchive.Part(new File(dir, "empty"), "A", 2, 0));
+                    archive.append(new SpectrogramArchive.Part(new File(dir, "first"), "A", 2, 13));
+                    archive.append(new SpectrogramArchive.Part(new File(dir, "pause"), "A", 2, 0));
+                    archive.append(new SpectrogramArchive.Part(new File(dir, "second"), "A", 2, 1000000));
+                    long half = (int) size.invoke(nav, 8) / 2;
+                    assertEquals(0L, start.invoke(nav, half, 8));
+                    assertEquals(8L, start.invoke(nav, half + 12, 8));
+                    assertEquals(13L, start.invoke(nav, half + 13, 8));
+                    assertEquals(13L, start.invoke(nav, half + 20, 8));
+                    assertEquals(21L, start.invoke(nav, half + 21, 8));
+                    assertEquals(1000013L, archive.total);
+                    assertFalse(state.fitTime);
+                    assertNull(plot.getSnapshot());
+                } catch (ReflectiveOperationException e) {
+                    throw new AssertionError(e);
+                } finally {
+                    nav.close();
+                }
+            });
+        } finally {
+            model.clear();
+            state.onNewRecording("");
+        }
+    }
+
     @Test public void navigationWaitsForFirstRenderablePageAndIgnoresTouchesOnEmptyScreen() {
         model.clear();
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;

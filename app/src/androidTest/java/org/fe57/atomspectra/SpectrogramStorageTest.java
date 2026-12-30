@@ -998,6 +998,29 @@ public class SpectrogramStorageTest {
     }
 
     @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void refusedPlaceholderDeletionReleasesLockAndRetriesExactlyOnce() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        String base = "Run" + System.nanoTime() + "RetryDelete";
+        Uri target = SpectrogramStorage.createTarget(app, tree.toString(), base + ".aswf");
+        DocumentFile placeholder = DocumentFile.fromSingleUri(app, target);
+        DocumentFile witness = DocumentFile.fromSingleUri(app,
+                android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, base + ".txt"));
+        try {
+            assertFalse(witness.exists());
+            SpectrogramStorage.discardEmpty(app, target);
+            assertTrue(witness.exists());
+            assertTrue(placeholder.exists());
+            assertEquals(0, placeholder.length());
+            SpectrogramStorage.discardEmpty(app, target);
+            assertFalse(placeholder.exists());
+            assertTrue(witness.exists());
+        } finally {
+            if (placeholder.exists()) placeholder.delete();
+            if (witness.exists()) assertTrue(witness.delete());
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
     @Test public void cleanupOpensProviderReadersBeforeTakingExclusiveLock() throws Exception {
         Uri tree = SpectrogramTestDocuments.grant(app);
         Uri target = SpectrogramStorage.createTarget(app, tree.toString(),

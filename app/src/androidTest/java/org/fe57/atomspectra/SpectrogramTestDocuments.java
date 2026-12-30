@@ -320,6 +320,14 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
     }
 
     @Override public void deleteDocument(String id) throws FileNotFoundException {
+        if (id.matches("Run[0-9]+RetryDelete[.]aswf")) {
+            try {
+                if (file(id.replace(".aswf", ".txt")).createNewFile())
+                    throw new FileNotFoundException("First deletion refused");
+            } catch (IOException e) {
+                throw new FileNotFoundException(e.toString());
+            }
+        }
         if (!isChildDocument("fixtures", id) || !file(id).delete()) throw new FileNotFoundException(id);
     }
 }

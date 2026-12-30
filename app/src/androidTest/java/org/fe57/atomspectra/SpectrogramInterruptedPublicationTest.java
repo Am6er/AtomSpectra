@@ -341,6 +341,81 @@ public class SpectrogramInterruptedPublicationTest {
         }
     }
 
+    @Test public void reservationReplacedFilledOrRemovedBeforeStatNeverConsumesTheStage() throws Exception {
+        // Stop exactly between O_EXCL and lstat without racing a second thread.
+        // Only the path lookup is intercepted. Both stat calls and the files are real.
+        java.lang.reflect.Method publish = SpectrogramCatalog.class.getDeclaredMethod(
+                "publish", File.class, File.class);
+        publish.setAccessible(true);
+        File staged = sandbox.newFile("original.aswf.recovering");
+        byte[] source = {7, 8, 9}, other = {42};
+        write(staged, source);
+        for (String action : Arrays.asList("move", "fill", "remove")) {
+            File path = new File(sandbox.getRoot(), action + ".aswf");
+            File backup = new File(sandbox.getRoot(), action + ".old");
+            File target = new File(path.getPath()) {
+                boolean changed;
+                @Override public String getPath() {
+                    if (!changed && path.isFile()) {
+                        changed = true;
+                        assertEquals(0, path.length());
+                        if ("move".equals(action)) assertTrue(path.renameTo(backup));
+                        if ("remove".equals(action)) assertTrue(path.delete());
+                        else try { write(path, other); }
+                        catch (IOException e) { throw new AssertionError(e); }
+                    }
+                    return super.getPath();
+                }
+            };
+            if ("remove".equals(action)) {
+                Throwable cause = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                        () -> publish.invoke(null, staged, target)).getCause();
+                assertTrue(cause instanceof IOException);
+                assertEquals("Cannot check recovery reservation", cause.getMessage());
+                assertTrue(cause.getCause() instanceof android.system.ErrnoException);
+                assertFalse(path.exists());
+            } else {
+                assertEquals(Boolean.FALSE, publish.invoke(null, staged, target));
+                assertArrayEquals(other, bytes(path));
+                if ("move".equals(action)) assertArrayEquals(new byte[0], bytes(backup));
+            }
+            assertArrayEquals(source, bytes(staged));
+        }
+        File retry = new File(sandbox.getRoot(), "retry.aswf");
+        assertEquals(Boolean.TRUE, publish.invoke(null, staged, retry));
+        assertFalse(staged.exists());
+        assertArrayEquals(source, bytes(retry));
+    }
+
+    @Test public void renameFailureCannotDiscardReplacedOrFilledReservation() throws Exception {
+        java.lang.reflect.Method publish = SpectrogramCatalog.class.getDeclaredMethod(
+                "publish", File.class, File.class);
+        publish.setAccessible(true);
+        for (boolean move : new boolean[]{true, false}) {
+            File target = new File(sandbox.getRoot(), "target-" + move);
+            File backup = new File(sandbox.getRoot(), "backup-" + move);
+            File staged = new File(sandbox.getRoot(), "stage-" + move) {
+                @Override public boolean renameTo(File destination) {
+                    assertEquals(target, destination);
+                    assertTrue(target.isFile());
+                    assertEquals(0, target.length());
+                    if (move) assertTrue(target.renameTo(backup));
+                    try { write(target, new byte[]{31}); }
+                    catch (IOException e) { throw new AssertionError(e); }
+                    return false;
+                }
+            };
+            write(staged, new byte[]{1, 2});
+            Throwable failure = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                    () -> publish.invoke(null, staged, target)).getCause();
+            assertTrue(failure instanceof IOException);
+            assertEquals("Cannot publish recovered ASWF", failure.getMessage());
+            assertArrayEquals(new byte[]{31}, bytes(target));
+            assertArrayEquals(new byte[]{1, 2}, bytes(staged));
+            if (move) assertArrayEquals(new byte[0], bytes(backup));
+        }
+    }
+
     @Test public void failedRenameThenLostStageRestoresOriginalOrderAtRestart() throws Exception {
         Set<String> accounts = Collections.synchronizedSet(new HashSet<>());
         Context isolated = isolatedContext("lost-stage-" + UUID.randomUUID() + "-", accounts);

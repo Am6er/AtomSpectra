@@ -362,6 +362,66 @@ public class SpectrogramDirectTest {
         assertCompleteSingleRow(live);
     }
 
+    @Test public void lostDescriptorFailsSharedReadsAndReleasesWriterForRetry() throws Exception {
+        workingFolder(false);
+        Session session = new Session();
+        File file = session.start();
+        session.recorder.boundary(false, true);
+        session.expect("closed");
+        Uri uri = Uri.fromFile(file);
+        byte[] before = bytes(file);
+        SpectrogramDirect owner = SpectrogramDirect.acquire(app, file, uri, false);
+        try (SpectrogramDirect writer = owner;
+             aswf8.AswfReader reader = SpectrogramDirect.read(file, false, false)) {
+            assertSame(writer, SpectrogramDirect.active(uri));
+            assertNull(SpectrogramDirect.active(Uri.fromFile(new File(folder, "elsewhere.aswf"))));
+            assertTrue(writer.available() > 0);
+            assertEquals(1, reader.rowCount());
+            // Invalidate only the shared input. Neither failed read may take
+            // ownership of the live writer or leave an extra reader behind.
+            writer.input.close();
+            IOException read = assertThrows(IOException.class, () -> reader.readRow(0));
+            assertTrue(read.toString(), read.getCause() instanceof android.system.ErrnoException);
+            IOException open = assertThrows(IOException.class, () -> SpectrogramDirect.read(file, false, false));
+            assertTrue(open.toString(), open.getCause() instanceof android.system.ErrnoException);
+            assertDirectAcquireBusy(file, uri);
+        }
+        owner.close();
+        IOException space = assertThrows(IOException.class, owner::available);
+        assertTrue(space.toString(), space.getCause() instanceof android.system.ErrnoException);
+        assertNull(SpectrogramDirect.active(uri));
+        try (SpectrogramDirect retry = SpectrogramDirect.acquire(app, file, uri, false)) {
+            assertDirectCompleteSingleRow(file);
+        }
+        assertArrayEquals(before, bytes(file));
+    }
+
+    @Test public void sharedReadersDeferReopenAndRejectForeignResumeIdentity() throws Exception {
+        workingFolder(true);
+        Session session = new Session();
+        File file = session.start();
+        session.recorder.boundary(false, true);
+        session.expect("closed");
+        Uri uri = Uri.fromFile(file);
+        byte[] before = bytes(file);
+        List<File> series = java.util.Collections.singletonList(file);
+        assertFalse(SpectrogramStorage.canResume(app, series, "foreign-device"));
+        assertTrue(SpectrogramStorage.canResume(app, series, "direct-test-device"));
+        try (SpectrogramDirect owner = SpectrogramDirect.acquire(app, file, uri, false);
+             aswf8.AswfReader first = SpectrogramDirect.read(file, false, false);
+             aswf8.AswfReader second = SpectrogramDirect.read(file, false, false)) {
+            owner.close();
+            first.close();
+            assertNull(SpectrogramDirect.active(uri));
+            assertEquals("ASWF busy", assertThrows(IOException.class,
+                    () -> SpectrogramDirect.read(file, true, false)).getMessage());
+            assertDirectAcquireBusy(file, uri);
+            assertArrayEquals(new long[]{5, 0, 0, 0}, second.readRow(0).counts);
+        }
+        assertTrue(SpectrogramStorage.canResume(app, series, "direct-test-device"));
+        assertArrayEquals(before, bytes(file));
+    }
+
     @Test public void independentReadReservationsBlockWriterUntilLastRelease() throws Exception {
         workingFolder(false);
         Session session = new Session();
