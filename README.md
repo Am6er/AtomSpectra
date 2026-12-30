@@ -31,7 +31,7 @@ APKs are on the [Releases page](https://github.com/Am6er/AtomSpectra/releases).
 </p>
 <p>
   <img src="app-screenshots/Screenshot_20261220-221456.png" width="24%" alt="Search mode">
-  <img src="app-screenshots/Screenshot_20261220-215223.png" width="24%" alt="Spectrogram">
-  <img src="app-screenshots/Screenshot_20261220-215535.png" width="24%" alt="Spectrogram with spectrum preview">
+  <img src="app-screenshots/Screenshot_20261230-205250.png" width="24%" alt="Spectrogram">
+  <img src="app-screenshots/Screenshot_20261230-204559.png" width="24%" alt="Spectrogram with spectrum preview">
   <img src="app-screenshots/Screenshot_20261220-215843.png" width="24%" alt="Count rate map">
 </p>
