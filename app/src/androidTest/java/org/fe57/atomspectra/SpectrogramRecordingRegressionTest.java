@@ -414,6 +414,168 @@ public class SpectrogramRecordingRegressionTest {
         }
     }
 
+    @Test public void repeatedPauseKeepsJoinWhilePlainBoundaryDropsPausedTail() throws Exception {
+        frame(sample(10, 20, 10, TIME));
+        await("opened");
+        frame(sample(13, 25, 12, TIME + 2000));
+        await("updated");
+        recorder.boundary(false, true);
+        await("closed");
+        // A repeated pause with no queued frame must not erase the join selected by the first pause.
+        recorder.boundary(false, true);
+        frame(sample(20, 30, 20, TIME + 10000));
+        await("opened");
+        frame(sample(24, 37, 22, TIME + 12000));
+        await("updated");
+        recorder.boundary(false, true);
+        await("closed");
+        List<SpectrogramArchive.Part> joined = parts();
+        assertEquals(2, joined.size());
+        assertEquals(2, data.archive().total);
+        assertEquals(2, data.archive().range(0, 1).ranges.size());
+        row(joined.get(0).file, 0, new long[]{3, 5, 0, 0}, 2000000, TIME + 2000);
+        row(joined.get(1).file, 0, new long[]{4, 7, 0, 0}, 2000000, TIME + 12000);
+
+        // A non-pause boundary must discard the stale pause tail.
+        recorder.boundary(false);
+        frame(sample(30, 40, 30, TIME + 20000));
+        await("opened");
+        frame(sample(34, 47, 32, TIME + 22000));
+        await("updated");
+        stop();
+        assertNull(failure);
+        List<SpectrogramArchive.Part> fresh = parts();
+        assertEquals(1, fresh.size());
+        assertNotEquals(joined.get(1).file, fresh.get(0).file);
+        assertEquals(1, data.archive().total);
+        row(fresh.get(0).file, 0, new long[]{4, 7, 0, 0}, 2000000, TIME + 22000);
+    }
+
+    private void assertInvalidFrameLeavesPriorPrefixIntact(Spectrum invalid) throws Exception {
+        frame(sample(10, 20, 10, TIME));
+        await("opened");
+        frame(sample(13, 25, 12, TIME + 2000));
+        await("updated");
+        frame(sample(14, 26, 13, TIME + 3000));
+        frame(invalid);
+        await("failed");
+        assertTrue(failure instanceof IOException);
+        stop();
+        List<SpectrogramArchive.Part> recorded = parts();
+        assertEquals(1, recorded.size());
+        File file = recorded.get(0).file;
+        row(file, 0, new long[]{3, 5, 0, 0}, 2000000, TIME + 2000);
+        row(file, 1, new long[]{1, 1, 0, 0}, 1000000, TIME + 3000);
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+            assertTrue(reader.isComplete());
+            assertEquals(4, reader.channels());
+            assertEquals(2, reader.rowCount());
+        }
+        data.clear();
+        events.clear();
+        confirmations.clear();
+        failure = null;
+        recorder = newRecorder();
+    }
+
+    @Test public void invalidFrameBoundsAndIntervalsPreservePriorPrefix() throws Exception {
+        recorder.frame(sample(700, 700, 1, TIME - 2000), "test-detector", 0, false,
+                null, 0, null, SensitivityProfile.NANO8);
+        recorder.frame(sample(700, 700, 1, TIME - 2000), "test-detector", -2, false,
+                null, 0, null, SensitivityProfile.NANO8);
+        assertInvalidFrameLeavesPriorPrefixIntact(
+                sample(20, 30, 20, TIME + 10000).setSourceChannelCount(5));
+        assertInvalidFrameLeavesPriorPrefixIntact(
+                sample(20, 30, 20, TIME + 10000).setSpectrumTime(-1));
+        assertInvalidFrameLeavesPriorPrefixIntact(
+                sample(20, 30, 20, TIME + 10000).setSpectrumTime(Double.NaN));
+        assertInvalidFrameLeavesPriorPrefixIntact(
+                sample(20, 30, 20, TIME + 10000).setSpectrumTime(Long.MAX_VALUE / 1000000.0));
+        assertInvalidFrameLeavesPriorPrefixIntact(
+                sample(20, 30, 20, Long.MAX_VALUE / 10000 + 1));
+        assertInvalidFrameLeavesPriorPrefixIntact(
+                sample(20, 30, 20, Long.MIN_VALUE / 10000 - 1));
+    }
+
+    @Test public void discontinuitiesBoundPreviousPartsAndKeepChannelMetadata() throws Exception {
+        frame(sample(10, 20, 10, TIME));
+        await("opened");
+        frame(sample(13, 25, 12, TIME + 2000));
+        await("updated");
+
+        frame(sample(30, 40, 30, TIME + 20000).setDeviceInfo("replacement detector"));
+        await("opened");
+        frame(sample(34, 47, 32, TIME + 22000).setDeviceInfo("replacement detector"));
+        await("updated");
+
+        Spectrum recalibrated = sample(50, 60, 50, TIME + 40000).setDeviceInfo("replacement detector");
+        double[] coefficients = recalibrated.getSpectrumCalibration().getCoeffArray();
+        coefficients[0] += 0.125;
+        recalibrated.getSpectrumCalibration().Calculate(coefficients);
+        frame(recalibrated);
+        await("opened");
+        Spectrum recalibratedNext = sample(54, 67, 52, TIME + 42000).setDeviceInfo("replacement detector");
+        double[] nextCoefficients = recalibratedNext.getSpectrumCalibration().getCoeffArray();
+        nextCoefficients[0] += 0.125;
+        recalibratedNext.getSpectrumCalibration().Calculate(nextCoefficients);
+        frame(recalibratedNext);
+        await("updated");
+
+        frame(new Spectrum(6).setSpectrum(new long[]{70, 80, 0, 0, 0, 0})
+                .setSpectrumTime(70).setSpectrumDate(TIME + 60000).setDeviceInfo("replacement detector"));
+        await("opened");
+        frame(new Spectrum(6).setSpectrum(new long[]{74, 87, 0, 0, 0, 0})
+                .setSpectrumTime(72).setSpectrumDate(TIME + 62000).setDeviceInfo("replacement detector"));
+        await("updated");
+
+        frame(new Spectrum(6).setSpectrum(new long[]{90, 90, 0, 0, 0, 0})
+                .setSpectrumTime(71).setSpectrumDate(TIME + 80000).setDeviceInfo("replacement detector"));
+        await("opened");
+        frame(new Spectrum(6).setSpectrum(new long[]{94, 97, 0, 0, 0, 0})
+                .setSpectrumTime(73).setSpectrumDate(TIME + 82000).setDeviceInfo("replacement detector"));
+        await("updated");
+        stop();
+        assertNull(failure);
+        List<SpectrogramArchive.Part> recorded = parts();
+        assertEquals(5, recorded.size());
+        row(recorded.get(0).file, 0, new long[]{3, 5, 0, 0}, 2000000, TIME + 2000);
+        row(recorded.get(1).file, 0, new long[]{4, 7, 0, 0}, 2000000, TIME + 22000);
+        row(recorded.get(2).file, 0, new long[]{4, 7, 0, 0}, 2000000, TIME + 42000);
+        row(recorded.get(3).file, 0, new long[]{4, 7, 0, 0, 0, 0}, 2000000, TIME + 62000);
+        row(recorded.get(4).file, 0, new long[]{4, 7, 0, 0, 0, 0}, 2000000, TIME + 82000);
+        for (int i = 0; i < recorded.size(); i++) {
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(recorded.get(i).file.getPath())) {
+                assertTrue(reader.isComplete());
+                assertEquals(i == 3 || i == 4 ? 6 : 4, reader.channels());
+                assertEquals(i > 0, reader.metadata().getJSONObject("original").getBoolean("gap_before"));
+            }
+        }
+    }
+
+    @Test public void diskExhaustionDuringAppendKeepsCompletedPrefixReadable() throws Exception {
+        frame(sample(10, 20, 10, TIME));
+        await("opened");
+        frame(sample(13, 25, 12, TIME + 2000));
+        await("updated");
+        File file = parts().get(0).file;
+        full.set(true);
+        frame(sample(17, 26, 14, TIME + 4000));
+        await("failed");
+        assertTrue(failure instanceof IOException);
+        stop();
+        List<SpectrogramArchive.Part> recorded = parts();
+        assertEquals(1, recorded.size());
+        assertEquals(file, recorded.get(0).file);
+        row(file, 0, new long[]{3, 5, 0, 0}, 2000000, TIME + 2000);
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+            assertTrue(reader.isComplete());
+            assertEquals(4, reader.channels());
+            assertEquals(1, reader.rowCount());
+            assertArrayEquals(new double[]{10, 20, 0, 0}, reader.baseline(), 0);
+        }
+        assertFalse("Duplicate failure", events.contains("failed"));
+    }
+
     private void ageClock(String field, long millis) throws Exception {
         java.lang.reflect.Field clock = SpectrogramRecorder.class.getDeclaredField(field);
         clock.setAccessible(true);
@@ -633,6 +795,19 @@ public class SpectrogramRecordingRegressionTest {
     }
 
     private File mismatchedRecording(int initialSequence, double[] inline) throws Exception {
+        return identityRecording(1, initialSequence, inline);
+    }
+
+    private File identityRecording(int session, int initialSequence, double[] inline) throws Exception {
+        return identityRecording(session, initialSequence, inline, false);
+    }
+
+    private File identityRecording(int session, int initialSequence, double[] inline, boolean single) throws Exception {
+        return identityRecording(session, initialSequence, inline, single, true);
+    }
+
+    private File identityRecording(int session, int initialSequence, double[] inline, boolean single,
+                                   boolean complete) throws Exception {
         Spectrum template = sample(10, 20, 10, TIME);
         JSONArray calibration = new JSONArray();
         for (double value : template.getSpectrumCalibration().getCoeffArray()) calibration.put(value);
@@ -648,14 +823,172 @@ public class SpectrogramRecordingRegressionTest {
         File file = SpectrogramStorage.newRecording(app, "identity", TIME);
         try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(
                 file.getPath(), metadata, 4, new long[]{10, 20, 0, 0})) {
-            writer.write(aswf8.Spectrum.of((TIME + 2000) * 10000L, 2000000L, 1, initialSequence,
+            writer.write(aswf8.Spectrum.of((TIME + 2000) * 10000L, 2000000L, session, initialSequence,
                     inline == null ? 0 : 255, new long[]{3, 5, 0, 0}, inline, null));
-            writer.write(aswf8.Spectrum.of((TIME + 3000) * 10000L, 1000000L, 1, initialSequence + 1, 0,
-                    new long[]{1, 1, 0, 0}, null, null));
-            writer.complete();
+            if (!single)
+                writer.write(aswf8.Spectrum.of((TIME + 3000) * 10000L, 1000000L, session, initialSequence + 1, 0,
+                        new long[]{1, 1, 0, 0}, null, null));
+            if (complete) writer.complete();
         }
         SpectrogramCatalog.register(app, file, java.util.UUID.randomUUID().toString());
         return file;
+    }
+
+    @Test public void recoveryRejectsStageReplacedBetweenValidationAndWriterOpen() throws Exception {
+        stop();
+        checkRecoverySwap(1, 1, true);
+        checkRecoverySwap(2, 0, false);
+        checkRecoverySwap(1, 7, false);
+    }
+
+    @Test public void recoveryRechecksTheClosedCopyBeforeReturningIt() throws Exception {
+        stop();
+        checkRecoverySwap(1, 0, false, true, false);
+        checkRecoverySwap(1, 1, true, true, true);
+        checkRecoverySwap(2, 0, false, true, true);
+        checkRecoverySwap(1, 7, false, true, true);
+    }
+
+    private void checkRecoverySwap(int session, int sequence, boolean single) throws Exception {
+        checkRecoverySwap(session, sequence, single, false, true);
+    }
+
+    private void checkRecoverySwap(int session, int sequence, boolean single,
+                                   boolean afterClose, boolean complete) throws Exception {
+        File original = identityRecording(1, 0, null);
+        File alternate = identityRecording(session, sequence, null, single, complete);
+        android.content.SharedPreferences origins = app.getSharedPreferences("aswf-native", 0);
+        String originalSeries = SpectrogramCatalog.id(app, original);
+        String otherSeries = SpectrogramCatalog.id(app, alternate);
+        Map<String, ?> before = origins.getAll();
+        byte[] bytes = Files.readAllBytes(original.toPath());
+        File[] swapped = {null};
+        try {
+            SpectrogramRecovery.Info changed = SpectrogramRecovery.inspect(alternate);
+            // Change exactly one field, leaving the other checks satisfied.
+            assertEquals(complete, changed.complete);
+            assertEquals(1, (changed.complete ? 0 : 1) + (changed.visibleRows == 2 ? 0 : 1)
+                    + (changed.session == 1 ? 0 : 1) + (changed.sequence == 1 ? 0 : 1));
+            Spectrum current = new Spectrum(sample(14, 26, 13, TIME + 3000)) {
+                @Override public double getSpectrumTime() {
+                    // matches() has read all rows and still holds the original descriptor.
+                    if (swapped[0] == null) {
+                        java.util.Set<String> added = new java.util.HashSet<>(origins.getAll().keySet());
+                        added.removeAll(before.keySet());
+                        assertEquals(1, added.size());
+                        File stage = new File(original.getParentFile(),
+                                added.iterator().next() + SpectrogramCatalog.STAGING);
+                        assertTrue(stage.isFile());
+                        if (!afterClose) assertTrue(alternate.renameTo(stage));
+                        swapped[0] = stage;
+                    }
+                    return super.getSpectrumTime();
+                }
+            };
+            // The final inspect resolves the path via the direct journal after closing
+            // the writer. Replace only this test's stage at that lookup, on this thread.
+            Thread owner = Thread.currentThread();
+            java.lang.reflect.Field field = SpectrogramDirect.class.getDeclaredField("application");
+            field.setAccessible(true);
+            Object previous = field.get(null);
+            AtomicBoolean replaced = new AtomicBoolean();
+            android.app.Application observer = new android.app.Application() {
+                { attachBaseContext(app); }
+                @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+                    if (Thread.currentThread() == owner && "aswf-direct".equals(name)
+                            && swapped[0] != null && replaced.compareAndSet(false, true)) {
+                        try (aswf8.AswfReader reader = aswf8.AswfReader.open(swapped[0].getPath())) {
+                            assertTrue(reader.isComplete());
+                            assertEquals(2, reader.rowCount());
+                        } catch (IOException e) {
+                            throw new AssertionError(e);
+                        }
+                        assertTrue(alternate.renameTo(swapped[0]));
+                    }
+                    return app.getSharedPreferences(name, mode);
+                }
+            };
+            IOException failure;
+            try {
+                if (afterClose) field.set(null, observer);
+                failure = assertThrows(IOException.class, () ->
+                        SpectrogramRecovery.recoverCopy(app, original, "test-detector", current));
+            } finally {
+                if (afterClose) field.set(null, previous);
+            }
+            assertEquals(afterClose, replaced.get());
+            assertEquals(afterClose ? "Recovered copy does not match" : "Recovery identity mismatch",
+                    failure.getMessage());
+            assertNotNull(swapped[0]);
+            assertFalse(swapped[0].exists());
+            assertEquals(before, origins.getAll());
+            assertArrayEquals(bytes, Files.readAllBytes(original.toPath()));
+            assertEquals(originalSeries, SpectrogramCatalog.id(app, original));
+        } finally {
+            if (swapped[0] != null) SpectrogramStorage.abandonRecovery(app, swapped[0]);
+            assertTrue(app.getSharedPreferences("aswf-series", 0).edit()
+                    .remove(originalSeries).remove(otherSeries).commit());
+            assertTrue(origins.edit().remove(original.getName()).remove(alternate.getName()).commit());
+            Files.deleteIfExists(original.toPath());
+            Files.deleteIfExists(alternate.toPath());
+        }
+    }
+
+    @Test public void publishedResumeCopyWithForeignSessionCannotAcceptNewRows() throws Exception {
+        replaceStageAtPublication(2, 0);
+    }
+
+    @Test public void publishedResumeCopyWithShiftedSequenceCannotAcceptNewRows() throws Exception {
+        replaceStageAtPublication(1, 7);
+    }
+
+    private void replaceStageAtPublication(int session, int sequence) throws Exception {
+        stop();
+        File original = identityRecording(1, 0, null);
+        File alternate = identityRecording(session, sequence, null);
+        String series = SpectrogramCatalog.id(app, original);
+        byte[] before = Files.readAllBytes(original.toPath());
+        byte[] changed = Files.readAllBytes(alternate.toPath());
+        AtomicBoolean replaced = new AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<File> target = new java.util.concurrent.atomic.AtomicReference<>();
+        try {
+            Context racing = SpectrogramPublicationRetryTest.onCommit(app, "aswf-series", () -> {
+                // The catalog points at the reserved name before the verified stage is renamed.
+                File copy = SpectrogramCatalog.files(app, series).get(0);
+                File staged = new File(copy.getPath() + SpectrogramCatalog.STAGING);
+                if (!copy.equals(original) && staged.isFile() && replaced.compareAndSet(false, true)) {
+                    target.set(copy);
+                    Files.write(staged.toPath(), changed, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+                }
+                return true;
+            });
+            recorder = newRecorder(racing);
+            recorder.requestResume(original);
+            frame(sample(14, 26, 13, TIME + 3000));
+            assertEquals("closed", events.poll(10, TimeUnit.SECONDS));
+            await("failed");
+            stop();
+            assertTrue(replaced.get());
+            assertEquals("Unexpected recording identity", failure.getMessage());
+            assertNull(data.archive());
+            assertTrue(confirmations.isEmpty());
+            assertArrayEquals(before, Files.readAllBytes(original.toPath()));
+            try (aswf8.AswfReader reader = aswf8.AswfReader.openLive(target.get().getPath())) {
+                assertEquals(2, reader.rowCount());
+                assertEquals(session, reader.readRow(1).session);
+                assertEquals(sequence + 1, reader.readRow(1).sequence);
+                assertArrayEquals(new long[]{1, 1, 0, 0}, reader.readRow(1).counts);
+            }
+        } finally {
+            if (recorder != null) stop();
+            for (File file : new File[]{original, alternate, target.get()}) {
+                if (file == null) continue;
+                String id = SpectrogramCatalog.id(app, file);
+                if (id != null) assertTrue(app.getSharedPreferences("aswf-series", 0).edit().remove(id).commit());
+                assertTrue(app.getSharedPreferences("aswf-native", 0).edit().remove(file.getName()).commit());
+                Files.deleteIfExists(file.toPath());
+            }
+        }
     }
 
     @Test public void resumeRejectsAReplacementWithTheSameTotalsButDifferentRowCount() throws Exception {
@@ -1195,5 +1528,73 @@ public class SpectrogramRecordingRegressionTest {
         } finally {
             if (file.exists()) assertTrue("Could not delete " + file, file.delete());
         }
+    }
+
+    @Test public void failedCommandDrainsAcceptedTailAndLateCallbacksCannotReopenIt() throws Exception {
+        frame(sample(10, 20, 10, TIME));
+        await("opened");
+        File file = parts().get(0).file;
+        frame(sample(14, 27, 11, TIME + 1000));
+        recorder.commandFailed();
+        await("closed");
+        SpectrogramRecorder stopped = recorder;
+        stop();
+        assertNull(failure);
+        long bytes = file.length();
+        java.util.concurrent.atomic.AtomicInteger repeats = new java.util.concurrent.atomic.AtomicInteger();
+        stopped.suspended();
+        stopped.forgetPause();
+        stopped.requestResume(file);
+        stopped.frame(sample(18, 30, 13, TIME + 3000), "test-detector", 2, false,
+                null, 0, null, SensitivityProfile.NANO8);
+        stopped.shutdown(repeats::incrementAndGet);
+        assertEquals(0, repeats.get());
+        assertTrue(events.toString(), events.isEmpty());
+        assertEquals(bytes, file.length());
+        assertEquals(1, parts().size());
+        row(file, 0, new long[]{4, 7, 0, 0}, 1000000, TIME + 1000);
+    }
+
+    @Test public void suspensionBeforeFirstFrameAndDeviceSwitchKeepBothPhysicalTailsDistinct() throws Exception {
+        recorder.suspended();
+        frame(sample(10, 20, 10, TIME));
+        await("opened");
+        File first = parts().get(0).file;
+        frame(sample(12, 24, 11, TIME + 1000));
+        recorder.suspended();
+        recorder.frame(sample(40, 50, 20, TIME + 10000), "other", 2, false,
+                null, 0, null, SensitivityProfile.NANO8);
+        await("closed");
+        await("opened");
+        assertEquals(1, parts().size());
+        File second = parts().get(0).file;
+        assertNotEquals(first, second);
+        recorder.frame(sample(46, 51, 22, TIME + 12000), "other", 2, false,
+                null, 0, null, SensitivityProfile.NANO8);
+        await("updated");
+        stop();
+        assertNull(failure);
+        row(first, 0, new long[]{2, 4, 0, 0}, 1000000, TIME + 1000);
+        row(second, 0, new long[]{6, 1, 0, 0}, 2000000, TIME + 12000);
+        assertFalse(SpectrogramCatalog.files(app, data.getRecordingId()).contains(first));
+    }
+
+    @Test public void invalidInitialFrameDoesNotCreateAnArchiveAndResetAllowsNewRecording() throws Exception {
+        frame(sample(10, 20, Double.NaN, TIME));
+        await("failed");
+        assertEquals("Invalid device frame", failure.getMessage());
+        assertNull(data.archive());
+        assertTrue(confirmations.isEmpty());
+        failure = null;
+        recorder.boundary(true);
+        await("updated");
+        frame(sample(1, 2, 0, 0));
+        await("opened");
+        frame(sample(4, 3, 2, 2000));
+        await("updated");
+        stop();
+        assertNull(failure);
+        assertEquals(1, parts().size());
+        row(parts().get(0).file, 0, new long[]{3, 1, 0, 0}, 2000000, 2000);
     }
 }

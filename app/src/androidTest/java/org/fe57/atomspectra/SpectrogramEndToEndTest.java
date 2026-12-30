@@ -556,12 +556,16 @@ public class SpectrogramEndToEndTest {
             assertTrue(labels.toString(), labels.stream().anyMatch(value -> value.contains(pair)));
         });
         button(R.id.buttonExportSpectrum);
-        fields(1, inputs -> inputs.get(0).setText(".."));
-        label(R.string.spg_save);
-        fields(1, inputs -> {
-            assertNotNull(inputs.get(0).getError());
-            inputs.get(0).setText(prefix + ".txt");
-        });
+        for (String invalid : new String[]{".txt", ".", ".."}) {
+            fields(1, inputs -> inputs.get(0).setText(invalid));
+            label(R.string.spg_save);
+            fields(1, inputs -> {
+                assertEquals(invalid, inputs.get(0).getText().toString());
+                assertEquals(app.getString(R.string.spectrogram_spectrum_export_name_empty_error),
+                        String.valueOf(inputs.get(0).getError()));
+            });
+        }
+        fields(1, inputs -> inputs.get(0).setText(prefix + ".txt"));
         use("background checkbox", v -> v instanceof CheckBox, v -> {
             assertTrue(((CheckBox) v).isChecked());
             click(v);
@@ -1432,6 +1436,37 @@ public class SpectrogramEndToEndTest {
                 && plot().regionEdge(true, false) == 50 && plot().sliceFirst() == 20 && plot().sliceLast() == 32);
     }
 
+    @Test public void sliceAfterPinchReleaseInCollapsedPlotSurvivesRotation() throws Exception {
+        open("First");
+        waitFor("initial page", () -> state.fitTime && plot().probeY(32) > 0 && activity.hasWindowFocus());
+        screen.onActivity(a -> {
+            AtomSpectraSpectrogramView chart = plot();
+            int left = chart.getLeft(), top = chart.getTop(), right = chart.getRight(), bottom = chart.getBottom();
+            long down = SystemClock.uptimeMillis();
+            SpectrogramZoomTest.sendContacts(chart, down, 0, MotionEvent.ACTION_DOWN, 1);
+            SpectrogramZoomTest.sendContacts(chart, down, 1, MotionEvent.ACTION_POINTER_DOWN | (1 << 8), 2);
+            try {
+                chart.layout(left, top, right, top + 1);
+                SpectrogramZoomTest.sendContacts(chart, down, 2, MotionEvent.ACTION_POINTER_UP | (1 << 8), 2);
+            } finally {
+                chart.layout(left, top, right, bottom);
+            }
+            SpectrogramZoomTest.sendContacts(chart, down, 3, MotionEvent.ACTION_UP, 1);
+            assertTrue(state.fitTime);
+            assertFalse(state.fgSelected);
+        });
+        button(R.id.spgSelect);
+        waitFor("draw mode after resize", () -> plot().sliceArmed() && plot().probeY(32) > 0);
+        drawRows(32, 20, false);
+        waitFor("new selection", () -> state.fgSelected && plot().sliceFirst() == 20 && plot().sliceLast() == 32);
+        button(R.id.buttonPreviewToggle);
+        waitFor("preview of new selection", () -> state.previewVisible
+                && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        rotate();
+        waitFor("retained selection", () -> plot().sliceFirst() == 20 && plot().sliceLast() == 32
+                && state.previewVisible && activity.hasWindowFocus());
+    }
+
     @Test public void drawnSliceComparesToFixedBackgroundAndSurvivesRotation() throws Exception {
         open("First");
         select(true, "10:00:02", "10:00:07", 2, 6);
@@ -1450,6 +1485,75 @@ public class SpectrogramEndToEndTest {
         waitFor("both intervals", () -> plot().regionEdge(true, true) == 2 && plot().regionEdge(true, false) == 6
                 && plot().regionEdge(false, true) == 20 && plot().regionEdge(false, false) == 32
                 && ((AtomSpectraSpectrogramPreviewView) activity.findViewById(R.id.viewSpectrogramPreview)).canCombine());
+    }
+
+    @Test public void zeroArchiveEndOpensRowEditorAndAppliesAnInnerSelection() throws Exception {
+        writeRecording("EpochEnd", 0, 3, i -> -start - 3000L);
+        open("EpochEnd", 3);
+        use("signal options", v -> v.getId() == R.id.spgSelect, v -> assertTrue(v.performLongClick()));
+        label(R.string.spg_range);
+        fields(2, edits -> {
+            for (EditText field : edits) {
+                assertEquals(android.text.InputType.TYPE_CLASS_NUMBER,
+                        field.getInputType() & android.text.InputType.TYPE_MASK_CLASS);
+            }
+            edits.get(0).setText("2");
+            edits.get(1).setText("2");
+        });
+        label(R.string.water_apply);
+        waitFor("middle row selected", () -> plot().sliceFirst() == 1 && plot().sliceLast() == 1
+                && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        rotate();
+        waitFor("row restored", () -> plot().sliceFirst() == 1 && plot().sliceLast() == 1);
+    }
+
+    @Test public void clockSelectionCanCrossAnInteriorEpochTimestamp() throws Exception {
+        writeRecording("AcrossEpoch", 0, 3, i -> -start - 2000L);
+        open("AcrossEpoch", 3);
+        SpectrogramArchive archive = data.archive();
+        assertTrue(SpectrogramIntervals.hasOrderedTimes(archive));
+        select(false, SpectrogramTime.clock(-500), SpectrogramTime.clock(500), 1, 2);
+        assertEquals(1, SpectrogramIntervals.find(archive, -500, true));
+        assertEquals(2, SpectrogramIntervals.find(archive, 500, false));
+    }
+
+    @Test public void armedSignalSwitchesToBackgroundAndBackWithoutExtraIntervalAndOpensSelectedMenu() throws Exception {
+        open("First");
+        button(R.id.spgSelect);
+        waitFor("signal drawing armed", () -> activity.hasWindowFocus() && plot().sliceArmed()
+                && !plot().pickingBackground() && plot().probeY(32) > 0);
+        button(R.id.spgBackground);
+        waitFor("background drawing armed", () -> plot().sliceArmed() && plot().pickingBackground());
+        screen.onActivity(a -> {
+            assertFalse(state.fgSelected || state.bgSelected);
+            assertEquals(-1, plot().sliceFirst());
+            assertEquals(-1, plot().regionEdge(true, true));
+            assertFalse(plot().drawingSlice());
+        });
+        button(R.id.spgSelect);
+        waitFor("signal drawing armed again", () -> plot().sliceArmed() && !plot().pickingBackground());
+        screen.onActivity(a -> {
+            assertFalse(state.fgSelected || state.bgSelected);
+            assertEquals(-1, plot().sliceFirst());
+            assertEquals(-1, plot().regionEdge(true, true));
+        });
+        drawRows(32, 20, false);
+        waitFor("drawn signal", () -> activity.hasWindowFocus() && state.fgSelected && !state.bgSelected
+                && plot().sliceFirst() == 20 && plot().sliceLast() == 32 && !plot().sliceArmed());
+        button(R.id.spgBackground);
+        waitFor("background armed over drawn signal", () -> plot().sliceArmed() && plot().pickingBackground()
+                && state.fgSelected && !state.bgSelected && plot().sliceFirst() == 20 && plot().sliceLast() == 32);
+        button(R.id.spgSelect);
+        String selectedMenu = activity.getString(R.string.event_interval, activity.getString(R.string.spg_slice),
+                activity.getString(R.string.event_rows, 21L, 33L));
+        use("selected signal menu", v -> v instanceof TextView
+                && selectedMenu.contentEquals(((TextView) v).getText()), v -> {});
+        use("clear selected signal option", v -> v instanceof TextView
+                && activity.getString(R.string.spg_slice_clear).contentEquals(((TextView) v).getText()), v -> {});
+        label(android.R.string.cancel);
+        waitFor("signal selection preserved", () -> activity.hasWindowFocus() && state.fgSelected && !state.bgSelected
+                && plot().sliceFirst() == 20 && plot().sliceLast() == 32
+                && plot().regionEdge(true, true) == -1);
     }
 
     private void option(int id) {
@@ -4289,6 +4393,37 @@ public class SpectrogramEndToEndTest {
         assertEquals(ROWS, data.archive().total);
     }
 
+    @Test public void expandedBackgroundOnlyExportsTheOriginalIntervalOnce() throws Exception {
+        exportSingleExpandedSelection(true);
+    }
+
+    @Test public void expandedSignalOnlyExportsTheOriginalIntervalOnce() throws Exception {
+        exportSingleExpandedSelection(false);
+    }
+
+    private void exportSingleExpandedSelection(boolean background) throws Exception {
+        open("First");
+        select(background, "10:00:05", "10:00:15", 5, 14);
+        button(R.id.spvExpand);
+        String name = prefix + (background ? "ReferenceAlone" : "SignalAlone");
+        use("save expanded interval", v -> activity.getString(R.string.spg_save_title)
+                .contentEquals(String.valueOf(v.getContentDescription())) && v.isEnabled(), this::click);
+        fields(1, edits -> {
+            assertFalse(window().stream().anyMatch(v -> v instanceof CheckBox));
+            edits.get(0).setText(name);
+        });
+        label(R.string.spg_save);
+        waitOnWorker("single expanded export", () -> {
+            DocumentFile saved = folder.findFile(name + ".txt");
+            return saved != null && saved.length() > 0;
+        });
+        waitFor("export finished", () -> activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        assertFile(name, 5, 15);
+        assertNull(folder.findFile(name + "-bg.txt"));
+        assertEquals(background, state.bgSelected);
+        assertEquals(!background, state.fgSelected);
+    }
+
     @Test public void backgroundOnlyExportRejectsIllegalNamesThenSavesExactlyOnce() throws Exception {
         open("First");
         select(true, "10:00:05", "10:00:15", 5, 14);
@@ -4296,9 +4431,13 @@ public class SpectrogramEndToEndTest {
         fields(1, edits -> {
             EditText name = edits.get(0);
             name.setText(prefix);
-            name.append("/bad");
-            assertEquals(prefix, name.getText().toString());
-            assertNotNull(name.getError());
+            for (String invalid : new String[]{"/bad", "bad\u007f"}) {
+                name.setError(null);
+                name.append(invalid);
+                assertEquals(prefix, name.getText().toString());
+                assertEquals(app.getString(R.string.spectrogram_spectrum_export_name_invalid_char),
+                        String.valueOf(name.getError()));
+            }
             name.setText(prefix + "Only");
         });
         rotate();
@@ -4349,6 +4488,42 @@ public class SpectrogramEndToEndTest {
                 && plot().getSnapshot().source == data.archive());
         try (aswf8.AswfReader reader = aswf8.AswfReader.open(data.archive().tail().file.getPath())) {
             assertEquals(301, reader.readRow(0).counts[10]);
+        }
+    }
+
+    @Test public void safFolderWithoutDisplayNameRemainsAccessibleAndSkipsMissingIds() throws Exception {
+        DocumentFile child = folder.createDirectory(prefix + "Folder");
+        assertNotNull(child);
+        try {
+            untimed(child, "NamelessChild", 311);
+            button(R.id.spgOpen);
+            String title = "▸ " + activity.getString(R.string.spg_ui_untitled);
+            use("folder row", v -> v.getId() == R.id.pickerTitle
+                    && title.contentEquals(((TextView) v).getText()), v -> {
+                assertEquals(title, ((TextView) v).getText().toString());
+                View row = v;
+                while (row.getParent() instanceof View && !(row.getParent() instanceof android.widget.ListView))
+                    row = (View) row.getParent();
+                assertEquals(title, row.getContentDescription().toString());
+            });
+            use("filter to missing ID", v -> v.getId() == R.id.pickerSearch,
+                    v -> ((EditText) v).setText("MissingId"));
+            use("missing ID ignored", v -> v instanceof TextView
+                    && activity.getString(R.string.spg_no_matches).contentEquals(((TextView) v).getText()), v -> {});
+            use("reset query", v -> v.getId() == R.id.pickerSearch, v -> ((EditText) v).setText(""));
+            use("unnamed folder", v -> v.getId() == R.id.pickerTitle
+                    && title.contentEquals(((TextView) v).getText()),
+                    this::click);
+            chooseFile("NamelessChild");
+            button(R.id.pickerOpen);
+            waitFor("correct nested file", () -> data.archive() != null && data.archive().total == 1
+                    && plot().getSnapshot().source == data.archive());
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(data.archive().tail().file.getPath())) {
+                assertEquals(311L, reader.readRow(0).counts[10]);
+            }
+        } finally {
+            for (DocumentFile item : child.listFiles()) assertTrue(item.delete());
+            assertTrue(child.delete());
         }
     }
 
@@ -5034,6 +5209,36 @@ public class SpectrogramEndToEndTest {
                 this::click);
     }
 
+    @Test public void sixQuietHoursGiveAnEmptyGrowthResultWithoutInsufficientDataWarning() throws Exception {
+        openSearchSeries("QuietGrowth", start, 6, 3600, 128, index -> {
+            long[] counts = new long[128];
+            java.util.Arrays.fill(counts, 20L);
+            return counts;
+        });
+        button(R.id.spgSearch);
+        use("enable growth", v -> v.getId() == R.id.searchGrowth, v -> {
+            if (!((CheckBox) v).isChecked()) click(v);
+        });
+        use("disable bursts", v -> v.getId() == R.id.searchBursts, v -> {
+            if (((CheckBox) v).isChecked()) click(v);
+        });
+        label(R.string.search_start);
+        String empty = app.getString(R.string.search_empty);
+        String insufficient = app.getString(R.string.search_no_growth);
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass == 1) rotate();
+            use("growth tested with no significant trend",
+                    v -> v instanceof TextView && empty.contentEquals(((TextView) v).getText()), v -> {
+                        assertFalse(window().stream().anyMatch(x -> x instanceof TextView
+                                && insufficient.contentEquals(((TextView) x).getText())));
+                        assertFalse(window().stream().anyMatch(x -> x.getId() == R.id.hitOpen));
+                    });
+        }
+        closeSearchHeader();
+        waitFor("quiet archive remains open", () -> activity.hasWindowFocus()
+                && plot().getSnapshot().source == data.archive() && data.archive().total == 6);
+    }
+
     @Test public void driftGraphPreservesOneCountPerHourThroughRotationAndComparison() throws Exception {
         openSearchSeries("Drift", start, 6, 3600, 128, index -> {
             long[] counts = new long[128];
@@ -5458,6 +5663,41 @@ public class SpectrogramEndToEndTest {
         assertFile(prefix + "Latest-bg", 2, 7);
     }
 
+    @Test public void draggingFromLeftInDifferenceModeChangesTheSingleSymmetricLimit() throws Exception {
+        open("First");
+        select(true, "10:00:02", "10:00:07", 2, 6);
+        button(R.id.spgScaleInfo);
+        label(R.string.display_values);
+        label(R.string.display_diff);
+        waitFor("difference ready", () -> state.projection.difference() && !plot().holdingDifference());
+        fields(1, edits -> edits.get(0).setText("22.75"));
+        waitFor("manual difference limit", () -> plot().colorHigh() == 22.75);
+        double[] limit = {0};
+        use("signed color handle", v -> v.getClass().getSimpleName().equals("RangeBar") && v.isEnabled(), v -> {
+            assertTrue(v.getWidth() > 0);
+            float y = v.getHeight() / 2f;
+            gesture(v, 0, v.getWidth() * .25f, y, false);
+            double quarter = plot().colorHigh();
+            assertTrue(quarter > 0);
+            assertEquals(-quarter, plot().colorLow(), 0);
+            gesture(v, 0, v.getWidth() * .75f, y, false);
+            limit[0] = plot().colorHigh();
+            assertTrue(limit[0] > quarter);
+            assertEquals(-limit[0], plot().colorLow(), 0);
+            assertEquals(0f, state.colorBarMinFraction, 0f);
+            assertFalse(state.autoRange);
+        });
+        label(R.string.water_done);
+        waitFor("difference limits saved", () -> activity.hasWindowFocus()
+                && plot().colorHigh() == limit[0] && plot().colorLow() == -limit[0]);
+        button(R.id.spgScaleInfo);
+        fields(1, edits -> {
+            assertNull(edits.get(0).getError());
+            assertEquals(limit[0], Double.parseDouble(edits.get(0).getText().toString().replace(',', '.')), .0051);
+        });
+        label(R.string.water_done);
+    }
+
     @Test public void signedColorScaleKeepsOnlyUpperErrorAndRestoresManualSignalRange() throws Exception {
         open("First");
         select(true, "10:00:02", "10:00:07", 2, 6);
@@ -5512,6 +5752,7 @@ public class SpectrogramEndToEndTest {
         label(R.string.display_values);
         label(R.string.display_diff);
         waitFor("first reference", () -> state.projection.difference() && state.projection.first == 2);
+        if (!state.autoRange) label(R.string.water_auto);
         label(R.string.water_done);
         waitFor("difference applied", () -> activity.hasWindowFocus() && state.wantDifference);
         assertEquals(5, state.projection.rates[10], 0);
@@ -5531,6 +5772,21 @@ public class SpectrogramEndToEndTest {
                 waitFor("old reference removed while replacement loads", () -> state.wantDifference
                         && !state.projection.difference() && plot().regionEdge(true, true) == 15);
                 screen.onActivity(a -> {
+                    assertTrue(plot().holdingDifference());
+                    assertTrue(state.autoRange);
+                    double ceiling = state.colorCeiling;
+                    long first = state.colorFirst, last = state.colorLast;
+                    a.pageColorsReady();
+                    assertEquals(ceiling, state.colorCeiling, 0);
+                    assertEquals(first, state.colorFirst);
+                    assertEquals(last, state.colorLast);
+                    long now = android.os.SystemClock.uptimeMillis();
+                    MotionEvent tap = MotionEvent.obtain(now, now, MotionEvent.ACTION_UP,
+                            plot().getWidth() / 3f, plot().probeY(40), 0);
+                    try {
+                        assertTrue(a.onSingleTapConfirmed(tap));
+                        assertNotEquals(View.VISIBLE, a.findViewById(R.id.probeBar).getVisibility());
+                    } finally { tap.recycle(); }
                     assertEquals("no flash of original values", previous[0], referencePixel());
                     assertTrue(((TextView) a.findViewById(R.id.spgLow)).getText().toString().contains("−"));
                 });
@@ -6944,10 +7200,29 @@ public class SpectrogramEndToEndTest {
     }
 
     @Test public void damagedInteriorRefusesExportWhileFirstPageRemainsReadable() throws Exception {
+        checkDamagedInterior(false);
+    }
+
+    @Test public void failedVerificationDropsGroupedPreviewAndReopenRestoresExactValues() throws Exception {
+        checkDamagedInterior(true);
+    }
+
+    private void selectGroupedInterior() throws Exception {
+        option(R.id.action_spectrogram_spectrum_bin);
+        fields(1, edits -> edits.get(0).setText("3"));
+        label(android.R.string.ok);
+        waitFor("grouped page", () -> plot().getSnapshot().stride() == 3 && activity.hasWindowFocus());
+        select(true, "10:00:02", "10:00:07", 2, 6);
+        select(false, "10:00:20", "10:00:40", 20, 39);
+        checkOverlay(30.5, 5);
+    }
+
+    private void checkDamagedInterior(boolean grouped) throws Exception {
         // The reader checks the final 256-row block eagerly. Corrupt an earlier block.
         writeRecording("Interior", 0, 768);
         open("Interior", 768);
-        select(false, "10:00", "10:00:02", 0, 1);
+        if (grouped) selectGroupedInterior();
+        else select(false, "10:00", "10:00:02", 0, 1);
         SpectrogramArchive archive = data.archive();
         SpectrogramArchive.Part part = archive.tail();
         assertTrue(part.owned && part.deferred);
@@ -6972,16 +7247,26 @@ public class SpectrogramEndToEndTest {
         } catch (java.io.IOException expected) {
             assertSame(archive.failure, expected);
         }
+        if (grouped) {
+            waitFor("invalid visible preview clears on verification failure", () -> state.previewVisible
+                    && previewLabels().contains(activity.getString(R.string.spg_preview_unavailable)));
+            button(R.id.buttonPreviewToggle);
+            waitFor("failed archive hidden", () -> !state.previewVisible);
+            button(R.id.buttonPreviewToggle);
+            waitFor("failed archive must not reuse exact spectra", () -> state.previewVisible
+                    && previewLabels().contains(activity.getString(R.string.spg_preview_unavailable)));
+        }
         button(R.id.buttonExportSpectrum);
         screen.onActivity(a -> {
             assertTrue(a.hasWindowFocus());
-            assertEquals(0, plot().sliceFirst());
-            assertEquals(1, plot().sliceLast());
+            assertEquals(grouped ? 20 : 0, plot().sliceFirst());
+            assertEquals(grouped ? 39 : 1, plot().sliceLast());
             assertTrue(plot().getSnapshot().rowCount() > 0);
         });
         open("Interior", 768);
         assertNull(data.archive().failure);
         assertTrue(archive.lifetime.isCancelled());
+        if (grouped) selectGroupedInterior();
     }
 
     @Test public void delayedAutoRangeWaitsForReleaseAndRefitsOnlyTheCurrentPage() throws Exception {
@@ -7072,6 +7357,20 @@ public class SpectrogramEndToEndTest {
         open("Zero", 1);
         waitFor("all-zero scale", () -> plot().colorLow() == 0 && plot().colorHigh() == 0);
         button(R.id.spgScaleInfo);
+        use("zero-width color interval", v -> v.getClass().getSimpleName().equals("RangeBar") && v.isEnabled(), v -> {
+            boolean automatic = state.autoRange;
+            assertTrue(v.getWidth() > 0);
+            gesture(v, 0, v.getWidth() * .75f, v.getHeight() / 2f, false);
+            assertEquals(automatic, state.autoRange);
+            assertEquals(0, plot().colorLow(), 0);
+            assertEquals(0, plot().colorHigh(), 0);
+        });
+        fields(2, edits -> {
+            for (EditText limit : edits) {
+                assertNull(limit.getError());
+                assertEquals(0, Double.parseDouble(limit.getText().toString().replace(',', '.')), 0);
+            }
+        });
         input("1", "0");
         checkColorErrors(false, true);
         input("0", "0");
@@ -7461,6 +7760,336 @@ public class SpectrogramEndToEndTest {
         label(android.R.string.ok);
         button(R.id.pickerOpen);
         waitFor("retained archive", () -> data.archive() != null && data.archive().total == ROWS);
+    }
+
+    @Test public void localFolderPickerNavigatesIntoSubdirectoryAndBackToOpenRecording() throws Exception {
+        File root = new File(app.getCacheDir(), prefix + "LocalRoot");
+        File child = new File(root, prefix + "LocalChild");
+        File rootFile = new File(root, prefix + "RootLocal.aswf");
+        File nestedFile = new File(child, prefix + "NestedLocal.aswf");
+        File ignored = new File(root, prefix + "Ignored.bin");
+        try {
+            assertTrue(root.mkdir());
+            assertTrue(child.mkdir());
+            untimed(folder, "NestedSource", 141);
+            untimed(folder, "RootSource", 701);
+            DocumentFile nestedSource = folder.findFile(prefix + "NestedSource.aswf");
+            DocumentFile rootSource = folder.findFile(prefix + "RootSource.aswf");
+            assertNotNull(nestedSource);
+            assertNotNull(rootSource);
+            for (int i = 0; i < 2; i++) {
+                DocumentFile source = i == 0 ? nestedSource : rootSource;
+                File target = i == 0 ? nestedFile : rootFile;
+                try (java.io.InputStream in = app.getContentResolver().openInputStream(source.getUri());
+                     OutputStream out = new java.io.FileOutputStream(target)) {
+                    assertNotNull(in);
+                    byte[] buffer = new byte[8192];
+                    for (int n; (n = in.read(buffer)) > 0;) out.write(buffer, 0, n);
+                }
+            }
+            assertTrue(ignored.createNewFile());
+            assertTrue(nestedSource.delete());
+            assertTrue(rootSource.delete());
+            prefs.edit().putString(CONF_DIRECTORY_SELECTED, root.getAbsolutePath()).apply();
+            button(R.id.spgOpen);
+            use("local folder filter", v -> v.getId() == R.id.pickerSearch,
+                    v -> ((EditText) v).setText(prefix + "Local"));
+            use("local child directory listed", v -> v.getId() == R.id.pickerTitle &&
+                    ((TextView) v).getText().toString().contains(prefix + "LocalChild") &&
+                    !v.getRootView().findViewById(R.id.pickerLoading).isShown(), v -> {});
+            chooseFile("LocalChild");
+            use("header shows child folder", v -> v.getId() == R.id.pickerLocation &&
+                    child.getName().contentEquals(((TextView) v).getText()), v -> {});
+            use("only the matching nested recording beside the parent row", v -> {
+                if (v.getId() != R.id.pickerList) return false;
+                ListView list = (ListView) v;
+                View rootView = v.getRootView();
+                if (list.getCount() != 2 || rootView.findViewById(R.id.pickerLoading).isShown()) return false;
+                View row = list.getChildAt(1);
+                return row != null && ((TextView) row.findViewById(R.id.pickerTitle)).getText().toString()
+                        .contains(prefix + "NestedLocal");
+            }, v -> {});
+            chooseFile("NestedLocal");
+            use("preview names the nested local file", v -> v.getId() == R.id.pickerName &&
+                    nestedFile.getName().contentEquals(((TextView) v).getText()), v -> {});
+            use("up row returns to local root", v -> v.getId() == R.id.pickerTitle &&
+                    ((TextView) v).getText().toString().contains(activity.getString(R.string.spg_picker_up)),
+                    this::click);
+            use("header shows local root again", v -> v.getId() == R.id.pickerLocation &&
+                    root.getName().contentEquals(((TextView) v).getText()), v -> {});
+            use("local root ready with retained selection", v -> v.getId() == R.id.pickerTitle &&
+                    ((TextView) v).getText().toString().contains(prefix + "RootLocal") &&
+                    !v.getRootView().findViewById(R.id.pickerLoading).isShown(), v -> {});
+            chooseFile("RootLocal");
+            button(R.id.pickerOpen);
+            label(android.R.string.ok);
+            waitFor("both local recordings opened", () -> data.archive() != null && data.archive().total == 2
+                    && plot().getSnapshot().source == data.archive());
+            List<SpectrogramArchive.Part> parts = data.archive().snapshot();
+            assertEquals(2, parts.size());
+            for (int i = 0; i < 2; i++) {
+                try (aswf8.AswfReader reader = aswf8.AswfReader.open(parts.get(i).file.getPath())) {
+                    assertEquals(i == 0 ? 141 : 701, reader.readRow(0).counts[10]);
+                }
+            }
+            assertEquals(nestedFile, parts.get(0).file);
+            assertEquals(rootFile, parts.get(1).file);
+        } finally {
+            for (File file : new File[]{nestedFile, rootFile, ignored}) if (file.exists()) assertTrue(file.delete());
+            if (child.exists()) assertTrue(child.delete());
+            if (root.exists()) assertTrue(root.delete());
+        }
+    }
+
+    @Test public void cancellingWhileProviderListsFolderCannotReopenItOrReplaceNextListing() throws Exception {
+        DocumentFile child = folder.createDirectory(prefix + "Folder");
+        assertNotNull(child);
+        DocumentFile gate = folder.createFile("text/plain", prefix + "ListHold.txt");
+        assertNotNull(gate);
+        DocumentFile inside = child.createFile("text/plain", "Inside.txt");
+        assertNotNull(inside);
+        try {
+            writeLegacyText(inside, prefix + "Inside", start);
+            button(R.id.spgOpen);
+            chooseFile("Folder");
+            waitOnWorker("provider enumerating the child", () -> gate.length() == 1);
+            java.lang.reflect.Field current = AtomSpectraSpectrogram.class.getDeclaredField("picker");
+            java.lang.reflect.Field worker = SpectrogramPicker.class.getDeclaredField("executor");
+            current.setAccessible(true);
+            worker.setAccessible(true);
+            java.util.concurrent.ExecutorService previous =
+                    (java.util.concurrent.ExecutorService) worker.get(current.get(activity));
+            button(R.id.pickerCancel);
+            waitFor("cancel closes the picker", () -> activity.hasWindowFocus() && data.archive() == null);
+            button(R.id.spgOpen);
+            use("next root visible while old query is in flight", v -> v.getId() == R.id.pickerTitle &&
+                    ((TextView) v).getText().toString().contains(prefix + "First") &&
+                    !v.getRootView().findViewById(R.id.pickerLoading).isShown(), v -> {});
+            assertFalse(previous.isTerminated());
+            assertTrue(gate.delete());
+            assertTrue(previous.awaitTermination(10, TimeUnit.SECONDS));
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            use("fresh root listing after stale folder result", v -> v.getId() == R.id.pickerTitle &&
+                    ((TextView) v).getText().toString().contains(prefix + "First") &&
+                    !v.getRootView().findViewById(R.id.pickerLoading).isShown(), v -> {});
+            chooseFile("Folder");
+            use("child can be listed again", v -> v.getId() == R.id.pickerTitle &&
+                    ((TextView) v).getText().toString().contains(prefix + "Inside") &&
+                    !v.getRootView().findViewById(R.id.pickerLoading).isShown(), v -> assertTrue(v.isShown()));
+            button(R.id.pickerCancel);
+            waitFor("picker closed with no imported recording", () -> activity.hasWindowFocus()
+                    && data.archive() == null);
+        } finally {
+            if (gate.exists()) gate.delete();
+            if (inside.exists()) inside.delete();
+            if (child.exists()) child.delete();
+        }
+    }
+
+    @Test public void leavingFolderDuringSlowTextReadCancelsHeadersAndReopensItsFiles() throws Exception {
+        DocumentFile child = folder.createDirectory(prefix + "Folder");
+        assertNotNull(child);
+        DocumentFile gate = folder.createFile("text/plain", prefix + "Hold.txt");
+        assertNotNull(gate);
+        DocumentFile delayed = child.createFile("text/plain", "Delayed.txt");
+        assertNotNull(delayed);
+        try {
+            writeLegacyText(delayed, prefix + "Delayed", start);
+            button(R.id.spgOpen);
+            chooseFile("Folder");
+            waitOnWorker("delayed text read", () -> gate.length() == 1);
+            use("parent row while the text read is pending", v -> v.getId() == R.id.pickerTitle &&
+                    ((TextView) v).getText().toString().contains(activity.getString(R.string.spg_picker_up)) &&
+                    v.getRootView().findViewById(R.id.pickerLoading).isShown(), this::click);
+            use("root recording visible after cancelling the pending folder", v -> v.getId() == R.id.pickerTitle &&
+                    ((TextView) v).getText().toString().contains(prefix + "First") &&
+                    !v.getRootView().findViewById(R.id.pickerLoading).isShown(), v -> {});
+            assertTrue(gate.delete());
+            chooseFile("Folder");
+            // Headers are published before the final metadata-cache transaction finishes.
+            use("reopened folder finishes reading its text", v -> v.getId() == R.id.pickerTitle &&
+                    ((TextView) v).getText().toString().contains(prefix + "Delayed") &&
+                    !v.getRootView().findViewById(R.id.pickerLoading).isShown(),
+                    v -> assertTrue(v.isShown()));
+            button(R.id.pickerCancel);
+            waitFor("picker dismissed without opening", () -> activity.hasWindowFocus() && data.archive() == null);
+        } finally {
+            if (gate.exists()) gate.delete();
+            if (child.exists()) {
+                for (DocumentFile item : child.listFiles()) assertTrue(item.delete());
+                assertTrue(child.delete());
+            }
+        }
+    }
+
+    @Test public void dismissedSortDialogDoesNotReturnAfterPickerRecreation() throws Exception {
+        untimed("SortAlpha", 25);
+        untimed("SortZulu", 92);
+        button(R.id.spgOpen);
+        use("filter sort pair", v -> v.getId() == R.id.pickerSearch,
+                v -> ((EditText) v).setText(prefix + "Sort"));
+        button(R.id.pickerSort);
+        label(R.string.spg_ui_name_desc);
+        waitFor("descending rows after dismissed sort dialog", () -> {
+            List<String> names = new ArrayList<>();
+            for (View v : window()) if (v.getId() == R.id.pickerTitle)
+                names.add(((TextView) v).getText().toString());
+            return names.size() == 2 && names.get(0).contains(prefix + "SortZulu")
+                    && names.get(1).contains(prefix + "SortAlpha");
+        });
+        recreate();
+        use("restored descending picker without a dialog", v -> {
+            if (v.getId() != R.id.pickerList) return false;
+            ListView list = (ListView) v;
+            View root = v.getRootView();
+            if (root.findViewById(R.id.pickerLoading).isShown() || list.getChildCount() != 2) return false;
+            String first = ((TextView) list.getChildAt(0).findViewById(R.id.pickerTitle)).getText().toString();
+            String second = ((TextView) list.getChildAt(1).findViewById(R.id.pickerTitle)).getText().toString();
+            return first.contains(prefix + "SortZulu") && second.contains(prefix + "SortAlpha");
+        }, v -> {});
+        screen.onActivity(a -> assertTrue("dismissed sort dialog must not reopen", window().stream()
+                .noneMatch(v -> v instanceof ListView && v.getId() != R.id.pickerList)));
+        button(R.id.pickerCancel);
+        waitFor("picker cancelled without opening", () -> activity.hasWindowFocus() && data.archive() == null);
+    }
+
+    @Test public void staleRowsAfterProviderChangesInsideFolderCannotBeSelectedAndRootStillOpensRecording()
+            throws Exception {
+        DocumentFile child = folder.createDirectory(prefix + "Folder");
+        assertNotNull(child);
+        try {
+            String legacy = prefix + "Legacy";
+            DocumentFile text = child.createFile("text/plain", legacy + ".txt");
+            assertNotNull(text);
+            writeLegacyText(text, legacy, start);
+            button(R.id.spgOpen);
+            chooseFile("Folder");
+            use("nested legacy row ready", v -> v.getId() == R.id.pickerList
+                    && ((ListView) v).getCount() == 2
+                    && !v.getRootView().findViewById(R.id.pickerLoading).isShown(), v -> {});
+            AtomicReference<ListView> list = new AtomicReference<>();
+            long[] down = new long[1];
+            float[] point = new float[2];
+            use("hold nested legacy row", v -> v.getId() == R.id.pickerList
+                    && ((ListView) v).getChildCount() == 2, v -> {
+                ListView view = (ListView) v;
+                list.set(view);
+                View row = view.getChildAt(1);
+                point[0] = view.getWidth() / 2f;
+                point[1] = (row.getTop() + row.getBottom()) / 2f;
+                down[0] = SystemClock.uptimeMillis();
+                MotionEvent press = MotionEvent.obtain(down[0], down[0], MotionEvent.ACTION_DOWN,
+                        point[0], point[1], 0);
+                try { assertTrue(view.dispatchTouchEvent(press)); } finally { press.recycle(); }
+            });
+            try {
+                Spectrum signal = new Spectrum(1024).setSpectrum(recordingCounts(0, 0)).setSpectrumTime(1)
+                        .setSpectrumDate(start).setDeviceInfo("meter").updateComments().setSuffix(legacy);
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                new SpectrumFileAS().addSpectrum(signal).saveSpectrumAndCloseStream(
+                        new java.io.OutputStreamWriter(bytes, java.nio.charset.StandardCharsets.UTF_8), app);
+                try (OutputStream out = app.getContentResolver().openOutputStream(text.getUri(), "w")) {
+                    bytes.writeTo(out);
+                }
+                untimed(child, "Arrived", 135);
+                DocumentFile added = child.findFile(prefix + "Arrived.aswf");
+                assertNotNull(added);
+                app.getContentResolver().notifyChange(android.provider.DocumentsContract
+                        .buildChildDocumentsUriUsingTree(SpectrogramTestDocuments.TREE, child.getName()), null, 0);
+                SpectrogramMetadataCache.Document fresh = SpectrogramMetadataCache.stat(app, added.getUri(), null);
+                assertNotNull(fresh);
+                waitOnWorker("replacement processed during touch", () -> SpectrogramMetadataCache.lookup(app,
+                        java.util.Collections.singletonList(fresh), false).containsKey(fresh.key));
+                screen.onActivity(a -> {
+                    assertEquals(2, list.get().getCount());
+                    assertTrue(((TextView) list.get().getChildAt(1).findViewById(R.id.pickerTitle))
+                            .getText().toString().equals(legacy));
+                });
+            } finally {
+                screen.onActivity(a -> {
+                    MotionEvent up = MotionEvent.obtain(down[0], SystemClock.uptimeMillis(),
+                            MotionEvent.ACTION_UP, point[0], point[1], 0);
+                    try { list.get().dispatchTouchEvent(up); } finally { up.recycle(); }
+                });
+            }
+            use("hidden replacement row is not selected", v -> {
+                if (v.getId() != R.id.pickerList) return false;
+                ListView view = (ListView) v;
+                View root = v.getRootView();
+                if (view.getCount() != 2 || root.findViewById(R.id.pickerLoading).isShown()) return false;
+                View row = view.getChildAt(1);
+                return row != null && ((TextView) row.findViewById(R.id.pickerTitle)).getText().toString()
+                        .contains(prefix + "Arrived") && !root.findViewById(R.id.pickerOpen).isEnabled()
+                        && !root.findViewById(R.id.pickerPreview).isShown();
+            }, v -> {});
+            AtomicReference<ListView> second = new AtomicReference<>();
+            long[] secondDown = new long[1];
+            float[] secondPoint = new float[2];
+            use("hold arrived row", v -> v.getId() == R.id.pickerList
+                    && ((ListView) v).getChildCount() == 2, v -> {
+                ListView view = (ListView) v;
+                second.set(view);
+                View row = view.getChildAt(1);
+                secondPoint[0] = view.getWidth() / 2f;
+                secondPoint[1] = (row.getTop() + row.getBottom()) / 2f;
+                secondDown[0] = SystemClock.uptimeMillis();
+                MotionEvent press = MotionEvent.obtain(secondDown[0], secondDown[0], MotionEvent.ACTION_DOWN,
+                        secondPoint[0], secondPoint[1], 0);
+                try { assertTrue(view.dispatchTouchEvent(press)); } finally { press.recycle(); }
+            });
+            try {
+                DocumentFile arrived = child.findFile(prefix + "Arrived.aswf");
+                assertNotNull(arrived);
+                assertTrue(arrived.delete());
+                untimed(child, "Later", 246);
+                DocumentFile later = child.findFile(prefix + "Later.aswf");
+                assertNotNull(later);
+                app.getContentResolver().notifyChange(android.provider.DocumentsContract
+                        .buildChildDocumentsUriUsingTree(SpectrogramTestDocuments.TREE, child.getName()), null, 0);
+                SpectrogramMetadataCache.Document fresh = SpectrogramMetadataCache.stat(app, later.getUri(), null);
+                assertNotNull(fresh);
+                waitOnWorker("deletion processed during touch", () -> SpectrogramMetadataCache.lookup(app,
+                        java.util.Collections.singletonList(fresh), false).containsKey(fresh.key));
+                screen.onActivity(a -> assertEquals(2, second.get().getCount()));
+            } finally {
+                screen.onActivity(a -> {
+                    MotionEvent up = MotionEvent.obtain(secondDown[0], SystemClock.uptimeMillis(),
+                            MotionEvent.ACTION_UP, secondPoint[0], secondPoint[1], 0);
+                    try { second.get().dispatchTouchEvent(up); } finally { up.recycle(); }
+                });
+            }
+            use("deleted row tap is ignored", v -> {
+                if (v.getId() != R.id.pickerList) return false;
+                ListView view = (ListView) v;
+                View root = v.getRootView();
+                if (view.getCount() != 2 || root.findViewById(R.id.pickerLoading).isShown()) return false;
+                View row = view.getChildAt(1);
+                return row != null && ((TextView) row.findViewById(R.id.pickerTitle)).getText().toString()
+                        .contains(prefix + "Later") && !root.findViewById(R.id.pickerOpen).isEnabled()
+                        && !root.findViewById(R.id.pickerPreview).isShown();
+            }, v -> {});
+            use("up row returns to the root folder", v -> v.getId() == R.id.pickerTitle &&
+                    ((TextView) v).getText().toString().contains(activity.getString(R.string.spg_picker_up)),
+                    this::click);
+            use("root recording visible after returning", v -> v.getId() == R.id.pickerTitle &&
+                    ((TextView) v).getText().toString().contains(prefix + "First") &&
+                    !v.getRootView().findViewById(R.id.pickerLoading).isShown(), v -> {});
+            chooseFile("First");
+            button(R.id.pickerOpen);
+            waitFor("root recording opened after folder navigation", () -> data.archive() != null
+                    && data.archive().total == ROWS && plot().getSnapshot().source == data.archive());
+            waitFor("verification of the root recording", () -> data.archive().progress < 0);
+            data.archive().awaitVerified(new CancellationToken());
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(data.archive().tail().file.getPath())) {
+                assertEquals(ROWS, reader.rowCount());
+                assertEquals(777, reader.readRow(0).counts[1023]);
+            }
+        } finally {
+            if (child.exists()) {
+                for (DocumentFile item : child.listFiles()) assertTrue(item.delete());
+                assertTrue(child.delete());
+            }
+        }
     }
 
     private void untimed(String name, long value) throws Exception {
@@ -7881,22 +8510,27 @@ public class SpectrogramEndToEndTest {
     }
 
     @Test public void closingCompletedPartsRebasesSignalDropsOldBackgroundAndKeepsWriting() throws Exception {
-        closeSeries(false);
+        closeSeries(SeriesCommand.DIRECT);
     }
 
     @Test public void staleCloseCannotRemoveANewerPartAndFreshCloseRebasesItsBackground() throws Exception {
-        closeSeries(true);
+        closeSeries(SeriesCommand.STALE);
     }
 
     @Test public void busyRecorderBlocksImportAndClearCanCloseOnlyFinishedParts() throws Exception {
-        closeSeries(false, true);
+        closeSeries(SeriesCommand.BUSY);
     }
 
-    private void closeSeries(boolean stale) throws Exception {
-        closeSeries(stale, false);
+    @Test public void rotatingClearAfterWriterDrainsKeepsBothFilesUntilExplicitClose() throws Exception {
+        closeSeries(SeriesCommand.ROTATE_CLEAR);
     }
 
-    private void closeSeries(boolean stale, boolean busy) throws Exception {
+    private enum SeriesCommand { DIRECT, STALE, BUSY, ROTATE_CLEAR }
+
+    private void closeSeries(SeriesCommand command) throws Exception {
+        boolean stale = command == SeriesCommand.STALE;
+        boolean rotateClear = command == SeriesCommand.ROTATE_CLEAR;
+        boolean busy = command == SeriesCommand.BUSY || rotateClear;
         CountDownLatch release = new CountDownLatch(busy ? 1 : 0);
         prefs.edit().putString(SpectrogramName.PREFERENCE, prefix + "Series").apply();
         List<File> series = new ArrayList<>();
@@ -7935,7 +8569,7 @@ public class SpectrogramEndToEndTest {
             waitFor("two live parts", () -> plot().getSnapshot().totalRows() == 6 && data.hasCompletedSegments());
             SpectrogramArchive original = data.archive();
             File first = original.snapshot().get(0).file;
-            if (busy) {
+            if (busy && !rotateClear) {
                 assertTrue(SpectrogramRecorder.hasPendingWork());
                 button(R.id.spgMore);
                 label(R.string.smenu_close);
@@ -7975,33 +8609,65 @@ public class SpectrogramEndToEndTest {
                 assertTrue(previous.isFile());
             }
             File tail = original.tail().file;
-            screen.onActivity(a -> {
-                a.applyRegion(true, stale ? 7 : 0, stale ? 8 : 1);
-                a.applyRegion(false, stale ? 5 : 4, stale ? 6 : 5);
-            });
-            waitFor("preview of both parts", () -> state.fgSelected && state.bgSelected);
-            if (busy) {
+            if (rotateClear) {
                 assertTrue(SpectrogramRecorder.hasPendingWork());
-                expectToast(app.getString(R.string.water_busy), () -> button(R.id.spgOpen));
-                assertSame(original, data.archive());
                 button(R.id.spgMore);
                 label(R.string.spectrogram_clear);
-                label(R.string.dialog_cancel_button);
-                waitFor("clear cancelled", () -> activity.hasWindowFocus() && state.fgSelected && state.bgSelected);
-                assertEquals(6, data.archive().total);
+                String close = activity.getString(R.string.close_completed);
+                use("pending close confirmation", v -> v instanceof TextView
+                        && close.contentEquals(((TextView) v).getText()), v -> {});
+                rotate();
+                use("confirmation restored while writing", v -> v instanceof TextView
+                        && close.contentEquals(((TextView) v).getText()), v -> {});
+                release.countDown();
+                waitFor("writer drained", () -> !SpectrogramRecorder.hasPendingWork());
+                rotate();
+                waitFor("obsolete clear not replayed", () -> activity.hasWindowFocus()
+                        && plot().getSnapshot().source == original && plot().getSnapshot().totalRows() == 6);
+                assertTrue(data.hasCompletedSegments());
+                assertTrue(first.isFile());
+                assertTrue(tail.isFile());
+                assertFalse(state.fgSelected);
+                assertFalse(state.bgSelected);
+                button(R.id.spgMore);
+            } else {
+                screen.onActivity(a -> {
+                    a.applyRegion(true, stale ? 7 : 0, stale ? 8 : 1);
+                    a.applyRegion(false, stale ? 5 : 4, stale ? 6 : 5);
+                });
+                waitFor("preview of both parts", () -> state.fgSelected && state.bgSelected);
+                if (busy) {
+                    assertTrue(SpectrogramRecorder.hasPendingWork());
+                    expectToast(app.getString(R.string.water_busy), () -> button(R.id.spgOpen));
+                    assertSame(original, data.archive());
+                    button(R.id.spgMore);
+                    label(R.string.spectrogram_clear);
+                    label(R.string.dialog_cancel_button);
+                    waitFor("clear cancelled", () -> activity.hasWindowFocus() && state.fgSelected && state.bgSelected);
+                    assertEquals(6, data.archive().total);
+                }
+                button(R.id.spgMore);
+                if (busy) label(R.string.spectrogram_clear);
             }
-            button(R.id.spgMore);
-            if (busy) label(R.string.spectrogram_clear);
             label(R.string.close_completed);
             release.countDown();
             waitFor("tail only", () -> plot().getSnapshot().totalRows() == 3 && !data.hasCompletedSegments());
-            assertEquals(stale, state.bgSelected);
-            assertEquals(!stale, state.fgSelected);
-            screen.onActivity(a -> {
-                assertEquals(1, plot().regionEdge(stale, true));
-                assertEquals(2, plot().regionEdge(stale, false));
-                assertEquals(-1, plot().regionEdge(!stale, true));
-            });
+            if (rotateClear) {
+                screen.onActivity(a -> {
+                    assertFalse(state.fgSelected);
+                    assertFalse(state.bgSelected);
+                    assertEquals(-1, plot().regionEdge(false, true));
+                    assertEquals(-1, plot().regionEdge(true, true));
+                });
+            } else {
+                assertEquals(stale, state.bgSelected);
+                assertEquals(!stale, state.fgSelected);
+                screen.onActivity(a -> {
+                    assertEquals(1, plot().regionEdge(stale, true));
+                    assertEquals(2, plot().regionEdge(stale, false));
+                    assertEquals(-1, plot().regionEdge(!stale, true));
+                });
+            }
             assertFalse(data.closeCompleted(original, original.tail()));
             assertTrue(first.isFile());
             assertEquals(tail, data.archive().tail().file);

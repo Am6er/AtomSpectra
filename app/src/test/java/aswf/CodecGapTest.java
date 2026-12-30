@@ -259,6 +259,25 @@ public class CodecGapTest {
         }
     }
 
+    @Test public void metadataPreservesParserFailureWhenThereIsNoOverflowToAdapt() throws Throwable {
+        Method parse = method(Codec.class, "parseObject", byte[].class);
+        String json = "{\"title\":\"1e9999\",\"series\":[-1.25e2,0,42]}";
+        Codec.checkStrictJson(json);
+        byte[] source = json.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        JSONException failure = new JSONException("metadata rejected by platform JSON parser");
+        try (org.mockito.MockedConstruction<org.json.JSONTokener> parsers =
+                     org.mockito.Mockito.mockConstruction(org.json.JSONTokener.class, (tokenizer, context) -> {
+                         assertEquals(json, context.arguments().get(0));
+                         org.mockito.Mockito.when(tokenizer.nextValue()).thenThrow(failure);
+                     })) {
+            assertSame(failure, assertThrows(JSONException.class, () -> invoke(parse, null, source)));
+            assertEquals("Finite numbers must not trigger a retry", 1, parsers.constructed().size());
+        }
+        org.json.JSONObject result = (org.json.JSONObject) invoke(parse, null, source);
+        assertEquals("1e9999", result.getString("title"));
+        assertEquals(-125.0, result.getJSONArray("series").getDouble(0), 0.0);
+    }
+
     @Test public void decodeRejectsUnknownCodesAndExercisesSparseGroups() throws Throwable {
         assertThrows(IOException.class, () -> Codec.decode(0, new byte[0], 0, 0, 0));
         assertArrayEquals(new long[]{0}, Codec.decode(0, new byte[1], 0, 0, 1));

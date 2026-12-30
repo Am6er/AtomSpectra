@@ -207,9 +207,10 @@ public class SpectrogramRecoveryUiTest {
         }
     }
 
-    private enum Tail { OPEN, BAD_APPEND_ONLY, BAD_LIVE }
+    private enum Tail { OPEN, BAD_APPEND_ONLY, BAD_LIVE, DIRECT }
 
     private File interrupted(Tail tail) throws Exception {
+        if (tail == Tail.DIRECT) return interruptedDocument();
         File file = SpectrogramStorage.newRecording(app, "Recovery" + System.nanoTime(), System.currentTimeMillis());
         SpectrogramCatalog.register(app, file, UUID.randomUUID().toString());
         if (tail != Tail.OPEN) {
@@ -240,17 +241,110 @@ public class SpectrogramRecoveryUiTest {
         return file;
     }
 
+    private File interruptedDocument() throws Exception {
+        SpectrogramDirect direct = SpectrogramStorage.directRecording(app,
+                SpectrogramTestDocuments.grant(app).toString(), "RecoveryDoc" + System.nanoTime(),
+                System.currentTimeMillis(), true);
+        try {
+            org.json.JSONObject meta = new org.json.JSONObject().put("source", "native").put("kind", "segment")
+                    .put("base_us", "0").put("calibration", new org.json.JSONArray().put(0).put(1))
+                    .put("recording_id", direct.id)
+                    .put("original", new org.json.JSONObject().put("device_id", "document"));
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createDocument(
+                    direct.input.getChannel(), direct.output.getChannel(), meta, 1024, new long[1024])) {
+                long[] row = new long[1024];
+                for (int i = 0; i < 259; i++) {
+                    row[10] = i + 1;
+                    writer.write(row, 1000000);
+                }
+            }
+        } finally { direct.close(); }
+        File file = direct.file;
+        SpectrogramCatalog.register(app, file, UUID.randomUUID().toString());
+        assertTrue(SpectrogramDirect.interrupted(app, file));
+        assertTrue(SpectrogramStorage.interrupted(app).contains(file));
+        return file;
+    }
+
+    private byte[] sourceBytes(File file) throws Exception {
+        if (file.isFile()) return Files.readAllBytes(file.toPath());
+        String target = app.getSharedPreferences("aswf-direct", 0).getString(file.getName(), null);
+        assertNotNull("Missing document target for " + file.getName(), target);
+        try (java.io.InputStream input = app.getContentResolver().openInputStream(
+                android.net.Uri.parse(target))) {
+            assertNotNull("Unreadable document " + file.getName(), input);
+            java.io.ByteArrayOutputStream result = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            for (int n; (n = input.read(buffer)) != -1; ) result.write(buffer, 0, n);
+            return result.toByteArray();
+        }
+    }
+
+    private void deleteTarget(String uri) throws Exception {
+        android.net.Uri target = android.net.Uri.parse(uri);
+        assertEquals(SpectrogramTestDocuments.AUTHORITY, target.getAuthority());
+        androidx.documentfile.provider.DocumentFile doc =
+                androidx.documentfile.provider.DocumentFile.fromSingleUri(app, target);
+        assertNotNull(doc);
+        if (doc.exists()) assertTrue(doc.delete());
+    }
+
+    private void discardDocument(File source, File copy, String series) throws Exception {
+        assertTrue(SpectrogramDirect.document(source));
+        if (copy != null && !copy.equals(source)) {
+            assertEquals(new File(app.getFilesDir(), "spectrograms"), copy.getParentFile());
+            assertEquals(series, SpectrogramCatalog.id(app, copy));
+        }
+        SharedPreferences direct = app.getSharedPreferences("aswf-direct", 0);
+        SharedPreferences origins = app.getSharedPreferences("aswf-native", 0);
+        SharedPreferences pending = app.getSharedPreferences("pending-aswf", 0);
+        SharedPreferences saved = app.getSharedPreferences("published-aswf", 0);
+        SharedPreferences destinations = app.getSharedPreferences("live-aswf-documents", 0);
+        String uri = direct.getString(source.getName(), null);
+        SharedPreferences.Editor seriesEdit = app.getSharedPreferences("aswf-series", 0).edit();
+        if (series != null) seriesEdit.remove(series);
+        for (File file : new File[]{source, copy}) {
+            if (file == null) continue;
+            String id = SpectrogramCatalog.id(app, file);
+            if (id != null) seriesEdit.remove(id);
+        }
+        assertTrue("Failed to clean recovery series", seriesEdit.commit());
+        if (uri != null) deleteTarget(uri);
+        for (File file : new File[]{source, copy}) {
+            if (file == null) continue;
+            String name = file.getName();
+            String proof = saved.getString(name, null);
+            if (proof != null) {
+                try {
+                    String target = new org.json.JSONObject(proof).optString("uri", "");
+                    if (!target.isEmpty()) deleteTarget(target);
+                } catch (org.json.JSONException ignored) { }
+            }
+            String destination = destinations.getString(name, null);
+            if (destination != null) deleteTarget(destination);
+            assertTrue("Failed to clean document journal",
+                    direct.edit().remove(name).remove("id/" + name).remove("writing/" + name).commit());
+            assertTrue("Failed to clean document origin", origins.edit().remove(name).commit());
+            assertTrue("Failed to clean pending recovery", pending.edit().remove(name).commit());
+            saved.edit().remove(name).apply();
+            destinations.edit().remove(name).apply();
+            Files.deleteIfExists(file.toPath());
+            Files.deleteIfExists(new File(file.getPath() + SpectrogramCatalog.STAGING).toPath());
+        }
+    }
+
     private void exercise(int choice) throws Exception {
         exercise(choice, Tail.OPEN);
     }
 
     private void exercise(int choice, Tail tail) throws Exception {
-        boolean ambiguous = tail != Tail.OPEN;
+        boolean ambiguous = tail == Tail.BAD_APPEND_ONLY || tail == Tail.BAD_LIVE;
         assertNull("Clean emulator required", PrefHelper.getWorkingDir(app, false));
         data.clear();
         Map<String, ?> old = prefs.getAll();
         File file = interrupted(tail);
-        byte[] bytes = Files.readAllBytes(file.toPath());
+        String directSeries = tail == Tail.DIRECT ? SpectrogramCatalog.id(app, file) : null;
+        byte[] bytes = sourceBytes(file);
         Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         Instrumentation.ActivityMonitor system = new Instrumentation.ActivityMonitor() {
             @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
@@ -295,7 +389,7 @@ public class SpectrogramRecoveryUiTest {
                         assertEquals(259, reader.readRow(258).counts[10]);
                     }
                 }
-                assertArrayEquals(bytes, Files.readAllBytes(file.toPath()));
+                assertArrayEquals(bytes, sourceBytes(file));
             } finally {
                 test.runOnMainSync(() -> {
                     Activity a = viewer();
@@ -305,6 +399,8 @@ public class SpectrogramRecoveryUiTest {
             }
         } finally {
             test.removeMonitor(system);
+            File recovered = tail == Tail.DIRECT && data.archive() != null && data.archive().tail() != null
+                    ? data.archive().tail().file : null;
             data.clear();
             app.getSharedPreferences("pending-aswf", 0).edit().remove(file.getName()).commit();
             SharedPreferences.Editor restore = prefs.edit();
@@ -320,6 +416,7 @@ public class SpectrogramRecoveryUiTest {
             app.stopService(new Intent(app, AtomSpectraService.class));
             test.waitForIdleSync();
             Thread.setDefaultUncaughtExceptionHandler(previous);
+            if (tail == Tail.DIRECT) discardDocument(file, recovered, directSeries);
         }
     }
 
@@ -334,6 +431,9 @@ public class SpectrogramRecoveryUiTest {
     @Test public void cancelKeepsInterruptedOriginal() throws Exception { exercise(android.R.string.cancel); }
     @Test public void inspectUnconfirmedTailWithoutRepair() throws Exception { exercise(R.string.spg_recovery_view); }
     @Test public void repairOpensCompletedCopyAfterRecreation() throws Exception { exercise(R.string.spg_recovery_copy); }
+    @Test public void documentRecoveryCopiesCompletedRecordingAndPreservesOriginal() throws Exception {
+        exercise(R.string.spg_recovery_copy, Tail.DIRECT);
+    }
 
     private View focusedRecoveryDialog(File source) {
         for (View root : WindowInspector.getGlobalWindowViews()) {
@@ -357,7 +457,11 @@ public class SpectrogramRecoveryUiTest {
         retryRecovery(Fault.CONFLICT);
     }
 
-    private enum Fault { BUSY, MISSING, CONFLICT }
+    @Test public void sourceDamagedAfterPromptFailsWithoutResidueAndSucceedsAfterRestore() throws Exception {
+        retryRecovery(Fault.DAMAGED);
+    }
+
+    private enum Fault { BUSY, MISSING, CONFLICT, DAMAGED }
 
     private void retryRecovery(Fault fault) throws Exception {
         assertNull("Clean emulator required", PrefHelper.getWorkingDir(app, false));
@@ -414,10 +518,12 @@ public class SpectrogramRecoveryUiTest {
                     assertTrue("Source lock must be held", held.isValid());
                 } else if (fault == Fault.MISSING) {
                     Files.delete(file.toPath());
-                } else {
+                } else if (fault == Fault.CONFLICT) {
                     // exists() follows links, but exclusive creation must see this occupied name.
                     android.system.Os.symlink(missingPath, conflict.getPath());
                     linkCreated = true;
+                } else {
+                    Files.write(file.toPath(), new byte[0]);
                 }
                 // createRecoveryStage reserves its output in aswf-native before trying the source lock.
                 // Waiting for that reservation to disappear proves the failed attempt has finished,
@@ -457,6 +563,10 @@ public class SpectrogramRecoveryUiTest {
                     assertEquals(missingPath, android.system.Os.readlink(conflict.getPath()));
                     Files.delete(conflict.toPath());
                     linkCreated = false;
+                } else if (fault == Fault.DAMAGED) {
+                    assertEquals("Damaged source must remain unchanged", 0, file.length());
+                    Files.write(file.toPath(), sourceBytes);
+                    assertTrue(file.setLastModified(sourceTime));
                 }
                 assertTrue("Failed recovery must keep the source interrupted",
                         SpectrogramStorage.interrupted(app).contains(file));

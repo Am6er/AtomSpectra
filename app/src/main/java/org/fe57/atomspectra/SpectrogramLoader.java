@@ -124,7 +124,9 @@ final class SpectrogramLoader {
                             ? new SpectrogramMetadata(3, h.title, h.time, part.count > 0) : h);
                 }
             }
-            if (localSeries && !archive.parts.isEmpty()) {
+            // A local series can disappear between the catalog lookup and acquiring its lease.
+            if (archive.parts.isEmpty()) throw new IOException(activity.getString(R.string.spg_changed));
+            if (localSeries) {
                 String id = SpectrogramCatalog.id(activity, archive.parts.get(0).file);
                 if (id != null) archive.id = id;
             }

@@ -100,8 +100,22 @@ final class SpectrogramSelectionPreview {
         return result;
     }
 
+    private boolean rejectInvalidArchive(Activity a, AtomSpectraSpectrogramPreviewView view,
+                                         SpectrogramArchive source) {
+        if (source.failure == null && !source.lifetime.isCancelled()) return false;
+        cancel();
+        completed = null;
+        if (!a.isDestroyed()) {
+            if (a instanceof AtomSpectraSpectrogram) ((AtomSpectraSpectrogram)a).updateExportButton();
+            view.showStatus(a.getString(R.string.spg_preview_unavailable));
+        }
+        return true;
+    }
+
     void load(Activity a, AtomSpectraSpectrogramPreviewView view, SpectrogramArchive source,
               SpectrogramArchive.Range fg, SpectrogramArchive.Range bg) {
+        // An unchanged selection can outlive deferred verification or its archive.
+        if (rejectInvalidArchive(a, view, source)) return;
         boolean hideLast = SpectrogramUIViewState.instance.hideLast;
         String key = key(fg) + "/" + key(bg) + "/" + hideLast;
         if (source.lifetime == lifetime && key.equals(previous)) return;
@@ -111,7 +125,7 @@ final class SpectrogramSelectionPreview {
         lifetime = source.lifetime;
         previous = key;
         if (completed != null && completed.lifetime == lifetime && completed.key.equals(key)
-                && !source.live && source.failure == null && !lifetime.isCancelled() && !a.isDestroyed()) {
+                && !source.live && !a.isDestroyed()) {
             pending = null;
             completed.show(view);
             if (a instanceof AtomSpectraSpectrogram) ((AtomSpectraSpectrogram)a).updateExportButton();
@@ -174,9 +188,11 @@ final class SpectrogramSelectionPreview {
                         calibrated ? energies : null, calibrated ? null : channels, incompatible);
                 results.post(() -> {
                     if (token == pending && !a.isDestroyed()) {
+                        // Verification can finish after the worker has queued this result.
+                        if (rejectInvalidArchive(a, view, source)) return;
                         pending = null;
                         if (a instanceof AtomSpectraSpectrogram) ((AtomSpectraSpectrogram)a).updateExportButton();
-                        completed = source.live || source.failure != null ? null : result;
+                        completed = source.live ? null : result;
                         result.show(view);
                     }
                 });

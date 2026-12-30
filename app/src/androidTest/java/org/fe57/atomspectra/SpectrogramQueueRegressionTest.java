@@ -1,6 +1,7 @@
 package org.fe57.atomspectra;
 
 import android.content.Context;
+import android.location.Location;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.After;
 import org.junit.Before;
@@ -598,6 +599,50 @@ public class SpectrogramQueueRegressionTest {
         }
     }
 
+    @Test public void fullQueueMergedRowKeepsNonZeroLocationAndDataSnapshotAfterSourceMutation() throws Exception {
+        fill();
+        Spectrum source = sample(9, date(9), false);
+        Location fix = new Location("gps");
+        fix.setLatitude(56.5);
+        fix.setLongitude(37.25);
+        fix.setTime(date(9));
+        recorder.frame(source, "A", 1, false, fix, 0, null, SensitivityProfile.NANO8);
+        assertTrue("The continuous tail frame must coalesce", recorder.acceptingFrames());
+        fix.setLatitude(-12.5);
+        fix.setLongitude(-77.25);
+        fix.setTime(date(50));
+        source.setSpectrumOnly(new long[]{900, 800, 0, 0});
+        source.setSpectrumTime(59);
+        source.setSpectrumDate(date(50));
+        source.setDeviceInfo("mutated source");
+        release.countDown();
+        stop();
+
+        assertEquals(0, failures.get());
+        verify(9);
+        File file = data.archive().tail().file;
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+            assertTrue(reader.isComplete());
+            assertEquals(8, reader.rowCount());
+            aswf8.Spectrum last = reader.readRow(7);
+            assertArrayEquals(new long[]{2, 4, 0, 0}, last.counts);
+            assertEquals(2_000_000L, last.durationUs);
+            assertEquals(date(9) * 10000L, last.endTicks);
+            RowTelemetry telemetry = RowTelemetry.decode(last.fields, true);
+            assertEquals(56.5, telemetry.latitude, 0.0);
+            assertEquals(37.25, telemetry.longitude, 0.0);
+            assertEquals(date(9), telemetry.fixMillis, 0.001);
+        }
+    }
+
+    @Test public void fullQueueWithoutCoalescibleTailAfterSuspensionRejectsAndKeepsQueuedRows() throws Exception {
+        fill();
+        recorder.suspended();
+        send(9, "A", 1, false, date(9), false);
+        rejectedRun();
+        assertEquals(app.getString(R.string.spg_queue_full), failure.get().getMessage());
+    }
+
     @Test public void queuedWriteFailureBeforeFullQueueRejectionDoesNotCloseOrConfirmAgain() throws Exception {
         syncThrough = 1;
         failBeforeWrite = 2;
@@ -634,5 +679,62 @@ public class SpectrogramQueueRegressionTest {
             assertEquals(1000000L, row.durationUs);
             assertEquals(date(1) * 10000L, row.endTicks);
         }
+    }
+
+    @Test public void fullQueueKeepsSnapshotWithoutPredecessorAsFreshBaseline() throws Exception {
+        frame(0, "A");
+        assertTrue(opened.await(10, TimeUnit.SECONDS));
+        File first = track(data.archive().tail().file);
+        frame(1, "A");
+        assertTrue(blocked.await(10, TimeUnit.SECONDS));
+        for (int i = 2; i <= 7; i++) frame(i, "A");
+        recorder.suspended();
+        frame(10, "A");
+        assertTrue(recorder.acceptingFrames());
+        frame(11, "A");
+        assertFalse(recorder.acceptingFrames());
+        release.countDown();
+        assertTrue(failed.await(10, TimeUnit.SECONDS));
+        stop();
+
+        assertEquals(1, failures.get());
+        assertEquals(2, opens.get());
+        assertEquals(2, closes.get());
+        assertEquals(app.getString(R.string.spg_queue_full), failure.get().getMessage());
+        assertComplete(first, 7, 7, 14, 7_000_000L);
+        File second = track(data.archive().tail().file);
+        assertNotEquals(first, second);
+        assertComplete(second, 0, 0, 0, 0);
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(second.getPath())) {
+            assertArrayEquals(new double[]{20, 40, 0, 0}, reader.baseline(), 0);
+        }
+    }
+
+    @Test public void fullQueueRejectsNonFiniteDeviceTimeAndKeepsLastGoodFrame() throws Exception {
+        fill();
+        recorder.frame(sample(9, date(9), false).setSpectrumTime(Double.POSITIVE_INFINITY),
+                "A", 1, false, null, 0, null, SensitivityProfile.NANO8);
+        rejectedRun();
+        assertEquals(app.getString(R.string.spg_queue_full), failure.get().getMessage());
+        assertEquals(Collections.singletonList(date(8)), confirmations);
+    }
+
+    @Test public void fullQueueControlsRemappedLengthChangeWithinSameSourceChannelCountAndDevice() throws Exception {
+        fill();
+        frame(9, "A");
+        assertTrue("Equal-length continuation still coalesces", recorder.acceptingFrames());
+        Spectrum remapped = sample(10, date(10), false)
+                .setSpectrumOnly(new long[]{20, 40, 0, 0, 0});
+        assertEquals(4, remapped.getSourceChannelCount());
+        assertEquals(5, remapped.getDataArray().length);
+        recorder.frame(remapped, "A", 1, false, null, 0, null, SensitivityProfile.NANO8);
+        assertFalse("Array length mismatch must not inherit the mergeable tail", recorder.acceptingFrames());
+        release.countDown();
+        assertTrue(failed.await(10, TimeUnit.SECONDS));
+        stop();
+        assertEquals(1, failures.get());
+        assertEquals(1, closes.get());
+        assertEquals(app.getString(R.string.spg_queue_full), failure.get().getMessage());
+        verify(9);
     }
 }

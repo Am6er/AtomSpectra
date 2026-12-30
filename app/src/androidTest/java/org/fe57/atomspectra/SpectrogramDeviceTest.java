@@ -131,6 +131,68 @@ public class SpectrogramDeviceTest {
         verifyBlockCacheInvalidation(true);
     }
 
+    // File.length() and lastModified() are separate probes from stat(). Reproduce
+    // replacements between probes without racing a second writer on the device.
+    private static void verifyBlockIdentity(SpectrogramArchive.Part part) throws Exception {
+        android.system.StructStat s = android.system.Os.stat(part.file.getPath());
+        java.lang.reflect.Method create = SpectrogramBlockSums.class.getDeclaredMethod("create",
+                SpectrogramArchive.Part.class, int.class, long.class, android.system.StructStat.class);
+        create.setAccessible(true);
+        assertBlockIdentity(create, part, s, true);
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            assertBlockIdentity(create, part, new android.system.StructStat(s.st_dev ^ 1, s.st_ino,
+                    s.st_mode, s.st_nlink, s.st_uid, s.st_gid, s.st_rdev, s.st_size,
+                    s.st_atim, s.st_mtim, s.st_ctim, s.st_blksize, s.st_blocks), false);
+            assertBlockIdentity(create, part, new android.system.StructStat(s.st_dev, s.st_ino,
+                    s.st_mode, s.st_nlink, s.st_uid, s.st_gid, s.st_rdev, s.st_size + 1,
+                    s.st_atim, s.st_mtim, s.st_ctim, s.st_blksize, s.st_blocks), false);
+            android.system.StructTimespec prior = new android.system.StructTimespec(
+                    s.st_mtim.tv_sec, s.st_mtim.tv_nsec ^ 1);
+            assertBlockIdentity(create, part, new android.system.StructStat(s.st_dev, s.st_ino,
+                    s.st_mode, s.st_nlink, s.st_uid, s.st_gid, s.st_rdev, s.st_size,
+                    s.st_atim, prior, s.st_ctim, s.st_blksize, s.st_blocks), false);
+        } else {
+            assertBlockIdentity(create, part, new android.system.StructStat(s.st_dev, s.st_ino,
+                    s.st_mode, s.st_nlink, s.st_uid, s.st_gid, s.st_rdev, s.st_size,
+                    s.st_atime, s.st_mtime, s.st_ctime - 1, s.st_blksize, s.st_blocks), false);
+        }
+    }
+
+    private static void assertBlockIdentity(java.lang.reflect.Method create,
+            SpectrogramArchive.Part part, android.system.StructStat identity, boolean expected) throws Exception {
+        SpectrogramBlockSums cache = (SpectrogramBlockSums) create.invoke(null, part, 256, 1L << 20, identity);
+        assertNotNull(cache);
+        assertEquals(expected, cache.current(part));
+    }
+
+    @Test public void overviewTrimSkipsUnlistablePathAndKeepsGoingAfterFailedDeletion() throws Exception {
+        org.junit.rules.TemporaryFolder cache = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        cache.create();
+        try {
+            java.lang.reflect.Method trim = SpectrogramOverview.class.getDeclaredMethod("trim", File.class, long.class);
+            trim.setAccessible(true);
+            File unrelated = cache.newFile("unrelated.dat");
+            java.nio.file.Files.write(unrelated.toPath(), new byte[]{7});
+            assertNull(unrelated.listFiles());
+            trim.invoke(null, unrelated, 0L);
+            assertArrayEquals(new byte[]{7}, java.nio.file.Files.readAllBytes(unrelated.toPath()));
+
+            File blocked = cache.newFolder("blocked.summary");
+            File payload = new File(blocked, "keep.bin");
+            java.nio.file.Files.write(payload.toPath(), new byte[]{1, 2});
+            File stale = cache.newFile("stale.summary");
+            java.nio.file.Files.write(stale.toPath(), new byte[]{3});
+            assertTrue(blocked.setLastModified(1700000000000L));
+            assertTrue(blocked.lastModified() < stale.lastModified());
+            trim.invoke(null, cache.getRoot(), 0L);
+            assertArrayEquals(new byte[]{1, 2}, java.nio.file.Files.readAllBytes(payload.toPath()));
+            assertFalse(stale.exists());
+            assertArrayEquals(new byte[]{7}, java.nio.file.Files.readAllBytes(unrelated.toPath()));
+        } finally {
+            cache.delete();
+        }
+    }
+
     private void verifyBlockCacheInvalidation(boolean inPlace) throws Exception {
         File original = File.createTempFile("block-old", ".aswf", app.getCacheDir());
         File next = File.createTempFile("block-new", ".aswf", app.getCacheDir());
@@ -149,6 +211,7 @@ public class SpectrogramDeviceTest {
             SpectrogramArchive archive = new SpectrogramArchive();
             SpectrogramArchive.Part part = new SpectrogramArchive.Part(original, 8, token);
             archive.append(part);
+            if (!inPlace) verifyBlockIdentity(part);
             part.blocks = SpectrogramBlockSums.forFile(part, 256, 1 << 20);
             assertNotNull(part.blocks);
             try (SpectrogramReader reader = new SpectrogramReader(original, 8)) {
@@ -551,6 +614,107 @@ public class SpectrogramDeviceTest {
         assertEquals(0, t.latitude, 0);
         assertEquals(-10, t.altitude, 0);
         assertEquals(fix.getTime(), t.fixMillis, 0);
+    }
+
+    @Test public void disappearedLocalSeriesAndWrongFormatCannotReplaceOpenRows() throws Exception {
+        File txt = File.createTempFile("wrong-local", ".txt", app.getCacheDir());
+        try (FileOutputStream stream = new FileOutputStream(txt)) {
+            stream.write(("FORMAT: 3\ncomment\n0\n0\n0\n0\nname\ndevice\n1\n5\n1\n0\n3\n0\n0\n0\n0\n0\n"
+                    + "1000\n0\n30\n1\n1\t2\t0\t0\t5\n").getBytes(StandardCharsets.UTF_8));
+        }
+        File originalFile = new File(app.getCacheDir(), "local-" + System.nanoTime() + ".aswf");
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(originalFile.getPath(), 2)) {
+            writer.write(new long[]{11, 5}, 2000000);
+            writer.complete();
+        }
+        data.clear();
+        try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            CountDownLatch opened = new CountDownLatch(1);
+            screen.onActivity(a -> new SpectrogramLoader(a).openLocal(Collections.singletonList(originalFile), () -> {
+                a.publishPage(0, 0);
+                opened.countDown();
+            }, () -> {}));
+            assertTrue(opened.await(15, TimeUnit.SECONDS));
+            String original = data.getRecordingId();
+            SpectrogramArchive archive = data.archive();
+            assertEquals(originalFile, archive.tail().file);
+            screen.onActivity(a -> a.applyRegion(false, 0, 0));
+            for (int attempt = 0; attempt < 3; attempt++) {
+                List<File> files = attempt == 0 ? Collections.singletonList(txt) : Collections.emptyList();
+                boolean local = attempt != 2;
+                AtomicInteger accepted = new AtomicInteger(), completed = new AtomicInteger();
+                CountDownLatch finished = new CountDownLatch(1);
+                screen.onActivity(a -> {
+                    SpectrogramLoader loader = new SpectrogramLoader(a);
+                    Runnable done = () -> {
+                        completed.incrementAndGet();
+                        finished.countDown();
+                    };
+                    if (local) loader.openLocal(files, accepted::incrementAndGet, done);
+                    else loader.open(Collections.emptyList(), accepted::incrementAndGet, done);
+                });
+                assertTrue(finished.await(15, TimeUnit.SECONDS));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertEquals(1, completed.get());
+                assertEquals(files.toString(), 0, accepted.get());
+                assertEquals(original, data.getRecordingId());
+                assertEquals(1, data.rowCount());
+                assertArrayEquals(new double[]{5.5, 2.5}, data.takeSnapshot().averageSpectrum(0, 0, 0, 0), 0);
+                assertTrue(txt.isFile());
+                if (attempt == 1) screen.recreate();
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertSame(archive, plot.getSnapshot().source);
+                    assertEquals(0, plot.sliceFirst());
+                    assertEquals(0, plot.sliceLast());
+                    assertTrue(a.findViewById(R.id.buttonExportSpectrum).isEnabled());
+                });
+            }
+        } finally {
+            data.clear();
+            assertTrue(originalFile.delete());
+            assertTrue(txt.delete());
+        }
+    }
+
+    @Test public void directImportOfPreviouslySelectedHeaderOnlyTextKeepsRoundedBaselineAndZeroRows() throws Exception {
+        // A TXT file can lose its rows between selection and opening. It still has a valid baseline.
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        String oldDirectory = prefs.getString(key, null);
+        File txt = File.createTempFile("baseline", ".txt", app.getCacheDir());
+        try (FileOutputStream stream = new FileOutputStream(txt)) {
+            stream.write(("FORMAT: 3\ncomment\n0\n0\n0\n0\nname\ndevice\n1\n5\n1\n0\n3\n0.1\n0\n0\n0\n0\n")
+                    .getBytes(StandardCharsets.UTF_8));
+        }
+        data.clear();
+        try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            assertTrue(prefs.edit().remove(key).commit());
+            CountDownLatch loaded = new CountDownLatch(1);
+            screen.onActivity(a -> new SpectrogramLoader(a).open(Collections.singletonList(Uri.fromFile(txt)),
+                    loaded::countDown, () -> {}));
+            assertTrue(loaded.await(15, TimeUnit.SECONDS));
+            SpectrogramArchive.Part part = data.archive().tail();
+            created.add(part.file);
+            assertTrue(part.bounds.rounded);
+            assertEquals(0, data.rowCount());
+            assertEquals(0, part.count);
+            assertTrue(part.complete);
+            assertTrue(txt.isFile());
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(part.file.getPath())) {
+                assertArrayEquals(new double[]{.1, 0, 0, 0, 0}, reader.baseline(), 0);
+                assertEquals(3, reader.metadata().getJSONArray("calibration").getDouble(1), 0);
+            }
+        } finally {
+            data.clear();
+            try {
+                releaseTestRecordings();
+                created.clear();
+            } finally {
+                assertTrue(prefs.edit().putString(key, oldDirectory).commit());
+                assertTrue(txt.delete());
+            }
+        }
     }
 
     @Test public void txtOpensAsV8AndWindowSurvivesRecreation() throws Exception {
@@ -1131,6 +1295,80 @@ public class SpectrogramDeviceTest {
         if (error.get() != null) throw error.get();
     }
 
+    @Test public void recordingStartedBeforePublicationCannotReplaceArchiveAndLoaderCanReopen() throws Exception {
+        data.clear();
+        File currentFile = new File(app.getCacheDir(), "recording-current-" + System.nanoTime() + ".aswf"), nextFile = new File(app.getCacheDir(), "recording-next-" + System.nanoTime() + ".aswf");
+        aswf8.AswfWriter.write(currentFile.getPath(), 4, Collections.singletonList(aswf8.Spectrum.of(new long[]{11, 5, 0, 0}, 1000000L, 0)));
+        aswf8.AswfWriter.write(nextFile.getPath(), 4, Collections.singletonList(
+                aswf8.Spectrum.of(17000000000000000L, 1000000L, 1, 0, 255,
+                        new long[]{77, 88, 0, 0}, new double[]{0, 1}, Collections.emptyMap())));
+        java.lang.reflect.Field recording = AtomSpectraService.class.getDeclaredField("is_recording"), active = AtomSpectraService.class.getDeclaredField("spgRecordingActive"), recorderWorker = SpectrogramRecorder.class.getDeclaredField("worker");
+        recording.setAccessible(true); active.setAccessible(true); recorderWorker.setAccessible(true);
+        boolean oldRecording = recording.getBoolean(null), oldActive = active.getBoolean(null);
+        AtomicReference<Exception> error = new AtomicReference<>();
+        CountDownLatch opened = new CountDownLatch(1), updated = new CountDownLatch(1), release = new CountDownLatch(1);
+        SpectrogramRecorder recorder = null;
+        boolean shutDown = false;
+        try {
+            setFlag(recording, false); setFlag(active, false);
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                AtomicInteger accepted = new AtomicInteger(), completed = new AtomicInteger();
+                loadLocal(screen, currentFile, accepted, completed, null);
+                assertEquals(1, accepted.get()); assertEquals(1, completed.get());
+                SpectrogramArchive current = data.archive(); assertEquals(1, data.rowCount());
+                for (int mode = 0; mode < 2; mode++) {
+                    accepted.set(0); completed.set(0);
+                    final boolean recordingOn = mode == 0;
+                    loadLocal(screen, nextFile, accepted, completed, () -> { setFlag(recording, recordingOn); setFlag(active, !recordingOn); });
+                    assertEquals(1, completed.get()); assertEquals(0, accepted.get());
+                    assertSame(current, data.archive()); assertEquals(1, data.rowCount());
+                }
+                setFlag(recording, false); setFlag(active, false);
+                recorder = new SpectrogramRecorder(app, new SpectrogramRecorder.Listener() {
+                    public void opened() { trackRecording(); opened.countDown(); }
+                    public void updated() {
+                        updated.countDown();
+                        try { if (!release.await(15, TimeUnit.SECONDS)) error.set(new Exception("Writer stalled")); }
+                        catch (InterruptedException e) { Thread.currentThread().interrupt(); error.set(e); }
+                    }
+                    public void closed() {}
+                    public void failed(Exception e) { error.set(e); }
+                });
+                recorder.frame(detectorFrame(10, 20, 10, DETECTOR_TIME), "detector-A", 2, false, null, Float.NaN, null, SensitivityProfile.NANO8);
+                awaitDetector(opened, "Recorder did not open");
+                recorder.frame(detectorFrame(13, 25, 12, DETECTOR_TIME + 2000), "detector-A", 2, false, null, Float.NaN, null, SensitivityProfile.NANO8);
+                awaitDetector(updated, "Second row was not written");
+                SpectrogramArchive live = data.archive(); assertEquals(1, data.rowCount());
+                accepted.set(0); completed.set(0);
+                loadLocal(screen, nextFile, accepted, completed, () -> assertTrue(SpectrogramRecorder.hasPendingWork()));
+                assertEquals(0, accepted.get()); assertEquals(1, completed.get()); assertSame(live, data.archive()); assertEquals(1, data.rowCount());
+                release.countDown(); recorder.shutdown(() -> {}); shutDown = true;
+                assertTrue("Recorder did not stop", ((java.util.concurrent.ExecutorService) recorderWorker.get(recorder)).awaitTermination(15, TimeUnit.SECONDS));
+                assertFalse(SpectrogramRecorder.hasPendingWork()); assertNull(error.get());
+                accepted.set(0); completed.set(0);
+                loadLocal(screen, nextFile, accepted, completed, null);
+                assertEquals(1, accepted.get()); assertEquals(1, completed.get()); assertNotSame(live, data.archive()); assertEquals(nextFile, data.archive().tail().file); assertEquals(1, data.rowCount());
+                Spectrum loaded = SpectrogramRangeExporter.read(app, data.takeSnapshot().resolveExportRanges(0, 0, 0, 0), "loaded", new CancellationToken(), ignored -> {});
+                assertEquals(165, loaded.getTotalCounts()); assertEquals(1, loaded.getSpectrumTime(), 0); assertArrayEquals(new long[]{77, 88, 0, 0}, loaded.getDataArray());
+            }
+        } finally {
+            setFlag(recording, oldRecording); setFlag(active, oldActive);
+            release.countDown(); if (recorder != null) { if (!shutDown) recorder.shutdown(() -> {}); assertTrue("Recorder did not stop", ((java.util.concurrent.ExecutorService) recorderWorker.get(recorder)).awaitTermination(15, TimeUnit.SECONDS)); }
+            data.clear(); SpectrogramUIViewState.instance.onNewRecording(""); assertTrue(currentFile.delete()); assertTrue(nextFile.delete());
+        }
+    }
+
+    private static void loadLocal(ActivityScenario<AtomSpectraSpectrogram> screen, File file, AtomicInteger accepted, AtomicInteger completed, Runnable afterOpen) throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        screen.onActivity(a -> { new SpectrogramLoader(a).openLocal(Collections.singletonList(file), accepted::incrementAndGet, () -> { completed.incrementAndGet(); done.countDown(); }); if (afterOpen != null) afterOpen.run(); });
+        assertTrue("Loader did not finish", done.await(15, TimeUnit.SECONDS));
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+    }
+
+    private static void setFlag(java.lang.reflect.Field field, boolean value) {
+        try { field.setBoolean(null, value); } catch (IllegalAccessException e) { throw new AssertionError(e); }
+    }
+
     @Test public void deferredOverviewWarnsAboutSequenceGapWithoutBlockingReadableRows() throws Exception {
         verifyDeferredOverviewWarning(true);
     }
@@ -1217,6 +1455,50 @@ public class SpectrogramDeviceTest {
                     + (reader.complete ? "" : "/" + part.snapshotKey);
             return new File(new File(app.getCacheDir(), "aswf-overview"),
                     Integer.toHexString(key.hashCode()) + ".summary");
+        }
+    }
+
+    @Test public void emptyLegacyMetadataKeepsStableResultNameAndSource() throws Exception {
+        File txt = File.createTempFile("emptyMetadata", ".txt", app.getCacheDir());
+        String text = "FORMAT: 3\ncomment\n0\n0\n0\n0\n\ndevice\n1\n5\n1\n0\n3\n0\n0\n0\n0\n0\n"
+                + "1000\n0\n30\n1\n1\t2\t0\t0\t5\n"
+                + "2000\n0\n30\n1\n2\t3\t0\t0\t5\n";
+        byte[] content = text.getBytes(StandardCharsets.UTF_8);
+        try (FileOutputStream stream = new FileOutputStream(txt)) { stream.write(content); }
+        data.clear();
+        try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            CountDownLatch loaded = new CountDownLatch(1);
+            screen.onActivity(a -> new SpectrogramLoader(a).open(Collections.singletonList(Uri.fromFile(txt)),
+                    loaded::countDown, () -> {}));
+            assertTrue(loaded.await(15, TimeUnit.SECONDS));
+            SpectrogramArchive.Part part = data.archive().tail();
+            created.add(part.file);
+            assertEquals(txt.getName(), part.displayName);
+            assertEquals("", part.header.title);
+            assertEquals(0, part.header.time);
+            assertEquals(8, part.header.format);
+            assertEquals(2, data.rowCount());
+            String result = part.file.getName();
+            assertFalse(result.isEmpty());
+            assertEquals(result, new File(result).getName());
+            assertTrue(result.startsWith(txt.getName().split("[.]")[0]));
+            assertTrue(result.endsWith(".aswf"));
+            assertTrue(result.getBytes(StandardCharsets.UTF_8).length <= 255);
+            assertTrue(txt.isFile());
+            assertArrayEquals(content, java.nio.file.Files.readAllBytes(txt.toPath()));
+            assertEquals(8, SpectrogramReader.version(part.file));
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(part.file.getPath())) {
+                assertTrue(reader.isComplete());
+                assertEquals(2, reader.rowCount());
+                assertArrayEquals(new double[]{0, 0, 0, 0, 0}, reader.baseline(), 0);
+                assertEquals("", reader.metadata().getJSONObject("original").getJSONArray("lines").getString(6));
+            }
+        } finally {
+            data.clear();
+            try {
+                releaseTestRecordings();
+                created.clear();
+            } finally { assertTrue(txt.delete()); }
         }
     }
 }

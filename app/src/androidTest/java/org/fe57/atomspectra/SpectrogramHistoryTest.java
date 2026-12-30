@@ -57,10 +57,25 @@ public class SpectrogramHistoryTest {
             assertEquals(259, reader.rowCount());
             assertEquals(258, reader.readRow(258).counts[1]);
         } finally {
-            repaired.delete();
-            new File(app.getFilesDir(), "aswf-crash-ready").delete();
-            marker.edit().clear().apply();
+            SpectrogramStorage.abandonRecovery(app, repaired);
+            assertFalse(repaired.exists());
         }
+        // The separate host check leaves the APK installed. Do not hand its interrupted
+        // recording to the next instrumentation process as a genuine pending publication.
+        String series = marker.getString("id", "");
+        assertFalse(series.isEmpty());
+        assertEquals(java.util.Collections.singletonList(file), SpectrogramCatalog.files(app, series));
+        assertEquals(new File(app.getFilesDir(), "spectrograms"), file.getParentFile());
+        assertTrue(file.delete());
+        assertTrue(app.getSharedPreferences("aswf-series", 0).edit().remove(series).commit());
+        for (String store : new String[]{"pending-aswf", "aswf-native"}) {
+            android.content.SharedPreferences journal = app.getSharedPreferences(store, 0);
+            assertTrue(journal.edit().remove(file.getName()).commit());
+            assertFalse(journal.contains(file.getName()));
+        }
+        File ready = new File(app.getFilesDir(), "aswf-crash-ready");
+        if ("verify".equals(mode)) assertTrue(ready.delete());
+        assertTrue(marker.edit().clear().commit());
     }
 
     @Test public void tornRowRecoveryDoesNotChangeOriginalAndResumeDoesNotDuplicate() throws Exception {
@@ -503,6 +518,49 @@ public class SpectrogramHistoryTest {
         return part;
     }
 
+    @Test public void oversizedSummaryIsDiscardedWithoutRejectingTheVerifiedArchive() throws Exception {
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        SpectrogramArchive archive = new SpectrogramArchive();
+        try {
+            Context local = new android.content.ContextWrapper(app) {
+                @Override public File getCacheDir() { return sandbox.getRoot(); }
+            };
+            File file = new File(sandbox.getRoot(), "changing-grid.aswf");
+            // A stride of two would normally permit one block per pair. Alternating
+            // grids force 5500 blocks, each with at least 256 long and float values.
+            int rows = 5500;
+            assertTrue((long) rows * 256 * (8 + 4) > 16 * SpectrogramMemory.MIB);
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+                for (int i = 0; i < rows; i++) {
+                    writer.write(aswf8.Spectrum.of(10000000L * (i + 1), 1000000, 1, i, 255,
+                            new long[]{i, 1, 0}, new double[]{0, 1 + (i & 1)}, null));
+                }
+                writer.complete();
+            }
+            CancellationToken token = new CancellationToken();
+            SpectrogramArchive.Part part = new SpectrogramArchive.Part(file, 8, token, ignored -> {}, null, true);
+            assertTrue(part.deferred);
+            archive.append(part);
+            SpectrogramOverview.prepare(local, archive);
+            archive.awaitVerified(token);
+            assertNull(archive.failure);
+            assertNotNull(part.verified);
+            assertEquals(rows * 10000000L, part.verified.end);
+            File folder = new File(local.getCacheDir(), "aswf-overview");
+            assertArrayEquals(new String[0], folder.list());
+            assertEquals(rows, archive.total);
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+                assertTrue(reader.isComplete());
+                assertArrayEquals(new long[]{rows - 1, 1, 0}, reader.readRow(rows - 1).counts);
+                assertArrayEquals(new double[]{0, 2}, reader.readRow(rows - 1).calibration, 0);
+            }
+        } finally {
+            archive.releaseImports();
+            sandbox.delete();
+        }
+    }
+
     @Test public void deferredValidationDetectsOverlapHiddenByOrderedBoundaryRows() throws Exception {
         org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
         sandbox.create();
@@ -929,6 +987,44 @@ public class SpectrogramHistoryTest {
         }
     }
 
+    @Test public void oldPageRejectsNewLiveAnchorsAndDetachedOriginCanFollowAgain() {
+        AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+        assertEquals("", data.takeSnapshot().firstSuffix());
+        SpectrogramArchive archive = new SpectrogramArchive();
+        File file = new File(app.getCacheDir(), "anchor-" + System.nanoTime() + ".aswf");
+        archive.live = true;
+        archive.append(new SpectrogramArchive.Part(file, "A", 2, 1));
+        AtomSpectraSpectrogramData initial = new AtomSpectraSpectrogramData();
+        initial.addWindowSegment(Uri.fromFile(file), 8, 0, "A");
+        initial.addDelta(new long[]{1, 0}, 1, 1000, new double[]{0, 1}, RowTelemetry.EMPTY);
+        data.replace(initial, archive, 0);
+        AtomSpectraSpectrogramData.Snapshot first = data.takeSnapshot();
+        data.addDelta(new long[]{2, 0}, 1, 2000, new double[]{0, 1}, RowTelemetry.EMPTY);
+        AtomSpectraSpectrogramData.Snapshot latest = data.takeSnapshot();
+        AtomSpectraSpectrogramView.SelectionBound a = first.project(0), b = latest.project(1);
+        assertNotNull(a);
+        assertNotNull(b);
+        assertEquals(1, first.globalRow(b));
+        assertNull(first.range(a, b));
+        assertNull(first.range(b, a));
+        assertEquals(1, latest.range(a, b).last);
+        AtomSpectraSpectrogramData detached = new AtomSpectraSpectrogramData();
+        detached.addWindowSegment(Uri.fromFile(file), 8, 0, "A");
+        detached.addDelta(new long[]{1, 0}, 1, 1000, new double[]{0, 1}, RowTelemetry.EMPTY);
+        assertTrue(data.moveWindow(detached, archive, 0));
+        assertFalse(data.followsTail());
+        assertEquals(1, data.takeSnapshot().rowCount());
+        assertTrue(data.releaseShortPage(data.takeSnapshot()));
+        assertTrue(data.followsTail());
+        assertEquals(2, data.takeSnapshot().rowCount());
+        data.interrupted(file);
+        assertTrue(archive.incomplete);
+        data.interrupted(file);
+        assertFalse(archive.live);
+        assertEquals(2, archive.total);
+        data.clear();
+    }
+
     @Test public void bandReloadUsesOriginalChannelsAndWindowOffset() throws Exception {
         File file = File.createTempFile("band-", ".aswf", app.getCacheDir());
         assertTrue(file.delete());
@@ -952,7 +1048,24 @@ public class SpectrogramHistoryTest {
         assertEquals(104, s.chart.get(0).total, 0);
         assertEquals(4, s.chart.get(0).value(band), 0);
         assertEquals(6, s.chart.get(2).value(band), 0);
-        file.delete();
+        // Only the middle row has an out-of-date band. Preserve both cached ends.
+        s.chart.get(1).update(SpectrogramBand.FULL, new long[]{5, 100}, 1, new double[]{0, 1});
+        assertTrue(Double.isNaN(s.chart.get(1).value(band)));
+        s.refreshBand(band, token);
+        assertEquals(5, s.chart.get(1).value(band), 0);
+        assertTrue(file.delete());
+        s.refreshBand(band, token);
+        for (int i = 0; i < 3; i++) assertEquals(4 + i, s.chart.get(i).value(band), 0);
+
+        AtomSpectraSpectrogramData memory = new AtomSpectraSpectrogramData();
+        memory.addWindowSegment(null, 0, 0);
+        memory.addDelta(new long[]{11, 3}, 2, 2000, new double[]{0, 1}, RowTelemetry.EMPTY);
+        AtomSpectraSpectrogramData.SegmentData local = memory.takeSnapshot().getSegments().get(0);
+        SpectrogramBand missing = new SpectrogramBand(false, 0, 0);
+        local.refreshBand(missing, token);
+        assertTrue(Double.isNaN(local.chart.get(0).value(missing)));
+        assertEquals(7, local.chart.get(0).total, 0);
+        memory.clear();
     }
     private static AtomSpectraSpectrogramView findSpectrogram(View view) {
         if (view instanceof AtomSpectraSpectrogramView) return (AtomSpectraSpectrogramView) view;
@@ -987,6 +1100,25 @@ public class SpectrogramHistoryTest {
             plot.layout(0, 0, plot.getWidth(), height);
         }
         return plot.linesPerScreen() == navigationWindow(plot) ? navigationWindow(plot) : -1;
+    }
+
+    private static int liveNavigationWindow(AtomSpectraSpectrogramView plot) {
+        int cap = SpectrogramMemory.window(plot.getWidth(), plot.getHeight(), 1);
+        return Math.min(cap, Math.max(256, plot.linesPerScreen() * 2 + 128));
+    }
+
+    private static int fitPlotToLiveWindow(AtomSpectraSpectrogramView plot) {
+        int height = plot.getHeight();
+        for (int pass = 0; pass < 16; pass++) {
+            int lines = plot.linesPerScreen();
+            int window = liveNavigationWindow(plot);
+            if (lines == window) return window;
+            int next = height + (window - lines) * plot.linePixels();
+            if (next <= 0 || next == height) break;
+            height = next;
+            plot.layout(0, 0, plot.getWidth(), height);
+        }
+        return plot.linesPerScreen() == liveNavigationWindow(plot) ? liveNavigationWindow(plot) : -1;
     }
 
     private static AtomSpectraSpectrogramData.Snapshot panAndAwait(
@@ -1150,6 +1282,254 @@ public class SpectrogramHistoryTest {
             model.clear();
             SpectrogramUIViewState.instance.onNewRecording("");
             SpectrogramMemory.reset();
+            if (file != null && file.exists()) assertTrue(file.delete());
+        }
+    }
+    @Test public void livePartialPanAndBinChangeKeepBoundsSelectionAndTailDetached() throws Exception {
+        final Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        final AtomSpectraSpectrogramView[] plotRef = new AtomSpectraSpectrogramView[1];
+        final SpectrogramNavigator[] navigatorRef = new SpectrogramNavigator[1];
+        final int[][] originalBounds = new int[1][];
+        final int[] originalVisibility = new int[1];
+        final int[] linePixels = new int[1];
+        final SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        final int savedSbin = state.sbin;
+        final android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        final boolean hadSbin = prefs.contains(Constants.CONFIG.CONF_SPG_SBIN);
+        final int savedSbinPref = prefs.getInt(Constants.CONFIG.CONF_SPG_SBIN, 1);
+        Activity started = null;
+        File file = null;
+        model.clear();
+        SpectrogramMemory.reset();
+        try {
+            final AtomSpectraSpectrogram activity = (AtomSpectraSpectrogram) instrumentation.startActivitySync(
+                    new Intent(app, AtomSpectraSpectrogram.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            started = activity;
+            instrumentation.waitForIdleSync();
+
+            final int[] windowRef = new int[1];
+            instrumentation.runOnMainSync(() -> {
+                AtomSpectraSpectrogramView plot = findSpectrogram(activity.findViewById(android.R.id.content));
+                assertNotNull("Spectrogram view is missing", plot);
+                plotRef[0] = plot;
+                originalBounds[0] = new int[]{plot.getLeft(), plot.getTop(), plot.getRight(), plot.getBottom()};
+                originalVisibility[0] = plot.getVisibility();
+                plot.setVisibility(View.GONE);
+                windowRef[0] = fitPlotToLiveWindow(plot);
+                linePixels[0] = plot.linePixels();
+            });
+            final int window = windowRef[0];
+            assertTrue("Cannot align viewport with live navigator window", window > 0);
+            assertTrue("Sub-row overflow requires more than one pixel per row", linePixels[0] > 1);
+
+            final int total = 2 * window;
+            file = File.createTempFile("navigator-live-", ".aswf", app.getCacheDir());
+            assertTrue(file.delete());
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 3)) {
+                for (int i = 0; i < total; i++) writer.write(new long[]{i + 1, 1, 0}, 1000000);
+                writer.complete();
+            }
+            final SpectrogramArchive archive = new SpectrogramArchive();
+            archive.id = "navigator-live-partial";
+            archive.live = true;
+            archive.append(new SpectrogramArchive.Part(file, 8, new CancellationToken()));
+            final int startRow = total - window;
+            final int selectedLeft = startRow + window / 4;
+            final int selectedRight = startRow + window * 3 / 4;
+            final AtomicReference<AtomSpectraSpectrogramData.Snapshot> shown = new AtomicReference<>();
+            final AtomicReference<CountDownLatch> pending = new AtomicReference<>();
+            final AtomSpectraSpectrogramData[] pageRef = {archive.window(startRow, window,
+                    new CancellationToken(), ignored -> {})};
+            final AtomSpectraSpectrogramView plot = plotRef[0];
+
+            instrumentation.runOnMainSync(() -> {
+                model.replace(pageRef[0], archive, startRow);
+                AtomSpectraSpectrogramData.Snapshot initial = model.takeSnapshot();
+                state.onNewRecording(archive.id);
+                state.fitTime = false;
+                state.autoScroll = false;
+                state.sbin = 1;
+                state.selectRegion(false);
+                AtomSpectraSpectrogramView.SelectionBound zero =
+                        AtomSpectraSpectrogramView.SelectionBound.zeroIndex();
+                state.setSelection(zero, zero, initial.atRow(selectedLeft), initial.atRow(selectedRight));
+                state.pin(initial);
+                plot.renderSpectrogram(initial, state, false);
+                shown.set(plot.getSnapshot());
+                SpectrogramNavigator navigator = new SpectrogramNavigator(activity, plot, () -> plot.invalidate());
+                navigatorRef[0] = navigator;
+                plot.setOnSpectrogramStateChangedListener(
+                        new AtomSpectraSpectrogramView.OnSpectrogramStateChangedListener() {
+                    @Override public void onRowSelectionChanged() {}
+                    @Override public void onVisibleChannelsChanged(int startChannel, int endChannel) {}
+                    @Override public void onViewportChanged() {
+                        CountDownLatch loaded = pending.get();
+                        if (loaded != null && plot.getSnapshot() != shown.get()) loaded.countDown();
+                    }
+                });
+                navigator.bind(initial);
+            });
+            pageRef[0] = null;
+            final SpectrogramNavigator navigator = navigatorRef[0];
+            assertNotNull(navigator);
+            AtomSpectraSpectrogramData.Snapshot current = shown.get();
+            assertTrue(model.followsTail());
+            assertNavigatorPage(plot, navigator, state, current,
+                    startRow, window, total, selectedLeft, selectedRight);
+
+            final AtomSpectraSpectrogramData.Snapshot[] result = new AtomSpectraSpectrogramData.Snapshot[1];
+            final boolean[] binAccepted = new boolean[1];
+            instrumentation.runOnMainSync(() -> binAccepted[0] = navigator.changeBin(2, -1, null));
+            assertFalse(binAccepted[0]);
+            instrumentation.runOnMainSync(() -> result[0] = plot.getSnapshot());
+            assertSame(current, result[0]);
+            assertTrue(model.followsTail());
+
+            pending.set(null);
+            instrumentation.runOnMainSync(() -> navigator.pan(1, linePixels[0]));
+            instrumentation.runOnMainSync(() -> result[0] = plot.getSnapshot());
+            assertSame(current, result[0]);
+            assertTrue(model.followsTail());
+
+            AtomSpectraSpectrogramData.Snapshot previous = current;
+            final CountDownLatch reversed = new CountDownLatch(1);
+            pending.set(reversed);
+            instrumentation.runOnMainSync(() -> {
+                navigator.pan(-1, -total * linePixels[0]);
+                navigator.pan(1, 1);
+            });
+            assertTrue("Reversed live pan was not published", reversed.await(15, TimeUnit.SECONDS));
+            instrumentation.runOnMainSync(() -> result[0] = plot.getSnapshot());
+            current = result[0];
+            assertNotSame(previous, current);
+            previous = null;
+            shown.set(current);
+            assertNavigatorPage(plot, navigator, state, current,
+                    startRow, window, total, selectedLeft, selectedRight);
+            assertFalse(model.followsTail());
+
+            current = panAndAwait(instrumentation, plot, navigator,
+                    pending, shown, -1, -total * linePixels[0]);
+            assertNavigatorPage(plot, navigator, state, current, 0, window, total, selectedLeft, selectedRight);
+            assertFalse(model.followsTail());
+
+            pending.set(null);
+            instrumentation.runOnMainSync(() -> navigator.pan(-1, -linePixels[0]));
+            instrumentation.runOnMainSync(() -> result[0] = plot.getSnapshot());
+            assertSame(current, result[0]);
+            assertFalse(model.followsTail());
+
+            previous = current;
+            final CountDownLatch topReversed = new CountDownLatch(1);
+            pending.set(topReversed);
+            instrumentation.runOnMainSync(() -> {
+                navigator.pan(1, total * linePixels[0]);
+                navigator.pan(-1, -1);
+            });
+            assertTrue("Reversed top pan was not published", topReversed.await(15, TimeUnit.SECONDS));
+            instrumentation.runOnMainSync(() -> result[0] = plot.getSnapshot());
+            current = result[0];
+            assertNotSame(previous, current);
+            previous = null;
+            shown.set(current);
+            assertNavigatorPage(plot, navigator, state, current,
+                    0, window, total, selectedLeft, selectedRight);
+            assertFalse(model.followsTail());
+
+            current = panAndAwait(instrumentation, plot, navigator,
+                    pending, shown, 1, total * linePixels[0]);
+            assertNavigatorPage(plot, navigator, state, current,
+                    startRow, window, total, selectedLeft, selectedRight);
+            assertFalse(model.followsTail());
+
+            pending.set(null);
+            instrumentation.runOnMainSync(() -> navigator.pan(1, linePixels[0]));
+            instrumentation.runOnMainSync(() -> result[0] = plot.getSnapshot());
+            assertSame(current, result[0]);
+            assertFalse(model.followsTail());
+
+            previous = current;
+            final CountDownLatch binned = new CountDownLatch(1);
+            pending.set(binned);
+            final boolean[] changed = new boolean[1];
+            instrumentation.runOnMainSync(() -> changed[0] = navigator.changeBin(2, -1, null));
+            assertTrue(changed[0]);
+            assertTrue("Live bin change was not published", binned.await(15, TimeUnit.SECONDS));
+            instrumentation.runOnMainSync(() -> result[0] = plot.getSnapshot());
+            current = result[0];
+            assertNotSame(previous, current);
+            previous = null;
+            shown.set(current);
+            assertFalse(model.followsTail());
+            assertEquals(2, current.stride());
+            assertEquals(total, current.totalRows());
+            assertEquals(total, current.firstRow() + current.rowCount());
+            assertEquals(total - 1, navigator.visibleLast());
+            assertTrue(navigator.visibleFirst() >= current.firstRow());
+            assertTrue(state.fgSelected);
+            assertFalse(state.fgLost);
+            assertEquals(selectedLeft, current.globalRow(state.fgLeftBound));
+            assertEquals(selectedRight, current.globalRow(state.fgRightBound));
+            assertEquals(selectedLeft, current.globalRow(plot.getFgLeftHandleRow()));
+            assertEquals(selectedRight, current.globalRow(plot.getFgRightHandleRow()));
+
+            previous = current;
+            final int focus = (int) Math.max(current.firstRow(),
+                    Math.min(current.firstRow() + current.rowCount() - 1, selectedRight));
+            final AtomSpectraSpectrogramView.TimeAnchor point =
+                    new AtomSpectraSpectrogramView.TimeAnchor(focus, .5f, .5f);
+            final CountDownLatch focusedLatch = new CountDownLatch(1);
+            pending.set(focusedLatch);
+            final boolean[] focusedAccepted = new boolean[1];
+            instrumentation.runOnMainSync(() -> focusedAccepted[0] = navigator.changeBin(4, focus, point));
+            assertTrue(focusedAccepted[0]);
+            assertTrue("Focused live bin change was not published",
+                    focusedLatch.await(15, TimeUnit.SECONDS));
+            instrumentation.runOnMainSync(() -> result[0] = plot.getSnapshot());
+            current = result[0];
+            assertNotSame(previous, current);
+            previous = null;
+            shown.set(current);
+            assertFalse(model.followsTail());
+            assertEquals(4, current.stride());
+            assertEquals(total, current.totalRows());
+            assertTrue(current.firstRow() >= 0);
+            assertTrue(current.firstRow() + current.rowCount() <= total);
+            assertNotNull(current.atRow(focus));
+            assertTrue(navigator.visibleFirst() >= current.firstRow());
+            assertTrue(navigator.visibleLast() < current.firstRow() + current.rowCount());
+            assertTrue(navigator.visibleFirst() <= focus && focus <= navigator.visibleLast());
+            assertTrue(state.fgSelected);
+            assertFalse(state.fgLost);
+            assertEquals(selectedLeft, current.globalRow(state.fgLeftBound));
+            assertEquals(selectedRight, current.globalRow(state.fgRightBound));
+            assertEquals(selectedLeft, current.globalRow(plot.getFgLeftHandleRow()));
+            assertEquals(selectedRight, current.globalRow(plot.getFgRightHandleRow()));
+        } finally {
+            final Activity activity = started;
+            if (activity != null) {
+                instrumentation.runOnMainSync(() -> {
+                    AtomSpectraSpectrogramView plot = plotRef[0];
+                    if (plot != null) plot.setOnSpectrogramStateChangedListener(null);
+                    if (navigatorRef[0] != null) navigatorRef[0].close();
+                    if (plot != null) {
+                        if (originalBounds[0] != null)
+                            plot.layout(originalBounds[0][0], originalBounds[0][1],
+                                    originalBounds[0][2], originalBounds[0][3]);
+                        plot.setVisibility(originalVisibility[0]);
+                    }
+                    activity.finish();
+                });
+                instrumentation.waitForIdleSync();
+            }
+            model.clear();
+            state.onNewRecording("");
+            SpectrogramMemory.reset();
+            android.content.SharedPreferences.Editor restore = prefs.edit();
+            if (hadSbin) restore.putInt(Constants.CONFIG.CONF_SPG_SBIN, savedSbinPref);
+            else restore.remove(Constants.CONFIG.CONF_SPG_SBIN);
+            assertTrue(restore.commit());
+            state.sbin = savedSbin;
             if (file != null && file.exists()) assertTrue(file.delete());
         }
     }

@@ -43,6 +43,9 @@ public class SpectrogramWindowLoaderTest {
             SpectrogramMemory.trim();
             assertEquals(0, BUDGET.bytes());
             assertFalse(BUDGET.readAhead());
+            SpectrogramWindowLoader.CacheBudget defaults = SpectrogramMemory::cacheBytes;
+            assertFalse(defaults.readAhead());
+            assertEquals(0, defaults.bytes());
         } finally {
             SpectrogramMemory.reset();
         }

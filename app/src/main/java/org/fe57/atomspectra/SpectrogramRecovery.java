@@ -125,16 +125,23 @@ final class SpectrogramRecovery {
                     return;
                 }
                 time[0] += row.durationUs;
-                for (int i = 0; i < counts.length; i++) {
-                    if (Long.MAX_VALUE - counts[i] < row.counts[i]) valid[0] = false;
-                    else counts[i] += row.counts[i];
-                }
+                valid[0] &= addCounts(counts, row.counts);
             });
             return valid[0] && time[0] == Math.round(current.getSpectrumTime() * 1000000)
                     && Arrays.equals(counts, current.getDataArray());
         } catch (NumberFormatException e) {
             throw new IOException("Invalid baseline time", e);
         }
+    }
+
+    // Continue checking later channels even if one total cannot be represented.
+    static boolean addCounts(long[] totals, long[] deltas) {
+        boolean valid = true;
+        for (int i = 0; i < totals.length; i++) {
+            if (Long.MAX_VALUE - totals[i] < deltas[i]) valid = false;
+            else totals[i] += deltas[i];
+        }
+        return valid;
     }
 
     static File recoverCopy(android.content.Context context, File original) throws IOException {

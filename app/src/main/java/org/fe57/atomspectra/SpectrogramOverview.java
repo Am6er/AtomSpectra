@@ -183,7 +183,7 @@ final class SpectrogramOverview {
         return new File(dir(c), Integer.toHexString(key.hashCode()) + ".summary");
     }
 
-    private static final class Cache implements Closeable {
+    static final class Cache implements Closeable {
         final long initialEpoch = epoch;
         final File target;
         File tmp;
@@ -203,6 +203,13 @@ final class SpectrogramOverview {
                 out.writeLong(rows);
             } catch (IOException e) { close(); }
         }
+        // Summary overflow disables the optional cache, never validation of later rows.
+        void addVerifiedRow(Builder builder, SpectrogramReader.Row row) {
+            if (out == null) return;
+            try { builder.add(row); }
+            catch (IOException overflow) { close(); }
+        }
+
         void add(Block b) {
             if (out == null) return;
             try {
@@ -321,14 +328,7 @@ final class SpectrogramOverview {
                                 if (build) builder.gapBefore = reader.gapBefore();
                                 bounds = reader.validate(archive.lifetime, 0,
                                         n -> archive.progress = (int) ((part.first + n) * 100.0 / archive.total),
-                                        build ? row -> {
-                                            if (cache.out == null) return;
-                                            try { builder.add(row); }
-                                            catch (IOException overflow) {
-                                                // A summary overflow must not invalidate a readable file.
-                                                cache.close();
-                                            }
-                                        } : null);
+                                        build ? row -> cache.addVerifiedRow(builder, row) : null);
                                 if (build && cache.out != null) {
                                     builder.finish();
                                     archive.lifetime.check();

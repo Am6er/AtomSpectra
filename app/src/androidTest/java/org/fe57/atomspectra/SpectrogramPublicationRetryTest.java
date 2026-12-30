@@ -75,6 +75,56 @@ public class SpectrogramPublicationRetryTest {
         assertTrue(done.await(15, TimeUnit.SECONDS));
     }
 
+    @Test public void withdrawnRetryCannotPublishAndRegisteringAgainStillWorks() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        try {
+            File directory = sandbox.newFolder("spectrograms");
+            File destination = sandbox.newFolder("output");
+            File source = new File(directory, prefix + "withdrawn.aswf");
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(source.getPath(), 3)) {
+                writer.write(new long[]{9, 3, 5}, 1500000);
+                writer.complete();
+            }
+            byte[] expected = java.nio.file.Files.readAllBytes(source.toPath());
+            SharedPreferences pending = isolated.getSharedPreferences("pending-aswf", 0);
+            assertTrue(PrefHelper.getASSharedPreferences(isolated).edit()
+                    .putString(CONF_DIRECTORY_SELECTED, android.net.Uri.fromFile(destination).toString()).commit());
+            assertTrue(pending.edit().putLong(source.getName(), 1L).commit());
+            java.util.concurrent.atomic.AtomicBoolean removed = new java.util.concurrent.atomic.AtomicBoolean();
+            Context withdrawing = new android.content.ContextWrapper(isolated) {
+                @Override public Context getApplicationContext() { return this; }
+                @Override public File getFilesDir() { return sandbox.getRoot(); }
+                @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                    if (!"pending-aswf".equals(name)) return super.getSharedPreferences(name, mode);
+                    return (SharedPreferences) java.lang.reflect.Proxy.newProxyInstance(getClassLoader(),
+                            new Class<?>[]{SharedPreferences.class}, (proxy, method, args) -> {
+                                Object result = method.invoke(pending, args);
+                                // The retry already picked this entry. Withdraw it before publishActive rereads it.
+                                if ("getLong".equals(method.getName()) && source.getName().equals(args[0])
+                                        && removed.compareAndSet(false, true))
+                                    assertTrue(pending.edit().remove(source.getName()).commit());
+                                return result;
+                            });
+                }
+            };
+            retry(withdrawing);
+            assertTrue(removed.get());
+            assertFalse(pending.contains(source.getName()));
+            assertFalse(SpectrogramStorage.hasReceipt(isolated, source));
+            assertArrayEquals(new String[0], destination.list());
+            assertArrayEquals(expected, java.nio.file.Files.readAllBytes(source.toPath()));
+            assertTrue(pending.edit().putLong(source.getName(), 1L).commit());
+            retry(withdrawing);
+            assertFalse(pending.contains(source.getName()));
+            assertEquals(1, destination.listFiles().length);
+            assertArrayEquals(expected, java.nio.file.Files.readAllBytes(destination.listFiles()[0].toPath()));
+        } finally {
+            sandbox.delete();
+        }
+    }
+
     @Test public void exhaustedPrivateVolumeRejectsRecordingBeforeReservingAName() throws Exception {
         SpectrogramStorage.interrupted(app);
         // procfs exposes no allocatable blocks. Only StatFs should be reached.
@@ -1279,6 +1329,79 @@ public class SpectrogramPublicationRetryTest {
             pending.edit().remove(name).commit();
             app.getSharedPreferences("aswf-native", 0).edit().remove(name).commit();
             if (source.exists()) assertTrue(source.delete());
+            deleteDocuments(folder, title);
+        }
+    }
+
+    @Test public void retrySkipsRecoveryConflictAndInitialVerificationKeepsNativeSource() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        File source = SpectrogramStorage.newRecording(isolated, prefix, 1700000000000L);
+        String name = source.getName();
+        SharedPreferences pending = isolated.getSharedPreferences("pending-aswf", 0);
+        SharedPreferences catalog = isolated.getSharedPreferences("aswf-series", 0);
+        try {
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(source.getPath(), 3)) {
+                writer.write(new long[]{9, 3, 5}, 1500000);
+                writer.complete();
+            }
+            byte[] original = java.nio.file.Files.readAllBytes(source.toPath());
+            assertTrue(pending.edit().putLong(name, 1).commit());
+            assertTrue(catalog.edit().putString("pending-recovery/" + name, "occupied").commit());
+            retry();
+            assertEquals(1, pending.getLong(name, 0));
+            assertFalse(SpectrogramStorage.hasReceipt(isolated, source));
+            assertArrayEquals(original, java.nio.file.Files.readAllBytes(source.toPath()));
+            assertTrue(catalog.edit().remove("pending-recovery/" + name).commit());
+            SpectrogramStorage.publishLater(isolated, source, 2);
+            long deadline = SystemClock.elapsedRealtime() + 10000;
+            while (!SpectrogramStorage.hasPending(isolated) && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(25);
+            assertTrue(SpectrogramStorage.hasPending(isolated));
+            assertEquals(2, pending.getLong(name, -1));
+            assertFalse(SpectrogramStorage.hasReceipt(isolated, source));
+            assertArrayEquals(original, java.nio.file.Files.readAllBytes(source.toPath()));
+        } finally {
+            pending.edit().remove(name).commit();
+            catalog.edit().remove("pending-recovery/" + name).commit();
+            if (source.exists()) assertTrue(source.delete());
+        }
+    }
+
+    @Test public void livePublicationNullDescriptorKeepsUnknownEmptyTarget() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        DocumentFile folder = DocumentFile.fromTreeUri(app, tree);
+        assertNotNull(folder);
+        SharedPreferences settings = PrefHelper.getASSharedPreferences(isolated);
+        assertTrue(settings.edit().putString(CONF_DIRECTORY_SELECTED, tree.toString()).commit());
+        String id = "Run" + System.nanoTime(), title = id + "NoWriter";
+        DocumentFile offline = folder.createFile("text/plain", id + "Offline.txt");
+        assertNotNull(offline);
+        File source = SpectrogramStorage.newRecording(isolated, title, 1700000000000L);
+        String name = source.getName();
+        java.util.concurrent.atomic.AtomicInteger notices = new java.util.concurrent.atomic.AtomicInteger();
+        CountDownLatch reported = new CountDownLatch(1), finished = new CountDownLatch(1);
+        Context observed = reportingContext(isolated, notices, reported);
+        aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(source.getPath(), 3);
+        try {
+            writer.write(new long[]{9, 3, 5}, 1500000);
+            writer.complete();
+            byte[] original = java.nio.file.Files.readAllBytes(source.toPath());
+            SpectrogramPublication publication = new SpectrogramPublication(observed, source);
+            publication.update(writer);
+            java.util.concurrent.atomic.AtomicInteger callbacks = new java.util.concurrent.atomic.AtomicInteger();
+            publication.finish(() -> { callbacks.incrementAndGet(); finished.countDown(); });
+            assertTrue(reported.await(10, TimeUnit.SECONDS)); assertTrue(finished.await(10, TimeUnit.SECONDS));
+            assertEquals(1, callbacks.get()); assertEquals(1, notices.get());
+            DocumentFile target = folder.findFile(name);
+            assertNotNull(target); assertEquals(0L, target.length());
+            assertFalse(isolated.getSharedPreferences("live-aswf-documents", 0).contains(name));
+            assertArrayEquals(original, java.nio.file.Files.readAllBytes(source.toPath()));
+            assertFalse(SpectrogramStorage.hasReceipt(isolated, source)); assertTrue(offline.exists());
+        } finally {
+            try { writer.close(); } catch (java.io.IOException ignored) {}
+            settings.edit().remove(CONF_DIRECTORY_SELECTED).commit();
+            if (source.exists()) assertTrue(source.delete()); if (offline.exists()) assertTrue(offline.delete());
             deleteDocuments(folder, title);
         }
     }

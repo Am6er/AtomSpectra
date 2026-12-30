@@ -150,7 +150,25 @@ public class SpectrogramModelBoundaryTest {
         assertSame(tiny, tiny.rounded());
         assertNotEquals(tiny.left, tiny.right);
         assertSame(tiny, tiny.transform(Double.NaN, .5, 0));
+        // Automatic padding can overflow even with finite input. Rounding must not
+        // pass an infinite bound to fixed(), which rejects non-finite user limits.
+        SpectrogramEventFrame.RateAxis huge = new SpectrogramEventFrame.RateAxis(0, Double.MAX_VALUE);
+        assertSame(huge, huge.rounded());
         assertThrows(IllegalArgumentException.class, () -> SpectrogramEventFrame.RateAxis.fixed(1, 1));
+    }
+
+    @Test public void doseMappingKeepsTheMeasurementWhenOnlyItsFloatUncertaintyOverflows() {
+        SensitivityProfile profile = new SensitivityProfile();
+        profile.binEdges = new float[]{10, 20};
+        // An empty energy band contributes one count to the variance but none to the dose.
+        profile.compPsvPerCount = new double[]{1, 1e37};
+        profile.nonCompPsvPerCount = 2;
+        java.util.Map<Integer, byte[]> fields = AswfRowMapper.fields(
+                new long[]{1, 0}, 1, new double[]{0, 15}, profile, null, 0, null);
+        assertArrayEquals(AswfRowMapper.number(.0036f), fields.get(12));
+        assertFalse(fields.containsKey(13));
+        assertArrayEquals(AswfRowMapper.number(.0072f), fields.get(2));
+        assertArrayEquals(AswfRowMapper.number(100), fields.get(11));
     }
 
     @Test public void rebasingFirstVisibleRowRemovesOnlyTheGapAndKeepsTheOriginalPeak() {

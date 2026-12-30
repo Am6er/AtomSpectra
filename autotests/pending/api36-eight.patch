@@ -1,0 +1,480 @@
+diff --git a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramSessionTest.java b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramSessionTest.java
+--- a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramSessionTest.java
++++ b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramSessionTest.java
+@@ -630,6 +630,87 @@ public class SpectrogramSessionTest {
+         assertEquals(0, stops);
+     }
+
++    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
++    @Test public void activeSeriesCanOnlyLeaveTheViewerAndCannotOpenThePicker() throws Exception {
++        android.app.Instrumentation test = InstrumentationRegistry.getInstrumentation();
++        SpectrogramArchive source = splitRecording();
++        File tail = source.tail().file;
++        long count = source.total;
++        Field picker = AtomSpectraSpectrogram.class.getDeclaredField("picker");
++        picker.setAccessible(true);
++        try {
++            for (boolean recording : new boolean[]{true, false}) {
++                // Acquisition and file recording finish at different times on the service thread.
++                set("is_recording", recording);
++                set("spgRecordingActive", !recording);
++                try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
++                             androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
++                    screen.onActivity(a -> {
++                        assertTrue(a.findViewById(R.id.spgOpen).performClick());
++                        try { assertNull(picker.get(a)); }
++                        catch (IllegalAccessException e) { throw new AssertionError(e); }
++                        assertFalse(a.isFinishing());
++                        assertTrue(a.findViewById(R.id.spgMore).performClick());
++                    });
++                    test.waitForIdleSync();
++                    screen.onActivity(a -> {
++                        assertTrue(clickShownText(a.getString(R.string.smenu_close)));
++                        assertTrue(a.isFinishing());
++                        assertNull(findShownText(a.getString(R.string.smenu_close_question)));
++                    });
++                }
++                assertSame(source, AtomSpectraSpectrogramData.instance.archive());
++                assertEquals(count, source.total);
++                assertEquals(tail, source.tail().file);
++                assertTrue(tail.isFile());
++            }
++        } finally {
++            set("is_recording", true);
++            set("spgRecordingActive", true);
++            finishFrames();
++            SpectrogramUIViewState.instance.onNewRecording("");
++        }
++    }
++
++    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
++    @Test public void recordingBetweenClosePromptAndConfirmationPreservesTheCurrentFile() throws Exception {
++        android.app.Instrumentation test = InstrumentationRegistry.getInstrumentation();
++        File file = offlineRecordingFile();
++        SpectrogramArchive archive = offlineArchive(file);
++        AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
++        try {
++            data.replace(offlinePage(archive), archive, 0);
++            for (String flag : new String[]{"is_recording", "spgRecordingActive"}) {
++                set("is_recording", false);
++                set("spgRecordingActive", false);
++                try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
++                             androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
++                    screen.onActivity(a -> assertTrue(a.findViewById(R.id.spgMore).performClick()));
++                    test.waitForIdleSync();
++                    screen.onActivity(a -> {
++                        assertTrue(clickShownText(a.getString(R.string.smenu_close)));
++                        assertNotNull(findShownText(a.getString(R.string.smenu_close_question)));
++                    });
++                    test.waitForIdleSync();
++                    set(flag, true);
++                    screen.onActivity(a -> {
++                        assertTrue(clickShownText(a.getString(R.string.smenu_confirm)));
++                        assertTrue(a.isFinishing());
++                    });
++                }
++                assertSame(archive, data.archive());
++                assertEquals(1, data.rowCount());
++                assertEquals(file, data.archive().tail().file);
++                assertTrue(file.isFile());
++            }
++        } finally {
++            set("is_recording", false);
++            set("spgRecordingActive", false);
++            data.clear();
++            if (file.exists()) assertTrue(file.delete());
++        }
++    }
++
+     private File offlineRecordingFile() throws Exception {
+         long[] counts = new long[foreground.getDataArray().length];
+         counts[0] = 10;
+diff --git a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramRenderingRegressionTest.java b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramRenderingRegressionTest.java
+--- a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramRenderingRegressionTest.java
++++ b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramRenderingRegressionTest.java
+@@ -3492,6 +3492,56 @@ public class SpectrogramRenderingRegressionTest {
+             @Override public void onChannelPinch(int group, int offset, SpectrogramUIViewState.EnergyRequest request) { command[0] = group; command[1] = offset; pins.add(request); }
+         };
+     }
++    @Test public void energyRequestFallsBackToFitWhenNoChannelGroupCanShowTheWholeBand() throws Exception {
++        onMain(() -> {
++            SpectrogramUIViewState s = state();
++            AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
++            data.addWindowSegment(Uri.EMPTY, 8, 0, "wide");
++            data.addDelta(new long[1024], 1, 1700000000000L, new double[]{0, 1}, RowTelemetry.EMPTY);
++            AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
++            List<SpectrogramUIViewState.EnergyRequest> pins = new ArrayList<>();
++            int[] command = {-1, -1};
++            plot.setOnSpectrogramStateChangedListener(energyPins(pins, command));
++            s.fitChannels = true;
++            plot.layout(0, 0, dp(135), dp(240));
++            plot.renderSpectrogram(data.takeSnapshot(), s, false);
++            assertTrue(plot.channelBinsOnScreen() > 1);
++            for (int group : SpectrogramUIViewState.cbinValues())
++                assertTrue(plot.channelBinsOnScreen() * group < 1024);
++            assertTrue(plot.setVisibleEnergyRange(0, 1023));
++            assertEquals(1, pins.size());
++            assertEquals(0, pins.get(0).low, 0);
++            assertEquals(1023, pins.get(0).high, 0);
++            assertArrayEquals(new int[]{0, 0}, command);
++            assertEquals(0, plot.visibleEnergyMin(), 0);
++            assertEquals(1023, plot.visibleEnergyMax(), 0);
++        });
++    }
++
++    @Test public void invalidInMemoryChannelGroupCannotReportCalibratedEnergy() throws Exception {
++        onMain(() -> {
++            SpectrogramUIViewState s = state();
++            AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
++            data.addWindowSegment(Uri.EMPTY, 8, 0, "single");
++            data.addDelta(new long[]{1}, 1, 1700000000000L, new double[]{2, 1}, RowTelemetry.EMPTY);
++            AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
++            plot.layout(0, 0, dp(340), dp(200));
++            // Exercise the public state contract directly. Persisted preferences clamp the group on read.
++            s.fitChannels = false;
++            s.cbinPortrait = s.cbinLandscape = -1;
++            plot.renderSpectrogram(data.takeSnapshot(), s, false);
++            assertNotNull(plot.getVisibleEndRow());
++            assertTrue(plot.getVisibleEndChannel() < 0);
++            assertTrue(Double.isNaN(plot.visibleEnergyMin()));
++            assertTrue(Double.isNaN(plot.visibleEnergyMax()));
++            s.cbinPortrait = s.cbinLandscape = 1;
++            plot.renderSpectrogram(data.takeSnapshot(), s, false);
++            assertEquals(0, plot.getVisibleEndChannel());
++            assertEquals(2, plot.visibleEnergyMin(), 0);
++            assertEquals(2, plot.visibleEnergyMax(), 0);
++        });
++    }
++
+     @Test public void energyRangeRejectsUnsafeRequestsAndFitsSupportedChannelsAcrossPlotWidths() throws Exception {
+         onMain(() -> {
+             SpectrogramUIViewState s = state();
+diff --git a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramNavigationTest.java b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramNavigationTest.java
+--- a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramNavigationTest.java
++++ b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramNavigationTest.java
+@@ -4227,6 +4227,101 @@ public class SpectrogramNavigationTest {
+         resizeDuringPan(false, false);
+     }
+
++    @Test public void delayedPanCannotReplaceALongerWindowWithAnUnresolvableOldAnchor() throws Exception {
++        checkDelayedNavigation(false);
++    }
++
++    @Test public void detachedNavigatorCannotPublishAfterHostRecreation() throws Exception {
++        checkDelayedNavigation(true);
++    }
++
++    private void checkDelayedNavigation(boolean recreate) throws Exception {
++        model.clear();
++        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
++        int previousBin = state.sbin;
++        boolean fit = state.fitTime, auto = state.autoScroll;
++        File file = new File(app.getCacheDir(), "delayed-owner-" + System.nanoTime() + ".aswf");
++        SpectrogramArchive source = new SpectrogramArchive();
++        SpectrogramNavigator[] nav = new SpectrogramNavigator[1];
++        AtomSpectraSpectrogram[] owner = new AtomSpectraSpectrogram[1];
++        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
++        java.util.concurrent.CountDownLatch read = new java.util.concurrent.CountDownLatch(1);
++        java.lang.reflect.Field worker = SpectrogramNavigator.class.getDeclaredField("worker");
++        worker.setAccessible(true);
++        try {
++            replaceLevelsFile(file, 5000, 3, 1700000000000L);
++            CancellationToken token = new CancellationToken();
++            source.append(new SpectrogramArchive.Part(file, 8, token));
++            AtomSpectraSpectrogramData longer = source.window(1000, 2800, token, ignored -> {});
++            model.replace(source.window(1000, 900, token, ignored -> {}), source, 1000);
++            state.onNewRecording(source.id);
++            state.fitTime = state.autoScroll = false;
++            state.sbin = 1;
++            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
++                screen.onActivity(a -> {
++                    owner[0] = a;
++                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
++                    AtomSpectraSpectrogramData.Snapshot page = plot.getSnapshot();
++                    assertEquals(900, page.rowCount());
++                    plot.centerOn(page.atRow(1899));
++                    // This controller has its own queue. The host only cancels its own navigator on rotation.
++                    nav[0] = new SpectrogramNavigator(a, plot, () -> fail("unexpected load failure"));
++                    nav[0].bind(page);
++                    SpectrogramWindowLoader queue;
++                    try { queue = (SpectrogramWindowLoader) worker.get(nav[0]); }
++                    catch (IllegalAccessException e) { throw new AssertionError(e); }
++                    queue.execute(() -> {
++                        try { assertTrue(release.await(15, TimeUnit.SECONDS)); }
++                        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
++                    });
++                    if (recreate) nav[0].seek(4200);
++                    else nav[0].pan(plot.linePixels(), plot.linePixels());
++                    assertNotNull(pendingPage(nav[0]));
++                    queue.execute(read::countDown);
++                    if (!recreate) {
++                        assertTrue(model.moveWindow(longer, source, 1000));
++                        AtomSpectraSpectrogramData.Snapshot next = model.takeSnapshot();
++                        nav[0].bind(next);
++                        state.project(next);
++                        plot.renderSpectrogram(next, state, false);
++                        plot.centerOn(next.atRow(3100));
++                        assertEquals(-1, page.globalRow(plot.captureViewportCenterAnchor()));
++                        assertTrue(next.globalRow(plot.captureViewportCenterAnchor()) >= 3000);
++                    }
++                });
++                if (recreate) {
++                    screen.recreate();
++                    assertTrue(owner[0].isDestroyed());
++                    assertFalse(owner[0].isFinishing());
++                }
++                AtomSpectraSpectrogramData.Snapshot current = model.takeSnapshot();
++                release.countDown();
++                assertTrue(read.await(10, TimeUnit.SECONDS));
++                instrumentation.waitForIdleSync();
++                screen.onActivity(a -> {
++                    assertNull(pendingPage(nav[0]));
++                    assertSame(source, model.archive());
++                    assertSame(current, model.takeSnapshot());
++                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
++                    assertSame(current, plot.getSnapshot());
++                    assertEquals(1000, current.firstRow());
++                    assertEquals(recreate ? 900 : 2800, current.rowCount());
++                    if (!recreate) assertTrue(current.globalRow(plot.captureViewportCenterAnchor()) >= 3000);
++                });
++            }
++        } finally {
++            release.countDown();
++            if (nav[0] != null) instrumentation.runOnMainSync(nav[0]::close);
++            model.clear();
++            state.onNewRecording("");
++            state.sbin = previousBin;
++            state.fitTime = fit;
++            state.autoScroll = auto;
++            source.clearLevels();
++            if (file.exists()) assertTrue(file.delete());
++        }
++    }
++
+     @Test public void cancelledPanCannotPublishAfterCollapsedPlotReopens() throws Exception {
+         resizeDuringPan(false, true);
+     }
+diff --git a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramStorageTest.java b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramStorageTest.java
+--- a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramStorageTest.java
++++ b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramStorageTest.java
+@@ -2322,4 +2322,90 @@ public class SpectrogramStorageTest {
+                 fail("Picker worker pool must stop: " + name);
+         }
+     }
++
++    @androidx.test.filters.SdkSuppress(minSdkVersion = 26)
++    @Test public void interruptedFiltersUnsafeQueueEntriesAndWrongTypedValueStillPublishesVerifiedCopy() throws Exception {
++        File valid = part();
++        byte[] validBytes = java.nio.file.Files.readAllBytes(valid.toPath());
++        java.lang.reflect.Field finishingField = SpectrogramStorage.class.getDeclaredField("finishing");
++        finishingField.setAccessible(true);
++        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir()); sandbox.create();
++        String prefix = "interrupted-filter-" + id + "-";
++        File finishingFile = new File(sandbox.getRoot(), "spectrograms/Spectrogram-" + id + "-finishing.aswf");
++        try {
++            Context isolated = new android.content.ContextWrapper(app) {
++                @Override public File getFilesDir() { return sandbox.getRoot(); }
++                @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
++                    return app.getSharedPreferences(prefix + name, mode);
++                }
++            };
++            File recordings = sandbox.newFolder("spectrograms");
++            android.content.SharedPreferences pending = isolated.getSharedPreferences("pending-aswf", 0);
++            android.content.SharedPreferences catalog = isolated.getSharedPreferences("aswf-series", 0);
++            byte[] bytes = ("interrupted-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
++            File regular = new File(recordings, "Spectrogram-" + id + "-regular.aswf");
++            File missing = new File(recordings, "Spectrogram-" + id + "-missing.aswf");
++            File conflict = new File(recordings, "Spectrogram-" + id + "-conflict.aswf");
++            File wrongType = new File(recordings, "Spectrogram-" + id + "-typed.aswf");
++            for (File file : new File[]{regular, finishingFile, conflict}) writeAndReadBack(file, bytes);
++            writeAndReadBack(wrongType, validBytes);
++            File outside = new File(sandbox.getRoot(), "outside-" + id + ".aswf");
++            writeAndReadBack(outside, bytes);
++            assertTrue(pending.edit().putLong(regular.getName(), -2L).putLong(missing.getName(), -2L)
++                    .putLong(finishingFile.getName(), -2L).putLong(conflict.getName(), -2L)
++                    .putString(wrongType.getName(), "not-a-number").putLong("../" + outside.getName(), -2L).commit());
++            assertTrue(catalog.edit().putString("pending-recovery/" + conflict.getName(), "occupied").commit());
++            synchronized (SpectrogramStorage.class) { ((java.util.Set) finishingField.get(null)).add(finishingFile); }
++            java.util.Set<File> expected = new java.util.HashSet<>(Arrays.asList(regular));
++            assertEquals(expected, new java.util.HashSet<>(SpectrogramStorage.interrupted(isolated)));
++            writeAndReadBack(missing, bytes);
++            expected.add(missing);
++            assertEquals(expected, new java.util.HashSet<>(SpectrogramStorage.interrupted(isolated)));
++            synchronized (SpectrogramStorage.class) { ((java.util.Set) finishingField.get(null)).remove(finishingFile); }
++            expected.add(finishingFile);
++            assertEquals(expected, new java.util.HashSet<>(SpectrogramStorage.interrupted(isolated)));
++            assertTrue(catalog.edit().remove("pending-recovery/" + conflict.getName()).commit());
++            expected.add(conflict);
++            assertEquals(expected, new java.util.HashSet<>(SpectrogramStorage.interrupted(isolated)));
++            assertEquals(-2L, pending.getLong("../" + outside.getName(), 0));
++            File destination = new File(sandbox.getRoot(), "typed-destination-" + id + ".aswf");
++            writeAndReadBack(destination, validBytes);
++            SpectrogramStorage.bind(isolated, wrongType, Uri.fromFile(destination));
++            Thread caller = Thread.currentThread();
++            java.util.concurrent.atomic.AtomicBoolean corrupted = new java.util.concurrent.atomic.AtomicBoolean();
++            Context damagedQueue = new android.content.ContextWrapper(isolated) {
++                @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
++                    android.content.SharedPreferences prefs = super.getSharedPreferences(name, mode);
++                    if ("pending-aswf".equals(name) && Thread.currentThread() != caller
++                            && corrupted.compareAndSet(false, true)) {
++                        // Lose the row count after registration but before the publisher reads its queue entry.
++                        assertEquals(1L, prefs.getLong(wrongType.getName(), -1));
++                        assertTrue(prefs.edit().putString(wrongType.getName(), "lost-count").commit());
++                    }
++                    return prefs;
++                }
++            };
++            SpectrogramStorage.publishLater(damagedQueue, wrongType, 1L);
++            long deadline = android.os.SystemClock.elapsedRealtime() + 10000;
++            for (;;) {
++                synchronized (SpectrogramStorage.class) {
++                    if (!((java.util.Set<?>) finishingField.get(null)).contains(wrongType)) break;
++                }
++                assertTrue("publisher is still running", android.os.SystemClock.elapsedRealtime() < deadline);
++                android.os.SystemClock.sleep(10);
++            }
++            assertTrue(corrupted.get());
++            String proof = isolated.getSharedPreferences("published-aswf", 0).getString(wrongType.getName(), null);
++            assertNotNull(proof);
++            assertEquals(Uri.fromFile(destination).toString(), new JSONObject(proof).getString("uri"));
++            assertFalse(pending.contains(wrongType.getName()));
++            assertEquals(-2L, pending.getLong(regular.getName(), 0)); assertEquals(-2L, pending.getLong(conflict.getName(), 0));
++            for (File kept : new File[]{regular, missing, finishingFile, conflict, wrongType, outside, destination})
++                assertArrayEquals(kept == wrongType || kept == destination ? validBytes : bytes, java.nio.file.Files.readAllBytes(kept.toPath()));
++        } finally {
++            synchronized (SpectrogramStorage.class) { ((java.util.Set) finishingField.get(null)).remove(finishingFile); }
++            sandbox.delete();
++            discardIsolatedPreferences(prefix);
++        }
++    }
+ }
+diff --git a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramMetadataCoverageTest.java b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramMetadataCoverageTest.java
+--- a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramMetadataCoverageTest.java
++++ b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramMetadataCoverageTest.java
+@@ -249,6 +249,111 @@ public class SpectrogramMetadataCoverageTest {
+         }
+     }
+
++    @Test public void pickerObserverAndZeroModifiedStampKeepCurrentState() throws Exception {
++        Uri tree = SpectrogramTestDocuments.grant(app), parent = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures"), children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, "fixtures");
++        long run = System.nanoTime() & Long.MAX_VALUE;
++        String stampName = "Run" + run + "StampOnly.txt", stampTitle = stampName.substring(0, stampName.length() - 4);
++        String one = "Watch one " + run, two = "Watch two " + run, three = "Watch three " + run; Uri[] files = new Uri[4];
++        android.app.Instrumentation inst = InstrumentationRegistry.getInstrumentation();
++        androidx.test.runner.MonitoringInstrumentation runner = (androidx.test.runner.MonitoringInstrumentation) inst;
++        java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
++        runner.interceptActivityUsing(new androidx.test.runner.intercepting.SingleActivityFactory<AtomSpectraSpectrogram>(
++                AtomSpectraSpectrogram.class) {
++            @Override protected AtomSpectraSpectrogram create(android.content.Intent intent) {
++                return new AtomSpectraSpectrogram() {
++                    @Override public void startActivityForResult(android.content.Intent intent, int code) {
++                        if (code != SpectrogramPicker.TREE_REQUEST) {
++                            super.startActivityForResult(intent, code);
++                            return;
++                        }
++                        assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE, intent.getAction());
++                        requests.incrementAndGet();
++                    }
++                };
++            }
++        });
++        SpectrogramPicker[] owner = new SpectrogramPicker[1];
++        try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
++                     androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
++            screen.onActivity(a -> owner[0] = new SpectrogramPicker(a, ignored -> fail("unexpected file open")));
++            SpectrogramPicker picker = owner[0];
++            files[0] = DocumentsContract.createDocument(app.getContentResolver(), parent, "text/plain", stampName); assertNotNull(files[0]);
++            try (OutputStream out = app.getContentResolver().openOutputStream(files[0])) { assertNotNull(out); out.write(SpectrogramTestDocuments.legacyRecording("", 0)); }
++            SpectrogramMetadataCache.Document stamp = SpectrogramMetadataCache.stat(app, files[0], null); assertNotNull(stamp); assertTrue(stamp.modified > 0);
++            String expectedDate = SpectrogramName.parse(stampName, stamp.modified).displayDate();
++            files[1] = createSafRecording(parent, "Run" + run + "WatchOne.txt", one);
++            inst.runOnMainSync(() -> picker.onTreeResult(android.app.Activity.RESULT_OK, new android.content.Intent().setData(tree)));
++            android.app.Dialog dialog = pickerDialog(picker);
++            inst.runOnMainSync(() -> ((android.widget.EditText) dialog.findViewById(R.id.pickerSearch)).setText("Run" + run));
++            awaitRow(dialog, stampTitle);
++            String[] meta = new String[1]; inst.runOnMainSync(() -> meta[0] = pickerRow(dialog, stampTitle));
++            assertNotNull(meta[0]); assertTrue(meta[0].contains(expectedDate));
++            awaitRow(dialog, one);
++            inst.runOnMainSync(() -> dialog.findViewById(R.id.pickerRefresh).performClick());
++            awaitRow(dialog, one);
++            files[2] = createSafRecording(parent, "Run" + run + "WatchTwo.txt", two);
++            app.getContentResolver().notifyChange(children, null);
++            awaitRow(dialog, two);
++            java.lang.reflect.Field observer = SpectrogramPicker.class.getDeclaredField("observer");
++            observer.setAccessible(true);
++            android.database.ContentObserver previous = (android.database.ContentObserver) observer.get(picker);
++            assertNotNull(previous);
++            inst.runOnMainSync(() -> {
++                assertTrue(dialog.findViewById(R.id.pickerFolder).performClick());
++                previous.onChange(false);
++            });
++            assertEquals(1, requests.get());
++            awaitMain(500);
++            boolean[] hidden = new boolean[1]; inst.runOnMainSync(() -> hidden[0] = !dialog.isShowing());
++            assertTrue("chooser must suppress stale reload", hidden[0]);
++            inst.runOnMainSync(() -> { picker.onTreeResult(android.app.Activity.RESULT_CANCELED, null); });
++            awaitRow(dialog, two);
++            android.database.ContentObserver current = (android.database.ContentObserver) observer.get(picker);
++            assertNotNull(current);
++            assertNotSame(previous, current);
++            inst.runOnMainSync(() -> previous.onChange(false));
++            files[3] = createSafRecording(parent, "Run" + run + "WatchThree.txt", three);
++            app.getContentResolver().notifyChange(children, null);
++            awaitRow(dialog, three);
++            inst.runOnMainSync(() -> { app.getContentResolver().notifyChange(children, null); dialog.findViewById(R.id.pickerCancel).performClick(); });
++            awaitMain(500);
++            inst.runOnMainSync(() -> hidden[0] = !dialog.isShowing());
++            assertTrue("closed picker must stay closed", hidden[0]);
++        } finally {
++            runner.useDefaultInterceptingActivityFactory();
++            if (owner[0] != null) inst.runOnMainSync(owner[0]::destroy);
++            for (Uri file : files) deleteSaf(file);
++            SpectrogramMetadataCache.clear(app);
++        }
++    }
++
++    private static android.app.Dialog pickerDialog(SpectrogramPicker picker) throws Exception {
++        java.lang.reflect.Field field = SpectrogramPicker.class.getDeclaredField("dialog"); field.setAccessible(true);
++        return (android.app.Dialog) field.get(picker);
++    }
++    private static String pickerRow(android.app.Dialog dialog, String title) {
++        android.widget.ListView list = dialog.findViewById(R.id.pickerList);
++        for (int i = 0; i < list.getAdapter().getCount(); i++) {
++            android.view.View row = list.getAdapter().getView(i, null, list);
++            if (title.equals(((android.widget.TextView) row.findViewById(R.id.pickerTitle)).getText().toString())) return ((android.widget.TextView) row.findViewById(R.id.pickerDate)).getText().toString();
++        }
++        return null;
++    }
++    private void awaitMain(long delay) throws Exception {
++        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
++        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(done::countDown, delay);
++        assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS));
++    }
++    private void awaitRow(android.app.Dialog dialog, String title) throws Exception {
++        long deadline = android.os.SystemClock.uptimeMillis() + 5000;
++        for (;;) {
++            String[] found = new String[1];
++            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> found[0] = pickerRow(dialog, title));
++            if (found[0] != null) return;
++            if (android.os.SystemClock.uptimeMillis() >= deadline) fail("Missing picker row: " + title);
++            awaitMain(30);
++        }
++    }
+     private SpectrogramMetadata cached(SpectrogramMetadataCache.Document doc) {
+         return SpectrogramMetadataCache.lookup(app, Collections.singletonList(doc), false).get(doc.key);
+     }
+diff --git a/docs/spectrogram-tests.md b/docs/spectrogram-tests.md
+--- a/docs/spectrogram-tests.md
++++ b/docs/spectrogram-tests.md
+@@ -1373,3 +1373,11 @@ adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-d
+ | 838496b | График без данных, неподходящая калибровка и неверные границы не отправляют команду. Допустимый запрос сохраняет исходные значения на узком и широком экране. | SpectrogramRenderingRegressionTest.energyRangeRejectsUnsafeRequestsAndFitsSupportedChannelsAcrossPlotWidths |
+ | 838496b | Если архив изменился до доставки подготовленной страницы, новая запись и её выделение сохраняются на экране. | SpectrogramScreenTest.latePreparedPageCannotReplaceArchiveOrItsVisiblePage |
+ | 838496b | После finish отложенная страница не меняет окно или разрешение закрываемой записи. | SpectrogramScreenTest.latePreparedPageCannotPublishAfterActivityFinishes |
++| 838496b | При продолжающемся сборе или записи в файл открытие не запускает выбор нового файла, а закрытие экрана сохраняет оба записанных сегмента. | SpectrogramSessionTest.activeSeriesCanOnlyLeaveTheViewerAndCannotOpenThePicker |
++| 838496b | Если запись началась после вопроса о закрытии файла, подтверждение оставляет архив и его строки на месте. | SpectrogramSessionTest.recordingBetweenClosePromptAndConfirmationPreservesTheCurrentFile |
++| 838496b | Если на узком графике вся полоса не помещается ни при одной группировке, выбирается подгонка всех каналов с исходными границами. | SpectrogramRenderingRegressionTest.energyRequestFallsBackToFitWhenNoChannelGroupCanShowTheWholeBand |
++| 838496b | При прямой передаче некорректного коэффициента в состояние компонента недоступна калиброванная шкала. После восстановления группировки границы снова точны. | SpectrogramRenderingRegressionTest.invalidInMemoryChannelGroupCannotReportCalibratedEnergy |
++| 838496b | После перехода к более длинной странице того же архива старый запрос прокрутки не подменяет новое окно, если его центр недоступен в исходном снимке. | SpectrogramNavigationTest.delayedPanCannotReplaceALongerWindowWithAnUnresolvableOldAnchor |
++| 838496b | Запрос отдельного контроллера остаётся в очереди при пересоздании экрана, но после чтения не меняет страницу нового владельца. | SpectrogramNavigationTest.detachedNavigatorCannotPublishAfterHostRecreation |
++| 838496b | Проверка очереди отклоняет путь, отсутствующий файл, запись в процессе завершения и конфликт восстановления. Потеря типа счётчика перед публикацией требует проверки записи и копии. | SpectrogramStorageTest.interruptedFiltersUnsafeQueueEntriesAndWrongTypedValueStillPublishesVerifiedCopy |
++| 838496b | Обновление SAF продолжает работать после возврата из выбора. Устаревший наблюдатель не открывает скрытое окно, дата из списка сохраняется при отсутствии новой метки. | SpectrogramMetadataCoverageTest.pickerObserverAndZeroModifiedStampKeepCurrentState |

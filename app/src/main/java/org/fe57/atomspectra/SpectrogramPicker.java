@@ -365,8 +365,9 @@ final class SpectrogramPicker {
                             String name = cursor.getString(nameColumn);
                             long modified = SpectrogramMetadataCache.number(cursor, modifiedColumn, 0);
                             if (id != null && (dir || matches(name)))
-                                result.add(new Entry(currentTree, id, name == null ? "" : name, dir, false,
-                                        modified, SpectrogramMetadataCache.number(cursor, sizeColumn, -1)));
+                                result.add(new Entry(currentTree, id, android.text.TextUtils.isEmpty(name)
+                                        ? activity.getString(R.string.spg_ui_untitled) : name, dir, false, modified,
+                                        SpectrogramMetadataCache.number(cursor, sizeColumn, -1)));
                         }
                     }
                 }

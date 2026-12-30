@@ -67,8 +67,19 @@ final class SpectrogramIntervals {
     }
 
     private static long edge(SpectrogramReader reader, long row, boolean start) throws IOException {
-        long[] result = {0};
-        reader.readRange(row,row+1,r -> result[0] = start ? r.startMillis : r.millis);
+        long value = edgeOrMissing(reader, row, start);
+        return value == Long.MIN_VALUE ? 0 : value;
+    }
+
+    // Labels use zero for an unavailable time. During a search, a real timestamp can
+    // also round to zero milliseconds, so keep the missing-value marker until comparison.
+    private static long edgeOrMissing(SpectrogramReader reader, long row, boolean start) throws IOException {
+        long[] result = {Long.MIN_VALUE};
+        reader.readRange(row, row + 1, r -> {
+            if (start) {
+                if (r.hasStart) result[0] = r.startMillis;
+            } else if (r.endTicks != Long.MIN_VALUE) result[0] = r.millis;
+        });
         return result[0];
     }
 
@@ -82,8 +93,8 @@ final class SpectrogramIntervals {
                 long lo = 0, hi = count;
                 while (lo < hi) {
                     long mid = lo + (hi-lo)/2;
-                    long value = edge(reader,mid,!first);
-                    if (value == 0) throw new IOException("Missing timestamp");
+                    long value = edgeOrMissing(reader, mid, !first);
+                    if (value == Long.MIN_VALUE) throw new IOException("Missing timestamp");
                     if (first ? value <= target : value < target) lo = mid+1;
                     else hi = mid;
                 }
@@ -187,8 +198,8 @@ final class SpectrogramIntervals {
             } catch (IOException | IllegalArgumentException ignored) { times[0] = 0; }
             activity.runOnUiThread(() -> {
                 if (!valid(source, serial)) return;
-                boolean clock = hasOrderedTimes(source) && times[0] != 0 && times[1] > times[0]
-                        && times[2] != 0 && times[3] >= times[2];
+                boolean clock = hasOrderedTimes(source) && times[0] != 0 && times[1] != 0 && times[1] > times[0]
+                        && times[2] != 0 && times[3] != 0 && times[3] >= times[2];
                 dialog(source, viewport, bg, selected, from, to, times, new Draft(times, clock));
             });
         });

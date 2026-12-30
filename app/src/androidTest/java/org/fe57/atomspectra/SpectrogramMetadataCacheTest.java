@@ -458,6 +458,63 @@ public class SpectrogramMetadataCacheTest {
         } finally { ends[1].close(); }
     }
 
+    @Test public void descriptorlessSafReadDisplaysNothingAndCachesNothing() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        ContentResolver resolver = app.getContentResolver();
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        long run = System.nanoTime() & Long.MAX_VALUE;
+        Uri target = null, offline = null;
+        List<Document> owned = new ArrayList<>();
+        try {
+            target = createSafSpectrum(parent, "Run" + run + "NullHandle.txt", "Unavailable");
+            Document doc = SpectrogramMetadataCache.stat(app, target, null);
+            assertNotNull(doc);
+            assertTrue(doc.known());
+            owned.add(doc);
+            offline = DocumentsContract.createDocument(resolver, parent, "text/plain",
+                    "Run" + run + "Offline.txt");
+            assertNotNull(offline);
+
+            assertNull(SpectrogramMetadataCache.read(app, doc, new CancellationSignal()));
+            assertNull(cached(doc));
+        } finally {
+            deleteSaf(target);
+            deleteSaf(offline);
+            SpectrogramMetadataCache.lookup(app, owned, true);
+        }
+    }
+
+    @Test public void cancellationDuringVerifiedStatRejectsReadResult() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, "fixtures");
+        long run = System.nanoTime() & Long.MAX_VALUE;
+        Uri uri = null;
+        List<Document> owned = new ArrayList<>();
+        try {
+            uri = createSafSpectrum(parent, "Run" + run + "CancelAfterRead.txt", "Cancelled");
+            Document doc = SpectrogramMetadataCache.stat(app, uri, null);
+            assertNotNull(doc);
+            assertTrue(doc.known());
+            owned.add(doc);
+            final CancellationSignal signal = new CancellationSignal();
+            final ContentResolver resolver = app.getContentResolver();
+            final int[] lookups = {0};
+            Context cancelOnStat = new android.content.ContextWrapper(app) {
+                @Override public ContentResolver getContentResolver() {
+                    if (++lookups[0] == 2) signal.cancel();
+                    return resolver;
+                }
+            };
+            assertNull(SpectrogramMetadataCache.read(cancelOnStat, doc, signal));
+            assertTrue(signal.isCanceled());
+            assertEquals(2, lookups[0]);
+            assertNull(cached(doc));
+        } finally {
+            deleteSaf(uri);
+            SpectrogramMetadataCache.lookup(app, owned, true);
+        }
+    }
+
     @SdkSuppress(minSdkVersion = 29)
     private View picker() {
         for (View root : WindowInspector.getGlobalWindowViews())

@@ -14,10 +14,47 @@ function Assert-RejectedReport([string]$Expected, [scriptblock]$Action) {
     throw "Expected rejection: $Expected"
 }
 
+Assert-DocumentFileContract 21 '1.0.0'
+Assert-RejectedReport 'Review DocumentFile factories' { Assert-DocumentFileContract 20 '1.0.0' }
+Assert-RejectedReport 'Review DocumentFile factories' { Assert-DocumentFileContract 21 '1.1.0' }
+
+# The two builds generate their own v8 sources. A full-only run needs no E2E directory.
+$main = 'app/build/generated/source/aswf8'
+$isolated = 'app/build/spectrogramE2E/generated/source/aswf8'
+$v8 = 'aswf8/Codec.java'
+if ((Get-SpectrogramSourceDirectories $v8 @('E2E')) -join ',' -ne $isolated -or
+    (Get-SpectrogramSourceDirectories $v8 @('MultiApi')) -join ',' -ne $main -or
+    (Get-SpectrogramSourceDirectories $v8 @('Full','MultiApi','E2E')) -join ',' -ne "$main,$isolated" -or
+    (Get-SpectrogramSourceDirectories 'aswf/Codec.java' @('E2E')) -join ',' -ne 'app/src/main/java') {
+    throw 'Wrong source directories for coverage proof'
+}
+
+# The shared dependencies do not appear in the report but must invalidate proofs.
+$dependency = 'org/fe57/atomspectra/Spectrum.java'
+$digest = $supportHashes[$dependency]
+try {
+    $supportHashes[$dependency] = 'changed'
+    Assert-RejectedReport "Review reachability for changed source $dependency" { Assert-SpectrogramSources }
+} finally {
+    $supportHashes[$dependency] = $digest
+}
+
+$layout = 'layout/spectrogram_preview.xml'
+$digest = $layoutHashes[$layout]
+try {
+    $layoutHashes[$layout] = 'changed'
+    Assert-RejectedReport "Review reachability for changed layout $layout" { Assert-SpectrogramSources }
+    $layoutHashes['layout-wide/spectrogram_preview.xml'] = $digest
+    Assert-RejectedReport 'Review spectrogram layout variants' { Assert-SpectrogramSources }
+} finally {
+    $layoutHashes.Remove('layout-wide/spectrogram_preview.xml')
+    $layoutHashes[$layout] = $digest
+}
+
 foreach ($metric in 'LINE','BRANCH') {
     $item = $actual | Where-Object Metric -eq $metric
     $raw = $fixture.report.SelectSingleNode("counter[@type='$metric']")
-    $removed = if ($metric -eq 'LINE') { 17 } else { 95 }
+    $removed = if ($metric -eq 'LINE') { 19 } else { 237 }
     if ($item.Covered -ne [int]$raw.covered -or $item.Excluded -ne $removed -or
         $item.Remaining -ne [int]$raw.missed - $removed -or
         $item.Reachable -ne $item.Covered + $item.Remaining -or

@@ -15,5 +15,10 @@
             android:name="org.fe57.atomspectra.SpectrogramTestDocuments$Grant"
             android:exported="true"
             android:permission="org.fe57.atomspectra.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+        <receiver
+            android:name="org.fe57.atomspectra.SpectrogramTestDocuments$Writer"
+            android:process=":writer"
+            android:exported="true"
+            android:permission="org.fe57.atomspectra.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
     </application>
 </manifest>

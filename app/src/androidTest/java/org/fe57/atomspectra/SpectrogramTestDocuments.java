@@ -31,6 +31,46 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
     private static final String[] COLUMNS = {COLUMN_DOCUMENT_ID, COLUMN_DISPLAY_NAME,
             COLUMN_MIME_TYPE, COLUMN_FLAGS, COLUMN_LAST_MODIFIED, COLUMN_SIZE};
 
+    // Closing a descriptor in the provider can release that process's POSIX locks.
+    // Keep the competing writer in a separate test-only process.
+    public static final class Writer extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            String name = intent.getStringExtra("file");
+            android.os.ResultReceiver result = intent.getParcelableExtra("result");
+            if (result == null || name == null || !name.matches("Run[0-9]+ForeignLock[.]aswf")) return;
+            File file = new File(new File(context.getFilesDir(), "fixtures"), name);
+            if (!file.isFile()) { result.send(-1, null); return; }
+            PendingResult pending = goAsync();
+            new Thread(() -> {
+                try {
+                    // No MODE_CREATE. A late broadcast cannot recreate a cleaned-up fixture.
+                    try (ParcelFileDescriptor.AutoCloseOutputStream handle =
+                                 new ParcelFileDescriptor.AutoCloseOutputStream(
+                                         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE));
+                         java.nio.channels.FileLock lock = handle.getChannel().tryLock(1L << 62, 1, false)) {
+                        if (lock == null) throw new IOException("Busy fixture");
+                        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+                        android.os.Bundle control = new android.os.Bundle();
+                        control.putParcelable("release", new android.os.ResultReceiver(null) {
+                            @Override protected void onReceiveResult(int code, android.os.Bundle data) {
+                                release.countDown();
+                            }
+                        });
+                        result.send(1, control);
+                        if (!release.await(7, java.util.concurrent.TimeUnit.SECONDS))
+                            throw new IOException("Writer release timed out");
+                    }
+                    result.send(2, null);
+                } catch (Exception failure) {
+                    android.util.Log.e("SpgWriter", "Lock failure", failure);
+                    result.send(-1, null);
+                } finally {
+                    pending.finish();
+                }
+            }, "test-ASWF-writer").start();
+        }
+    }
+
     public static class Grant extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
             context.grantUriPermission("org.fe57.atomspectra", TREE, Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -79,11 +119,29 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
     }
 
     private void add(MatrixCursor cursor, File item) {
+        add(cursor, item, false);
+    }
+
+    private void add(MatrixCursor cursor, File item, boolean listing) {
         boolean dir = item.isDirectory();
         String id = item.equals(directory) || item.getParentFile().equals(directory)
                 ? item.getName() : item.getParentFile().getName() + "/" + item.getName();
         // A provider can change the display name while the document ID and grants stay valid.
         String display = item.getName();
+        // Simulate incomplete SAF rows only for a directory containing this fixture.
+        if (listing && dir && id.matches("Run[0-9]+Folder")
+                && new File(item, id.replace("Folder", "NamelessChild.aswf")).isFile()
+                && cursor.getColumnIndex(COLUMN_MIME_TYPE) >= 0
+                && cursor.getColumnIndex(COLUMN_DISPLAY_NAME) >= 0) {
+            display = null;
+            MatrixCursor.RowBuilder invalid = cursor.newRow();
+            for (String column : cursor.getColumnNames()) {
+                if (COLUMN_DISPLAY_NAME.equals(column)) invalid.add("MissingId.aswf");
+                else if (COLUMN_MIME_TYPE.equals(column)) invalid.add("application/octet-stream");
+                else invalid.add(null);
+            }
+        }
+
         if (id.matches("Run[0-9]+BeforeRename[.]aswf")
                 && new File(directory, id.replace("BeforeRename.aswf", "Arrived.aswf")).isFile())
             display = display.replace("BeforeRename", "AfterRename");
@@ -96,7 +154,10 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
                         item.getName().endsWith(".txt") ? "text/plain" : "application/octet-stream"); break;
                 case COLUMN_FLAGS: row.add(dir ? FLAG_DIR_SUPPORTS_CREATE :
                         FLAG_SUPPORTS_WRITE | FLAG_SUPPORTS_DELETE); break;
-                case COLUMN_SIZE: row.add(item.length()); break;
+                case COLUMN_SIZE:
+                    // Report an oversized remote document without allocating corresponding storage.
+                    row.add(id.matches("Run[0-9]+OversizedReserve[.]aswf") ? 1L << 60 : item.length());
+                    break;
                 case COLUMN_LAST_MODIFIED: row.add(item.lastModified()); break;
                 default: row.add(null);
             }
@@ -117,6 +178,15 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
                 projection = new String[]{id.contains("StampOnly") ? COLUMN_LAST_MODIFIED : COLUMN_SIZE};
         }
         MatrixCursor cursor = new MatrixCursor(projection == null ? COLUMNS : projection);
+        // Only the root name lookup by DocumentFile is affected. Listings and file names stay intact.
+        if ("fixtures".equals(id) && projection != null && projection.length == 1
+                && COLUMN_DISPLAY_NAME.equals(projection[0])) {
+            boolean missing = new File(directory, "SettingsNullName.txt").isFile();
+            if (missing || new File(directory, "SettingsEmptyName.txt").isFile()) {
+                cursor.addRow(new Object[]{missing ? null : ""});
+                return cursor;
+            }
+        }
         // Some providers supply size and timestamp only while listing the directory.
         if (id.matches("Run[0-9]+(ListingOnly[.]txt|StreamPipeUnknown-[0-9_-]+[.]aswf)") && projection != null
                 && java.util.Arrays.asList(projection).contains(COLUMN_LAST_MODIFIED)) return cursor;
@@ -127,11 +197,28 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
     @Override public Cursor queryChildDocuments(String parent, String[] projection, String sort)
             throws FileNotFoundException {
         MatrixCursor cursor = new MatrixCursor(projection == null ? COLUMNS : projection);
+        if (parent.matches("Run[0-9]+Folder")) {
+            // Simulate a provider that completes enumeration even after the caller cancelled.
+            File wait = file(parent.replace("Folder", "ListHold.txt"));
+            if (wait.exists()) {
+                try (java.io.FileOutputStream signal = new java.io.FileOutputStream(wait)) {
+                    signal.write(1);
+                } catch (IOException e) {
+                    throw new FileNotFoundException(e.toString());
+                }
+                long deadline = android.os.SystemClock.elapsedRealtime() + 20000;
+                while (wait.exists()) {
+                    if (android.os.SystemClock.elapsedRealtime() >= deadline)
+                        throw new FileNotFoundException("Listing deadline: " + parent);
+                    android.os.SystemClock.sleep(20);
+                }
+            }
+        }
         File[] children = file(parent).listFiles();
         if (children == null) throw new FileNotFoundException(parent);
         // The slow TXT fixture must be read after the first complete recording.
         if (parent.endsWith("Folder")) java.util.Arrays.sort(children);
-        for (File child : children) add(cursor, child);
+        for (File child : children) add(cursor, child, true);
         return cursor;
     }
 
@@ -239,8 +326,10 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
         }
         // A provider can return no descriptor even though the directory entry
         // is still present. A separate marker allows a retry on the same URI.
-        if (id.matches("Run[0-9]+(NullHandle|NoWriter|BlindStream|NoReadback)(-[0-9_-]+)?[.](aswf|txt)")
+        if (id.matches("Run[0-9]+(NullHandle|NoWriter|BlindStream|NoReadback|NonRegular)(-[0-9_-]+)?[.](aswf|txt)")
                 && file(id.replaceFirst("([A-Za-z]+[0-9]+).*", "$1Offline.txt")).exists()) {
+            if (id.contains("NonRegular") && "rw".equals(mode))
+                return ParcelFileDescriptor.open(new File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE);
             if (id.contains("BlindStream") && "rw".equals(mode))
                 throw new FileNotFoundException("Sequential access only");
             if (id.contains("NullHandle") || id.contains("NoWriter") || "r".equals(mode)) return null;
@@ -317,6 +406,14 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
             }
         }
         return ParcelFileDescriptor.open(file(id), ParcelFileDescriptor.parseMode(mode));
+    }
+
+    @Override public String renameDocument(String id, String displayName) throws FileNotFoundException {
+        if (!id.matches("Run[0-9]+Moving[.]aswf")
+                || !id.replace("Moving", "Moved").equals(displayName)
+                || file(displayName).exists() || !file(id).renameTo(file(displayName)))
+            throw new FileNotFoundException(id);
+        return displayName;
     }
 
     @Override public void deleteDocument(String id) throws FileNotFoundException {

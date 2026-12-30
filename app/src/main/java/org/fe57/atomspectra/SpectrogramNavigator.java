@@ -21,6 +21,7 @@ final class SpectrogramNavigator {
     private final SpectrogramWindowLoader worker = new SpectrogramWindowLoader();
     private CancellationToken pending, prefetch;
     private OneShotPreDrawListener pendingSliceFit, pendingOverviewFit;
+    private View.OnLayoutChangeListener pendingPanLayout;
     private CancellationToken channelJob;
     private DetailBuffer readyZoom;
     private boolean paging;
@@ -744,10 +745,10 @@ final class SpectrogramNavigator {
                     }
                 }
                 token.check();
-                activity.runOnUiThread(() -> {
-                    if (pending != token) return;
+                Runnable publish = () -> {
                     long row = followPan ? panTarget(s, scale) : target;
-                    long remainder = unconsumedPx % plot.linePixels();
+                    long dragPixels = unconsumedPx;
+                    long remainder = dragPixels % plot.linePixels();
                     int carry = followPan && !source.live ?
                             plot.centerRemainder() + (int) remainder : 0;
                     // A second vertical pinch already owns a source point on
@@ -756,13 +757,18 @@ final class SpectrogramNavigator {
                     boolean replay = pinchRequest && !projectingGesture && !touches.isEmpty();
                     finishRequest();
                     if (activity.isFinishing() || activity.isDestroyed() || model.archive() != source) return;
+                    if (row < 0) { viewportChanged(); return; }
                     if (width != plot.getWidth() || height != plot.getHeight()) {
                         if (fitPage) fitRecording(point);
-                        else load(s, reuseLevel ? 0 : pageStart(target, scale, fromPinch, top), target, false, scale,
+                        else if (followPan) {
+                            // Resizing invalidates the prepared page. Keep following the finger,
+                            // including a reversal since the original request and any sub-row carry.
+                            unconsumedPx = dragPixels;
+                            load(s, pageStart(row, scale), row, true, scale);
+                        } else load(s, reuseLevel ? 0 : pageStart(target, scale, fromPinch, top), target, false, scale,
                                 null, pinchBin, point, top);
                         return;
                     }
-                    if (row < 0) { viewportChanged(); return; }
                     long half = (long) plot.linesPerScreen() * scale / 2;
                     if (followPan && (row < start || row - start >= page.rowCount()
                             || start > 0 && row - half < start
@@ -810,6 +816,16 @@ final class SpectrogramNavigator {
                         plot.removeCallbacks(warmAtRest);
                         plot.postDelayed(warmAtRest, 120);
                     }
+                };
+                activity.runOnUiThread(() -> {
+                    if (pending != token) return;
+                    if (followPan && !plot.fitsStoredLines(1)) {
+                        // A collapsed plot has no center. Keep the request cancellable until layout.
+                        pendingPanLayout = (v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                            if (plot.fitsStoredLines(1) && pending == token) publish.run();
+                        };
+                        plot.addOnLayoutChangeListener(pendingPanLayout);
+                    } else publish.run();
                 });
             } catch (Exception e) {
                 activity.runOnUiThread(() -> {
@@ -1016,6 +1032,10 @@ final class SpectrogramNavigator {
 
     private void finishRequest() {
         projectingGesture = false;
+        if (pendingPanLayout != null) {
+            plot.removeOnLayoutChangeListener(pendingPanLayout);
+            pendingPanLayout = null;
+        }
         if (pendingOverviewFit != null) {
             pendingOverviewFit.removeListener();
             pendingOverviewFit = null;

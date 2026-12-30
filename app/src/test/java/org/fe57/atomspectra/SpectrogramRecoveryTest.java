@@ -11,6 +11,24 @@ import static org.junit.Assert.*;
 public class SpectrogramRecoveryTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
+    @Test public void recoveryCountsAcceptExactLimitAndRejectOverflowWithoutWrappingOtherChannels() {
+        // A maximum u32 baseline and 2^31 - 1 maximum deltas still fit in a signed long.
+        long previous = (1L << 31) * 0xffffffffL;
+        assertEquals(Long.MAX_VALUE - Integer.MAX_VALUE, previous);
+        long[] exact = {previous, 8};
+        assertTrue(SpectrogramRecovery.addCounts(exact, new long[]{Integer.MAX_VALUE, 2}));
+        assertArrayEquals(new long[]{Long.MAX_VALUE, 10}, exact);
+        assertTrue(SpectrogramRecovery.addCounts(exact, new long[]{0, 0}));
+        assertFalse(SpectrogramRecovery.addCounts(exact, new long[]{1, 3}));
+        assertArrayEquals(new long[]{Long.MAX_VALUE, 13}, exact);
+
+        long[] overflow = {1, previous, 3};
+        assertFalse(SpectrogramRecovery.addCounts(overflow, new long[]{2, 1L << 31, 5}));
+        assertArrayEquals(new long[]{3, previous, 8}, overflow);
+        assertFalse(SpectrogramRecovery.addCounts(overflow, new long[]{0, 0xffffffffL, 7}));
+        assertArrayEquals(new long[]{3, previous, 15}, overflow);
+    }
+
     @Test public void inspectionReportsOnlyTheVerifiedPrefixBeforeCorruptionInAnEarlierBlock() throws Exception {
         File file = new File(temp.getRoot(), "bad-prefix.aswf");
         int damaged;
@@ -65,7 +83,15 @@ public class SpectrogramRecoveryTest {
         checkInlineCalibration(null, true);
     }
 
+    @Test public void resumeRejectsExtraInlineChannelEvenWhenScaleAndCumulativePrefixMatch() throws Exception {
+        checkInlineCalibration(null, false, new long[]{1, 2, 0});
+    }
+
     private void checkInlineCalibration(double[] inline, boolean expected) throws Exception {
+        checkInlineCalibration(inline, expected, new long[]{1, 2});
+    }
+
+    private void checkInlineCalibration(double[] inline, boolean expected, long[] first) throws Exception {
         Spectrum current = new Spectrum(2).setSpectrum(new long[]{12, 24}).setSpectrumTime(3);
         current.setSpectrumDate(1700000000000L);
         JSONArray cal = new JSONArray();
@@ -78,7 +104,7 @@ public class SpectrogramRecoveryTest {
         try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(
                 file.getPath(), metadata, 2, new long[]{10, 20})) {
             writer.write(aswf8.Spectrum.of(1699999999000L * 10000L, 1000000, 1, 0,
-                    255, new long[]{1, 2}, inline == null ? header : inline, null));
+                    255, first, inline == null ? header : inline, null));
             writer.write(aswf8.Spectrum.of(1700000000000L * 10000L, 1000000, 1, 1,
                     0, new long[]{1, 2}, null, null));
             writer.complete();

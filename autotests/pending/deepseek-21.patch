@@ -1,0 +1,162 @@
+diff --git a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramScreenTest.java b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramScreenTest.java
+--- a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramScreenTest.java
++++ b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramScreenTest.java
+@@ -3399,4 +3399,78 @@ public class SpectrogramScreenTest {
+         throw new AssertionError("Retry button did not become "
+                 + (visibility == View.VISIBLE ? "visible" : "hidden") + " and enabled");
+     }
++    @Test public void backgroundReferenceLifecycleDropsStaleReadsAndHandlesEmptySource() throws Exception {
++        File first = new File(app.getCacheDir(), "late-ref-" + System.nanoTime() + ".aswf");
++        File empty = new File(app.getCacheDir(), "empty-ref-" + System.nanoTime() + ".aswf");
++        AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
++        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
++        boolean visible = state.backgroundVisible;
++        java.lang.reflect.Field previewField = SpectrogramDisplay.class.getDeclaredField("preview"), pendingField = SpectrogramDisplay.class.getDeclaredField("pending");
++        previewField.setAccessible(true); pendingField.setAccessible(true);
++        try {
++            writeBandArchive(first, true);
++            try (aswf8.AswfWriter.WriterSession w = aswf8.AswfWriter.open(empty.getPath(), 1024)) {
++                long[] counts = new long[1024]; counts[11] = 7;
++                for (int i = 0; i < 8; i++) w.write(aswf8.Spectrum.of((1700000000000L + 15000L * (i + 1)) * 10000L, 0, 1, i, 255, counts, new double[]{0, 1.76}, null));
++                w.complete();
++            }
++            SpectrogramArchive c = new SpectrogramArchive(), ref = new SpectrogramArchive();
++            c.append(new SpectrogramArchive.Part(empty, 8, new CancellationToken())); ref.append(new SpectrogramArchive.Part(first, 8, new CancellationToken()));
++            AtomSpectraSpectrogramData cPage = c.window(0, 8, new CancellationToken(), n -> {}), normalPage = ref.window(0, 32, new CancellationToken(), n -> {});
++            try (ActivityScenario<AtomSpectraSpectrogram> screen = launchBandScreen(first)) {
++                AtomicReference<SpectrogramDisplay> display = new AtomicReference<>();
++                SpectrogramSelectionPreview[] preview = new SpectrogramSelectionPreview[1];
++                screen.onActivity(act -> {
++                    display.set(act.display);
++                    try { preview[0] = (SpectrogramSelectionPreview) previewField.get(act.display); } catch (Exception e) { throw new AssertionError(e); }
++                    state.backgroundVisible = true; selectRegion(act, true, 0, 1);
++                    state.wantDifference = true; act.publishPage(-1, 0);
++                });
++                preview[0].worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS); idle();
++                assertTrue(state.projection.difference()); assertEquals(1, state.projection.reference.counts[11]);
++                screen.onActivity(act -> act.display.previewMode(0, state.new ColorSettings()));
++                assertSame(SpectrogramProjection.ORIGINAL, state.projection); assertNotNull(state.lastDifference);
++                screen.onActivity(act -> {
++                    c.id = state.recordingId; data.replace(cPage, c, 0); act.publishPage(-1, 0);
++                    assertSame(c, data.archive()); assertSame(SpectrogramProjection.ORIGINAL, state.projection); assertNull(state.lastDifference);
++                });
++                screen.onActivity(act -> { ref.id = state.recordingId; data.replace(normalPage, ref, 0);
++                    AtomSpectraSpectrogramData.Snapshot s = data.takeSnapshot(); state.selectRegion(true);
++                    state.bgLeftBound = s.atRow(0); state.bgRightBound = s.atRow(1); state.wantDifference = true; act.publishPage(-1, 0); });
++                preview[0].worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS); idle();
++                assertTrue(state.projection.difference()); assertSame(ref.lifetime, state.projection.lifetime);
++                screen.onActivity(act -> {
++                    data.clear(); AtomSpectraSpectrogramData.Snapshot cleared = data.takeSnapshot(); act.display.sync(cleared);
++                    assertNull(data.archive()); assertSame(SpectrogramProjection.ORIGINAL, state.projection);
++                    assertNull(state.lastDifference); assertFalse(state.wantDifference);
++                });
++                SpectrogramArchive n2 = new SpectrogramArchive(); n2.append(new SpectrogramArchive.Part(first, 8, new CancellationToken()));
++                screen.onActivity(act -> {
++                    n2.id = state.recordingId; data.replace(normalPage, n2, 0); state.wantDifference = true; act.publishPage(-1, 0);
++                    try { preview[0].worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS);
++                        SpectrogramArchive c2 = new SpectrogramArchive(); c2.append(new SpectrogramArchive.Part(empty, 8, new CancellationToken()));
++                        c2.id = state.recordingId; data.replace(cPage, c2, 0); assertSame(c2, data.archive()); assertSame(SpectrogramProjection.ORIGINAL, state.projection);
++                    } catch (Exception e) { throw new AssertionError(e); }
++                });
++                idle();
++                screen.onActivity(act -> { AtomSpectraSpectrogramData.Snapshot s = data.takeSnapshot(); state.selectRegion(true);
++                    state.bgLeftBound = s.atRow(0); state.bgRightBound = s.atRow(1); state.wantDifference = true; act.publishPage(-1, 0);
++                    try { preview[0].worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS);
++                        SpectrogramArchive n3 = new SpectrogramArchive(); n3.append(new SpectrogramArchive.Part(first, 8, new CancellationToken()));
++                        n3.id = state.recordingId; data.replace(normalPage, n3, 0); assertSame(n3, data.archive());
++                        assertSame(SpectrogramProjection.ORIGINAL, state.projection); assertEquals(32, data.takeSnapshot().rowCount());
++                    } catch (Exception e) { throw new AssertionError(e); } });
++                idle();
++                SpectrogramArchive c3 = new SpectrogramArchive(); c3.append(new SpectrogramArchive.Part(empty, 8, new CancellationToken())); c3.id = state.recordingId;
++                screen.onActivity(act -> { data.replace(cPage, c3, 0); act.publishPage(-1, 0);
++                    try { preview[0].worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS); } catch (Exception e) { throw new AssertionError(e); }
++                });
++                idle();
++                assertNull(pendingField.get(display.get()));
++                screen.onActivity(act -> { assertSame(c3, data.archive()); assertEquals(8, data.takeSnapshot().rowCount()); assertSame(SpectrogramProjection.ORIGINAL, state.projection); assertFalse(state.wantDifference); });
++            }
++        } finally {
++            data.clear(); state.onNewRecording(""); state.backgroundVisible = visible; assertTrue(first.delete() || !first.exists()); assertTrue(empty.delete() || !empty.exists());
++        }
++    }
+ }
+diff --git a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramEventsTest.java b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramEventsTest.java
+--- a/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramEventsTest.java
++++ b/app/src/androidTest/java/org/fe57/atomspectra/SpectrogramEventsTest.java
+@@ -2561,4 +2561,76 @@ public class SpectrogramEventsTest {
+             editor.commit(); state.clearSelection(); model.clear(); if (file.exists()) assertTrue(file.delete());
+         }
+     }
++    @Test @SdkSuppress(minSdkVersion = 29)
++    public void pendingSearchAfterArchiveReplacementClosesOnCompletionAndKeepsNewSession() throws Exception {
++        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance; SpectrogramUIViewState state = SpectrogramUIViewState.instance;
++        File oldFile = new File(app.getCacheDir(), "pending-old-" + System.nanoTime() + ".aswf"), newFile = new File(app.getCacheDir(), "pending-new-" + System.nanoTime() + ".aswf");
++        model.clear(); try {
++            CancellationToken token = new CancellationToken(); SpectrogramArchive oldArchive = recording(oldFile, token), nextArchive = new SpectrogramArchive();
++            writeEventRecording(newFile, 600, 64, 17, 1000000L); nextArchive.append(new SpectrogramArchive.Part(newFile, 8, token));
++            model.replace(oldArchive.window(0, 6400, token, p -> {}), oldArchive, 0); state.onNewRecording(oldArchive.id);
++            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
++                AtomicReference<Context> localized = new AtomicReference<>(); AtomicReference<View> stale = new AtomicReference<>();
++                screen.onActivity(a -> { localized.set(a); a.findViewById(R.id.spgSearch).performClick(); }); Context ui = localized.get();
++                screen.onActivity(a -> {
++                    stale.set(topWindow()); View start = find(stale.get(), ui.getString(R.string.search_start)); assertNotNull(start); start.performClick(); assertNotNull(findText(stale.get(), ui.getString(R.string.search_running)));
++                    state.onNewRecording(nextArchive.id, nextArchive); model.replace(nextArchive.window(0, 600, token, p -> {}), nextArchive, 0); a.showLiveTail();
++                    AtomSpectraSpectrogramData.Snapshot current = model.takeSnapshot(); state.setSelection(current.project(10), current.project(20), current.project(100), current.project(150)); state.selectRegion(false); state.selectRegion(true);
++                });
++                boolean[] attached = {true};
++                for (long end = SystemClock.elapsedRealtime() + 10000; attached[0] && SystemClock.elapsedRealtime() < end; ) { instrumentation.waitForIdleSync(); screen.onActivity(a -> attached[0] = stale.get().isAttachedToWindow()); }
++                screen.onActivity(a -> {
++                    assertFalse(attached[0]); AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
++                    assertSame(nextArchive, plot.getSnapshot().source); assertEquals(600, plot.getSnapshot().rowCount()); assertNull(nextArchive.search);
++                    AtomSpectraSpectrogramData.Snapshot current = plot.getSnapshot();
++                    assertEquals(10, current.globalRow(state.bgLeftBound)); assertEquals(20, current.globalRow(state.bgRightBound)); assertEquals(100, current.globalRow(state.fgLeftBound)); assertEquals(150, current.globalRow(state.fgRightBound));
++                    assertTrue(state.fgSelected && state.bgSelected); assertNotEquals(View.VISIBLE, a.findViewById(R.id.eventNav).getVisibility());
++                });
++            }
++        } finally { state.clearSelection(); model.clear(); if (oldFile.exists()) assertTrue(oldFile.delete()); if (newFile.exists()) assertTrue(newFile.delete()); }
++    }
++    @Test @SdkSuppress(minSdkVersion = 29)
++    public void repeatedComparisonUsesAnotherEventAndStaleCompareAfterReplacementClosesSearch() throws Exception {
++        AtomSpectraSpectrogramData model = AtomSpectraSpectrogramData.instance; SpectrogramUIViewState state = SpectrogramUIViewState.instance;
++        File fileA = new File(app.getCacheDir(), "compare-a-" + System.nanoTime() + ".aswf"), fileB = new File(app.getCacheDir(), "compare-b-" + System.nanoTime() + ".aswf");
++        model.clear(); try {
++            CancellationToken token = new CancellationToken(); SpectrogramArchive one = recording(fileA, token), archive = recording(fileB, token); archive.append(one.snapshot().get(0));
++            SpectrogramArchive replacement = new SpectrogramArchive(); replacement.append(new SpectrogramArchive.Part(fileB, 8, token));
++            model.replace(archive.window(0, archive.total, token, p -> {}), archive, 0); state.onNewRecording(archive.id);
++            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
++                AtomicReference<Context> localized = new AtomicReference<>(); AtomicReference<View> stale = new AtomicReference<>(), firstButton = new AtomicReference<>(), secondButton = new AtomicReference<>();
++                screen.onActivity(a -> { localized.set(a); a.findViewById(R.id.spgSearch).performClick(); }); Context ui = localized.get();
++                click(ui.getString(R.string.search_start)); click(ui.getString(R.string.search_edit)); click("×"); instrumentation.waitForIdleSync();
++                screen.onActivity(a -> {
++                    stale.set(topWindow()); android.widget.ListView list = (android.widget.ListView) find(stale.get(), ui.getString(R.string.search_order)).getParent();
++                    for (int i = 0; i < list.getAdapter().getCount(); i++) {
++                        View button = list.getAdapter().getView(i, null, list).findViewById(R.id.hitCompare);
++                        if (button != null && ((TextView) button).getText().toString().equals(ui.getString(R.string.search_compare_tip))) { if (firstButton.get() == null) firstButton.set(button); else secondButton.set(button); }
++                    }
++                    assertNotNull(firstButton.get()); assertNotNull(secondButton.get()); assertTrue(firstButton.get().performClick());
++                });
++                instrumentation.waitForIdleSync();
++                AtomicReference<SpectrogramCompareDialog.State> firstState = new AtomicReference<>(), secondState = new AtomicReference<>(); AtomicReference<View> firstWindow = new AtomicReference<>(), secondWindow = new AtomicReference<>();
++                screen.onActivity(a -> { firstState.set(archive.search.comparison); firstWindow.set(topWindow()); });
++                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); instrumentation.waitForIdleSync(); screen.onActivity(a -> { assertFalse(firstWindow.get().isAttachedToWindow()); assertTrue(secondButton.get().performClick()); });
++                instrumentation.waitForIdleSync(); screen.onActivity(a -> {
++                    secondState.set(archive.search.comparison); secondWindow.set(topWindow());
++                    assertNotSame(firstState.get(), secondState.get()); assertTrue(firstState.get().hit.range.first != secondState.get().hit.range.first); assertSame(secondState.get().hit.after, secondState.get().foreground);
++                });
++                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); instrumentation.waitForIdleSync(); screen.onActivity(a -> {
++                    assertFalse(secondWindow.get().isAttachedToWindow());
++                    state.onNewRecording(replacement.id, replacement); model.replace(replacement.window(0, 6400, token, p -> {}), replacement, 0); a.showLiveTail();
++                    AtomSpectraSpectrogramData.Snapshot current = model.takeSnapshot(); state.setSelection(current.project(10), current.project(20), current.project(100), current.project(150)); state.selectRegion(false); state.selectRegion(true);
++                    assertTrue(secondButton.get().performClick());
++                });
++                instrumentation.waitForIdleSync(); screen.onActivity(a -> {
++                    assertFalse(stale.get().isAttachedToWindow()); AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
++                    assertSame(replacement, plot.getSnapshot().source); assertEquals(6400, plot.getSnapshot().rowCount()); assertNull(replacement.search);
++                    AtomSpectraSpectrogramData.Snapshot current = plot.getSnapshot();
++                    assertEquals(10, current.globalRow(state.bgLeftBound)); assertEquals(20, current.globalRow(state.bgRightBound)); assertEquals(100, current.globalRow(state.fgLeftBound)); assertEquals(150, current.globalRow(state.fgRightBound));
++                    assertTrue(state.fgSelected && state.bgSelected); assertNull(find(topWindow(), ui.getString(R.string.spv_fit)));
++                });
++            }
++        } finally { state.clearSelection(); model.clear(); if (fileA.exists()) assertTrue(fileA.delete()); if (fileB.exists()) assertTrue(fileB.delete()); }
++    }
+ }

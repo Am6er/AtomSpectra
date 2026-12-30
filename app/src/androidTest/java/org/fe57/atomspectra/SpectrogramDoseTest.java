@@ -622,6 +622,176 @@ public class SpectrogramDoseTest {
         }
     }
 
+    @Test public void rateProbeCellIdentityAndOffscreenOverlayFollowTheRows() {
+        AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
+        data.addWindowSegment(Uri.EMPTY, 8, 0);
+        for (int i = 0; i < 1024; i++) data.addBin(1, new long[]{i + 1, 0, 0, 0}, 1,
+                new double[]{0, 1}, 1000L * i, 1000L * (i + 1),
+                RowTelemetry.decode(fields(.25f, .125f), true), .25, .125, false, 1,
+                new float[]{5f, 0, 0, 0}, 5f, 5, 0);
+        AtomSpectraSpectrogramData.Snapshot page = data.takeSnapshot();
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+            int mask = state.chartMask, bin = state.sbin;
+            boolean fit = state.fitTime;
+            SpectrogramEventFrame.RateAxis mean = state.meanAxis, peak = state.peakAxis;
+            AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+            AtomSpectraSpectrogramView collapsed = null;
+            try {
+                state.onNewRecording("");
+                state.sbin = 1; state.chartMask = 1 << ALL; state.fitTime = false;
+                AtomSpectraSpectrogramView.SelectionBound zero = AtomSpectraSpectrogramView.SelectionBound.zeroIndex();
+                state.setSelection(zero, zero, zero, zero);
+                plot.layout(0, 0, 640, 640); plot.renderSpectrogram(page, state, false);
+                SpectrogramRatePlot rates = plot.rates();
+                AtomSpectraSpectrogramView.SelectionBound first = page.atRow(0), last = page.atRow(1023);
+                int[] dismissed = {0};
+                List<AtomSpectraSpectrogramView.SelectionBound> refreshed = new ArrayList<>();
+                rates.markCell(first, 0, refreshed::add, () -> dismissed[0]++);
+                assertTrue(rates.inspecting() && rates.matches(0, 0));
+                assertFalse(rates.matches(0, 1) || rates.matches(1, 0));
+                rates.refreshCell(); assertEquals(1, refreshed.size()); assertEquals(0, dismissed[0]);
+                plot.alignTop(last);
+                assertTrue(plot.probeY(0) < 0); assertFalse(rates.inspecting()); assertEquals(1, dismissed[0]);
+                rates.markCell(first, 1, refreshed::add, () -> dismissed[0]++);
+                rates.refreshCell();
+                assertFalse(rates.inspecting()); assertEquals(1, refreshed.size()); assertEquals(2, dismissed[0]);
+                rates.mark(first, () -> {}); TracingCanvas offscreen = new TracingCanvas();
+                rates.drawProbe(offscreen); assertEquals(0, offscreen.lines + offscreen.texts.size());
+                rates.clearPoint();
+                // Deliver a delayed refresh after a shorter page has replaced the marked row.
+                SpectrogramRatePlot delayed = new SpectrogramRatePlot(plot);
+                // Before lanes have been measured a tap cannot replace an existing cell probe.
+                delayed.markCell(first, 0, refreshed::add, null);
+                delayed.inspect(0, 0, false, null, null, first, 0);
+                assertTrue(delayed.matches(0, 0));
+                assertEquals(2, dismissed[0]);
+                delayed.markCell(last, 1, refreshed::add, () -> dismissed[0]++);
+                plot.renderSpectrogram(flatRateData().takeSnapshot(), state, false);
+                assertNull(plot.getSnapshot().atRow(1023));
+                delayed.refreshCell();
+                assertFalse(delayed.inspecting());
+                assertEquals(1, refreshed.size());
+                assertEquals(3, dismissed[0]);
+                state.chartMask = 0; collapsed = new AtomSpectraSpectrogramView(app);
+                collapsed.layout(0, 0, 640, 640); collapsed.renderSpectrogram(page, state, false);
+                collapsed.alignTop(first);
+                assertEquals(0, collapsed.rates().width);
+                collapsed.rates().mark(first, null); assertTrue(collapsed.probeY(0) >= 0);
+                TracingCanvas noLanes = new TracingCanvas();
+                collapsed.rates().drawProbe(noLanes);
+                assertEquals(2, noLanes.lines); assertTrue(noLanes.texts.isEmpty());
+            } finally {
+                plot.rates().clearPoint();
+                if (collapsed != null) collapsed.rates().clearPoint();
+                state.onNewRecording("");
+                state.sbin = bin; state.chartMask = mask; state.fitTime = fit; state.meanAxis = mean; state.peakAxis = peak;
+            }
+        });
+    }
+
+    @Test public void rateFooterBandAndDividerGesturesRespectBoundaryConditions() {
+        AtomSpectraSpectrogramData.Snapshot page = flatRateData().takeSnapshot();
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String preference = app.getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE ? "spg-split-wide" : "spg-split";
+        boolean saved = prefs.contains(preference); float savedFraction = prefs.getFloat(preference, 1f / 3);
+        prefs.edit().remove(preference).apply();
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+                int mask = state.chartMask, bin = state.sbin; SpectrogramEventFrame.RateAxis mean = state.meanAxis, peak = state.peakAxis;
+                AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
+                try {
+                    state.onNewRecording(""); state.sbin = 2; state.chartMask = 1 << BAND;
+                    AtomSpectraSpectrogramView.SelectionBound zero = AtomSpectraSpectrogramView.SelectionBound.zeroIndex();
+                    state.setSelection(zero, zero, zero, zero);
+                    float d = app.getResources().getDisplayMetrics().density;
+                    plot.layout(0, 0, Math.round(600 * d), 640);
+                    plot.renderSpectrogram(page, state, false); plot.refreshColors(); plot.draw(new DoseCanvas());
+                    SpectrogramRatePlot rates = plot.rates(); int original = rates.width;
+                    int two = rates.measure((1 << ALL) | (1 << BAND));
+                    assertEquals(two, rates.measure((1 << ALL) | (1 << BAND) | (1 << PEAK) | (1 << DOSE)));
+                    assertEquals(0, rates.measure(0)); assertEquals(original, rates.measure(1 << BAND));
+                    float span = rates.width - Math.round(7 * d);
+                    float x = plot.getWidth() - span * .5f, y = plot.getHeight() - 1f;
+                    rateTouch(plot, 1000, 1000, MotionEvent.ACTION_DOWN, x, y); rateTouch(plot, 1000, 1020, MotionEvent.ACTION_UP, x, y);
+                    assertFalse(rates.inspecting());
+                    int[] calls = {0, 0}; rates.bind(() -> calls[0]++, () -> calls[1]++);
+                    RecordingListener listener = new RecordingListener(); plot.setOnSpectrogramStateChangedListener(listener);
+                    rateTouch(plot, 2000, 2000, MotionEvent.ACTION_DOWN, x, y); rateTouch(plot, 2000, 2010, MotionEvent.ACTION_CANCEL, x, y);
+                    assertEquals(original, rates.measure(1 << BAND)); assertFalse(rates.resizing());
+                    assertEquals(0, calls[0]); assertEquals(0, calls[1]); assertTrue(listener.axis.isEmpty());
+                    rateTouch(plot, 3000, 3000, MotionEvent.ACTION_DOWN, x, y); rateTouch(plot, 3000, 3010, MotionEvent.ACTION_UP, x, y);
+                    assertEquals(1, calls[0]); assertEquals(0, calls[1]);
+                    hold(plot, 40000, x, y);
+                    assertEquals(1, calls[0]); assertEquals(1, calls[1]); assertTrue(listener.axis.isEmpty());
+                    hold(plot, 70000, x, plot.probeY(0)); assertTrue(rates.matches(0, -1)); rates.clearPoint();
+                    // A release after crossing slop or losing all lanes cannot trigger a footer action.
+                    rateTouch(plot, 71000, 71000, MotionEvent.ACTION_DOWN, x, y);
+                    rateTouch(plot, 71000, 71025, MotionEvent.ACTION_UP, x, y - 64 * d);
+                    rateTouch(plot, 72000, 72000, MotionEvent.ACTION_DOWN, x, y);
+                    assertEquals(0, rates.measure(0));
+                    rateTouch(plot, 72000, 72030, MotionEvent.ACTION_UP, x, y);
+                    assertArrayEquals(new int[]{1, 1}, calls);
+                    assertEquals(original, rates.measure(1 << DOSE));
+                    hold(plot, 73000, x, y);
+                    assertArrayEquals(new int[]{2, 1}, calls);
+                    assertTrue(listener.axis.isEmpty());
+                    assertEquals(original, rates.measure(1 << BAND));
+                    float grip = plot.getWidth() - original + 3.5f * d;
+                    float moved = grip + (original < plot.getWidth() * .35f ? -.12f : .12f) * plot.getWidth();
+                    dividerTouch(plot, MotionEvent.ACTION_DOWN, grip); dividerTouch(plot, MotionEvent.ACTION_MOVE, moved);
+                    dividerTouch(plot, MotionEvent.ACTION_UP, moved);
+                    assertNotEquals(original, rates.measure(1 << BAND));
+                    float grip2 = plot.getWidth() - rates.width + 3.5f * d;
+                    int resized = rates.width;
+                    long second = 80000L + ViewConfiguration.getDoubleTapTimeout();
+                    rateTouch(plot, 80000, 80000, MotionEvent.ACTION_DOWN, grip2, 100);
+                    rateTouch(plot, 80000, 80000, MotionEvent.ACTION_UP, grip2, 100);
+                    rateTouch(plot, second, second, MotionEvent.ACTION_DOWN, grip2, 100);
+                    rateTouch(plot, second, second, MotionEvent.ACTION_UP, grip2, 100);
+                    assertEquals(resized, rates.measure(1 << BAND));
+                    assertTrue(prefs.contains(preference));
+                    rateTouch(plot, second + 50, second + 50, MotionEvent.ACTION_DOWN, grip2, 100);
+                    rateTouch(plot, second + 50, second + 60, MotionEvent.ACTION_UP, grip2, 100);
+                    assertEquals(original, rates.measure(1 << BAND)); assertFalse(prefs.contains(preference));
+                } finally {
+                    plot.rates().clearPoint(); state.onNewRecording("");
+                    state.sbin = bin; state.chartMask = mask; state.meanAxis = mean; state.peakAxis = peak;
+                }
+            });
+        } finally {
+            if (saved) prefs.edit().putFloat(preference, savedFraction).apply(); else prefs.edit().remove(preference).apply();
+        }
+    }
+
+    @Test public void trendAxisLabelsFollowRangePrecisionAndCollapsedWidthSkipsDrawing() {
+        Locale locale = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.US);
+            double[][] rates = {{.5, .503}, {1, 1.05}, {1, 2}};
+            String[][] labels = {
+                    {"0.4995", "0.5005", "0.5015", "0.5025", "0.5035"},
+                    {"0.993", "1.009", "1.025", "1.041", "1.057"},
+                    {"0.86", "1.18", "1.50", "1.82", "2.14"}};
+            float d = app.getResources().getDisplayMetrics().density;
+            SpectrogramTrendView view = null;
+            for (int k = 0; k < rates.length; k++) {
+                SpectrogramEventSearch.Trend trend = new SpectrogramEventSearch.Trend(rates[k].length);
+                for (double rate : rates[k]) trend.append(rate * 1000, 1000, 0, 0);
+                view = new SpectrogramTrendView(app, trend, new TextView(app), -1);
+                view.layout(0, 0, Math.round(500 * d), Math.round(240 * d));
+                TracingCanvas canvas = new TracingCanvas(); view.draw(canvas);
+                for (String label : labels[k]) assertTrue(label, canvas.texts.contains(label));
+            }
+            view.layout(0, 0, 1, Math.round(240 * d));
+            TracingCanvas empty = new TracingCanvas(); view.draw(empty); assertEquals(0, empty.paths); assertTrue(empty.texts.isEmpty());
+        } finally {
+            Locale.setDefault(locale);
+        }
+    }
+
     private static final class RecordingListener implements AtomSpectraSpectrogramView.OnSpectrogramStateChangedListener {
         final List<Long> first = new ArrayList<>(), last = new ArrayList<>();
         final List<Boolean> axis = new ArrayList<>();
@@ -639,6 +809,15 @@ public class SpectrogramDoseTest {
             axis.add(peak);
         }
     }
+    private static final class TracingCanvas extends Canvas {
+        final List<String> texts = new ArrayList<>();
+        int paths, lines;
+        TracingCanvas() { super(Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888)); }
+        @Override public void drawPath(Path path, Paint paint) { paths++; }
+        @Override public void drawLine(float x, float y, float x2, float y2, Paint paint) { lines++; }
+        @Override public void drawText(String text, float x, float y, Paint paint) { texts.add(text); }
+    }
+
     private static final class DoseCanvas extends Canvas {
         float rateX, doseX, peakX;
         DoseCanvas() { super(Bitmap.createBitmap(640,640,Bitmap.Config.ARGB_8888)); }

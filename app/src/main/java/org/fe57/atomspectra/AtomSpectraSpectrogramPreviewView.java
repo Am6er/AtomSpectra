@@ -71,7 +71,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         } else {
             value = getResources().getString(R.string.water_values, formatCps(foreground[i]), formatCps(background[i]));
         }
-        String unit = getResources().getString(energies == null ? R.string.spg_channel : R.string.spg_kev);
+        String unit = axisUnit();
         probeChannel = i;
         reading = getResources().getString(R.string.water_reading,
                 formatTick(axisValue(i)), unit, value, getResources().getString(R.string.water_cps));
@@ -506,7 +506,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             float y = signed && i == 1 ? zero : plotTop + plotHeight * i / 2f;
             canvas.drawLine(plotLeft, y, plotRight, y, paintGrid);
         }
-        String axisUnit = getResources().getString(energies == null ? R.string.spg_channel : R.string.spg_kev);
+        String axisUnit = axisUnit();
         float unitLeft = plotRight - paintText.measureText(axisUnit) - dpToPx(5);
         double low = axisValue(startCh), high = axisValue(endCh);
         if (high > low) {
@@ -566,9 +566,19 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             drawPoint(canvas, startCh, chSpan, plotLeft, plotTop, plotWidth, plotBottom);
     }
 
+    // Tick lookup and the probe must use one grid for the entire displayed curve.
+    // A reference alone can have a different length from the selected spectrum.
+    private boolean energyAxis() {
+        return energies != null && energies.length >= count();
+    }
+
+    private String axisUnit() {
+        return getResources().getString(energyAxis() ? R.string.spg_kev : R.string.spg_channel);
+    }
+
     private double axisValue(int channel) {
-        if (energies != null && channel < energies.length) return energies[channel];
-        return channels == null || channel >= channels.length ? channel : channels[channel];
+        if (energyAxis()) return energies[channel];
+        return channels == null || channels.length < count() ? channel : channels[channel];
     }
 
     private int channelAt(double value, int lo, int hi) {

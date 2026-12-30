@@ -1508,4 +1508,143 @@ public class SpectrogramInterruptedPublicationTest {
             forgetPreferences(accounts);
         }
     }
+
+    @Test public void publishRejectsNonFileReservationsAndForeignDeviceRaces() throws Exception {
+        java.lang.reflect.Method publish = SpectrogramCatalog.class.getDeclaredMethod(
+                "publish", File.class, File.class);
+        publish.setAccessible(true);
+        File staged = sandbox.newFile("boundary.aswf.recovering");
+        byte[] content = {5, 6, 7};
+        write(staged, content);
+        File[] blocked = {sandbox.newFolder("occupied.aswf"),
+                new File(new File(sandbox.getRoot(), "missing"), "unreachable.aswf")};
+        for (File target : blocked) {
+            Throwable failure = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                    () -> publish.invoke(null, staged, target)).getCause();
+            assertTrue(failure instanceof IOException);
+            assertEquals("Cannot publish recovered ASWF", failure.getMessage());
+            assertTrue(failure.getCause() instanceof android.system.ErrnoException);
+            assertTrue(target == blocked[0] ? target.isDirectory() : !target.exists());
+            assertArrayEquals(content, bytes(staged));
+        }
+        File external = app.getExternalFilesDir(null);
+        assertNotNull(external);
+        // Only lstat sees the second volume. Creation and cleanup stay in the test directory.
+        String elsewhere = external.getPath();
+        assertTrue(android.system.Os.lstat(sandbox.getRoot().getPath()).st_dev
+                != android.system.Os.lstat(elsewhere).st_dev);
+        File replaced = new File(sandbox.getRoot(), "device-race.aswf");
+        File changedPath = new File(replaced.getPath()) {
+            private int reads;
+            @Override public String getPath() { return ++reads == 2 ? elsewhere : super.getPath(); }
+        };
+        assertEquals(Boolean.FALSE, publish.invoke(null, staged, changedPath));
+        assertTrue(replaced.isFile());
+        assertEquals(0, replaced.length());
+        assertArrayEquals(content, bytes(staged));
+        assertTrue(replaced.delete());
+        File kept = new File(sandbox.getRoot(), "lost-rename.aswf");
+        File foreignPath = new File(kept.getPath()) {
+            private int reads;
+            @Override public String getPath() { return ++reads == 3 ? elsewhere : super.getPath(); }
+        };
+        File refusing = new File(sandbox.getRoot(), "refusing.aswf.recovering") {
+            @Override public boolean renameTo(File destination) {
+                assertSame(foreignPath, destination);
+                return false;
+            }
+        };
+        write(refusing, content);
+        Throwable failure = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                () -> publish.invoke(null, refusing, foreignPath)).getCause();
+        assertTrue(failure instanceof IOException);
+        assertEquals("Cannot publish recovered ASWF", failure.getMessage());
+        assertTrue(kept.isFile());
+        assertEquals(0, kept.length());
+        assertArrayEquals(content, bytes(refusing));
+        assertTrue(kept.delete());
+    }
+
+    @Test public void coldReconcilePreservesUnsafeJournalAndResolvesBoundOrPresentTargets() throws Exception {
+        Set<String> accounts = Collections.synchronizedSet(new HashSet<>());
+        Context isolated = isolatedContext("catalog-journal-" + UUID.randomUUID() + "-", accounts);
+        File dir = sandbox.newFolder("spectrograms");
+        File outside = sandbox.newFile("bound.aswf");
+        File plain = new File(dir, "Legacy-local.aswf");
+        File replaced = new File(dir, "Recovered-present.aswf");
+        File original = new File(dir, "Spectrogram-old.aswf");
+        String detached = "recovered-original-" + UUID.randomUUID();
+        String journal = "pending-recovery/" + replaced.getName();
+        String unsafe = "pending-recovery/nested/" + replaced.getName();
+        SharedPreferences catalog = isolated.getSharedPreferences("aswf-series", 0);
+        byte[] localBytes = {1, 2}, restoredBytes = {4, 5, 6}, outsideBytes = {7, 8};
+        try {
+            write(plain, localBytes);
+            write(replaced, restoredBytes);
+            write(original, new byte[]{9});
+            write(outside, outsideBytes);
+            assertTrue(catalog.edit().putString("legacy", plain.getName())
+                    .putString("bound", outside.getName())
+                    .putString("run", replaced.getName())
+                    .putString(detached, original.getName())
+                    .putString(journal, detached)
+                    .putString(unsafe, "occupied").commit());
+            assertTrue(isolated.getSharedPreferences("aswf-direct", 0).edit()
+                    .putString(outside.getName(), Uri.fromFile(outside).toString()).commit());
+            try (ColdState cold = ColdState.reset()) {
+                SpectrogramCatalog.initialize(isolated);
+                assertEquals(Collections.singletonList(outside), SpectrogramCatalog.files(isolated, "bound"));
+                assertTrue(SpectrogramCatalog.localFiles(isolated).contains(plain));
+                assertFalse(SpectrogramCatalog.localFiles(isolated).contains(outside));
+                assertEquals(Collections.singletonList(replaced), SpectrogramCatalog.files(isolated, "run"));
+                assertEquals(Collections.singletonList(original), SpectrogramCatalog.files(isolated, detached));
+                assertFalse(catalog.contains(journal));
+                assertEquals("occupied", catalog.getString(unsafe, null));
+                assertTrue(SpectrogramCatalog.files(isolated, null).isEmpty());
+                assertTrue(SpectrogramCatalog.files(isolated, journal).isEmpty());
+                assertArrayEquals(localBytes, bytes(plain));
+                assertArrayEquals(restoredBytes, bytes(replaced));
+                assertArrayEquals(outsideBytes, bytes(outside));
+            }
+        } finally { forgetPreferences(accounts); }
+    }
+
+    @Test public void replaceTailRefusesOccupiedTargetOrAbsentStageWithoutTouchingHistory() throws Exception {
+        Set<String> accounts = Collections.synchronizedSet(new HashSet<>());
+        Context isolated = isolatedContext("replace-unavailable-" + UUID.randomUUID() + "-", accounts);
+        File dir = sandbox.newFolder("spectrograms");
+        String series = "run-" + UUID.randomUUID();
+        File original = new File(dir, "Spectrogram-original.aswf");
+        File target = new File(dir, "Recovered-tail.aswf");
+        File staged = new File(target.getPath() + SpectrogramCatalog.STAGING);
+        SharedPreferences catalog = isolated.getSharedPreferences("aswf-series", 0);
+        List<File> history = Collections.singletonList(original);
+        byte[] originalBytes = {3, 4}, neighbour = {7, 8};
+        try {
+            write(original, originalBytes);
+            assertTrue(catalog.edit().putString(series, original.getName()).commit());
+            try (ColdState cold = ColdState.reset()) {
+                SpectrogramCatalog.initialize(isolated);
+                write(target, neighbour);
+                IOException occupied = assertThrows(IOException.class,
+                        () -> SpectrogramCatalog.replaceTail(isolated, series, history, staged));
+                assertEquals("Recovery target unavailable", occupied.getMessage());
+                assertArrayEquals(neighbour, bytes(target));
+                assertEquals(history, SpectrogramCatalog.files(isolated, series));
+                assertFalse(SpectrogramCatalog.retained(target));
+                assertEquals(1, catalog.getAll().size());
+                assertTrue(target.delete());
+                IOException absent = assertThrows(IOException.class,
+                        () -> SpectrogramCatalog.replaceTail(isolated, series, history, staged));
+                assertEquals("Recovery target unavailable", absent.getMessage());
+                assertFalse(target.exists());
+                assertFalse(staged.exists());
+                assertEquals(history, SpectrogramCatalog.files(isolated, series));
+                assertEquals(history, SpectrogramCatalog.lastSeries(isolated, original));
+                assertEquals(series, SpectrogramCatalog.id(isolated, original));
+                assertArrayEquals(originalBytes, bytes(original));
+                assertEquals(1, catalog.getAll().size());
+            }
+        } finally { forgetPreferences(accounts); }
+    }
 }

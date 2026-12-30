@@ -49,6 +49,32 @@ public class SpectrogramBlockSumsTest {
         return steps;
     }
 
+    @Test public void bandWithReversedBoundsPublishesNothingAndCanBeRetried() throws Exception {
+        File file = new File(folder.getRoot(), "band.aswf");
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), 3)) {
+            writer.write(new long[]{9, 0, 3}, 500000);
+            writer.write(new long[]{1, 2, 0}, 250000);
+            writer.complete();
+        }
+        try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
+            int[] delivered = {0};
+            SpectrogramBins.Sink sink = (counts, seconds, grid, start, end, last, dose, compensated,
+                                         gap, rows, peaks, tail, cps, offset) -> {
+                delivered[0]++;
+                assertEquals(1, rows);
+                assertArrayEquals(new long[]{1, 2, 0}, counts);
+                assertEquals(.25, seconds, 0);
+            };
+            // Reading the preceding timestamp turns [2,1) into a legal empty reader scan.
+            java.io.IOException error = assertThrows(java.io.IOException.class,
+                    () -> SpectrogramBins.scanBand(reader, 2, 1, 1, token, sink));
+            assertEquals("ASWF history changed", error.getMessage());
+            assertEquals(0, delivered[0]);
+            SpectrogramBins.scanBand(reader, 1, 2, 1, token, sink);
+            assertEquals(1, delivered[0]);
+        }
+    }
+
     @Test public void exactEdgesPartialTailZeroTimeAndCancellation() throws Exception {
         File file = new File(folder.getRoot(), "blocks.aswf");
         try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), 5)) {
@@ -95,6 +121,55 @@ public class SpectrogramBlockSumsTest {
         assertArrayEquals(result.counts, reread.counts);
         try (java.io.FileOutputStream tail = new java.io.FileOutputStream(file, true)) { tail.write(0); }
         assertFalse(part.blocks.current(part));
+    }
+
+    @Test public void zeroDurationPrefixRetainsTimestampAndCountsOfFirstContributingRow() throws Exception {
+        File file = new File(folder.getRoot(), "zero-prefix.aswf");
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 4)) {
+            for (int i = 0; i < 256; i++)
+                writer.write(aswf8.Spectrum.of(17000000000000000L + i * 10000000L,
+                        i < 3 ? 0 : 1000000, 1, i, 0, new long[]{i, 1, 0, 0}, null, null));
+            writer.complete();
+        }
+        SpectrogramBlockSums blocks = build(file, 8, 128, 4096);
+        try (SpectrogramReader reader = new SpectrogramReader(file, 8)) {
+            assertEquals(125, compare(blocks, reader, 3, 128).cached);
+            assertEquals(124, compare(blocks, reader, 4, 128).cached);
+            assertEquals(128, compare(blocks, reader, 0, 128).cached);
+        }
+    }
+
+    @Test public void inconsistentBlockComplementsRescanTheSelectedRowsAndKeepTheIndexIntact() throws Exception {
+        File initial = new File(folder.getRoot(), "original-index.aswf");
+        writeConstantBlockFile(initial, 256, 4, 1, 1000000L);
+        SpectrogramBlockSums blocks = build(initial, 8, 128, 4096);
+        // Exercise the fallback when the open reader and the cached block disagree.
+        checkReplacedBlock(blocks, "shorter", 100, 4, 1, 1000000L, 0, 99);
+        checkReplacedBlock(blocks, "long-duration", 256, 4, 1, 128000000L, 1, 128);
+        checkReplacedBlock(blocks, "wider", 256, 8, 1, 1000000L, 1, 128);
+        checkReplacedBlock(blocks, "larger-count", 256, 4, 129, 1000000L, 1, 128);
+        try (SpectrogramReader reader = new SpectrogramReader(initial, 8)) {
+            assertEquals(127, compare(blocks, reader, 1, 128).cached);
+        }
+    }
+
+    private void checkReplacedBlock(SpectrogramBlockSums blocks, String name, int rows, int channels,
+                                    long count, long duration, int first, int stop) throws Exception {
+        File replacement = new File(folder.getRoot(), name + ".aswf");
+        writeConstantBlockFile(replacement, rows, channels, count, duration);
+        try (SpectrogramReader reader = new SpectrogramReader(replacement, 8)) {
+            assertEquals(name, stop - first, compare(blocks, reader, first, stop).raw);
+        }
+    }
+
+    private static void writeConstantBlockFile(File file, int rows, int channels, long count,
+                                               long duration) throws Exception {
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(file.getPath(), channels)) {
+            long[] counts = new long[channels];
+            counts[0] = count;
+            for (int i = 0; i < rows; i++) writer.write(counts, duration);
+            writer.complete();
+        }
     }
 
     @Test public void mostlySelectedEdgesUseExactComplementsWithoutChangingCachedBlocks() throws Exception {

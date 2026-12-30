@@ -1492,9 +1492,9 @@ public class AtomSpectraSpectrogramView extends View {
             if (!pinching && stateChangedListener != null) stateChangedListener.onStopPan();
             endPinch();
         }
-        // With three contacts Android can replace either pinch pointer without
-        // moving any finger. Never compare the new pair with the original span.
-        if (pinching && event.getPointerCount() > 2) {
+        // A third contact can replace either finger. A collapsed plot can miss
+        // the two-finger release below. Discard either gesture until the next DOWN.
+        if (pinching && (event.getPointerCount() > 2 || !drawableWindow)) {
             endPinch();
             ignoreGestureTail = true;
             return true;

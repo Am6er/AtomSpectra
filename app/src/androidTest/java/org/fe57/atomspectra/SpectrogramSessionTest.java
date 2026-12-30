@@ -1260,4 +1260,110 @@ public class SpectrogramSessionTest {
             if (replacementFile != null) replacementFile.delete();
         }
     }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void closeCompletedFromConfirmationKeepsRowsAppendedToSameTail() throws Exception {
+        final AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
+        final SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        final android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        final String binKey = Constants.CONFIG.CONF_SPG_SBIN;
+        final int oldBin = prefs.getInt(binKey, Integer.MIN_VALUE);
+        try {
+            final SpectrogramArchive old = splitRecording();
+            final long first = old.tail().first, last = old.total - 1, tailCount = old.tail().count;
+            final File tail = old.tail().file, finished = old.snapshot().get(0).file;
+            try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                         androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramData.Snapshot page = ((AtomSpectraSpectrogramView) a.findViewById(R.id.viewSpectrogram)).getSnapshot();
+                    assertSame(old, page.source);
+                    state.fgLeftBound = page.project(0); state.fgRightBound = page.project(first); state.selectRegion(false);
+                    state.bgLeftBound = page.project(first); state.bgRightBound = page.project(last); state.selectRegion(true);
+                    android.view.Menu menu = new android.widget.PopupMenu(a, a.findViewById(R.id.spgMore)).getMenu();
+                    a.onCreateOptionsMenu(menu); a.onPrepareOptionsMenu(menu);
+                    assertTrue(a.onOptionsItemSelected(menu.findItem(R.id.action_spectrogram_clear)));
+                });
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertNotNull(findShownText(app.getString(R.string.close_completed)));
+                frame(15, 5); finishFrames();
+                assertSame("Tail grows in the same archive while confirmation is open", old, data.archive());
+                assertEquals(tailCount + 1, old.tail().count);
+                screen.onActivity(a -> assertTrue(clickShownText(app.getString(R.string.close_completed))));
+                SpectrogramArchive next = data.archive();
+                assertNotSame(old, next); assertTrue(next.live); assertEquals(1, next.snapshot().size());
+                assertEquals(tail.getPath(), next.tail().file.getPath());
+                assertNotEquals(finished.getPath(), next.tail().file.getPath());
+                assertEquals(tailCount + 1, next.total); assertEquals(tailCount + 1, next.tail().count);
+                assertEquals(0L, next.tail().first);
+                AtomSpectraSpectrogramData.Snapshot after = data.takeSnapshot();
+                assertEquals(0L, after.firstRow()); assertEquals(tailCount + 1, after.rowCount());
+                assertFalse("Finished-part selection must be dropped", state.fgSelected);
+                assertTrue("Current-part selection must survive", state.bgSelected);
+                assertEquals(0L, after.globalRow(state.bgLeftBound));
+                assertEquals(tailCount - 1, after.globalRow(state.bgRightBound));
+                assertFalse("Single live tail has nothing completed to close", data.closeCompleted(next, next.tail()));
+                assertEquals(tailCount + 1, next.tail().count);
+            }
+        } finally {
+            state.onNewRecording("");
+            if (oldBin == Integer.MIN_VALUE) prefs.edit().remove(binKey).apply();
+            else prefs.edit().putInt(binKey, oldBin).apply();
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void staleCloseCompletedInConfirmationRejectsNewTailInSameArchive() throws Exception {
+        final AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
+        final SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        final android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        final String binKey = Constants.CONFIG.CONF_SPG_SBIN;
+        final int oldBin = prefs.getInt(binKey, Integer.MIN_VALUE);
+        try {
+            final SpectrogramArchive old = splitRecording();
+            final SpectrogramArchive.Part tail = old.tail();
+            final long first = tail.first, last = old.total - 1, tailCount = tail.count, oldTotal = old.total;
+            final File oldFile = tail.file;
+            try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                         androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramData.Snapshot page = ((AtomSpectraSpectrogramView) a.findViewById(R.id.viewSpectrogram)).getSnapshot();
+                    assertSame(old, page.source);
+                    state.fgLeftBound = page.project(0); state.fgRightBound = page.project(first); state.selectRegion(false);
+                    state.bgLeftBound = page.project(first); state.bgRightBound = page.project(last); state.selectRegion(true);
+                    android.view.Menu menu = new android.widget.PopupMenu(a, a.findViewById(R.id.spgMore)).getMenu();
+                    a.onCreateOptionsMenu(menu); a.onPrepareOptionsMenu(menu);
+                    assertTrue(a.onOptionsItemSelected(menu.findItem(R.id.action_spectrogram_clear)));
+                });
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertNotNull(findShownText(app.getString(R.string.close_completed)));
+                frame(1, 1); frame(7, 2); finishFrames();
+                assertSame("Replacement tail stays in the same archive", old, data.archive());
+                assertEquals(3, old.snapshot().size()); assertSame(tail, old.snapshot().get(1));
+                assertNotSame("Confirmation captured the old tail", tail, old.tail());
+                assertEquals(oldTotal + 1, old.total);
+                assertNotEquals(oldFile.getPath(), old.tail().file.getPath());
+                screen.onActivity(a -> {
+                    assertTrue(clickShownText(app.getString(R.string.close_completed)));
+                    assertSame("A stale tail must not close the archive", old, data.archive());
+                    assertEquals(3, old.snapshot().size()); assertSame(tail, old.snapshot().get(1));
+                    assertEquals(tailCount, tail.count);
+                    assertTrue(state.fgSelected); assertTrue(state.bgSelected);
+                });
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertSame(old, data.archive());
+                AtomSpectraSpectrogramData.Snapshot kept = data.takeSnapshot();
+                assertSame(old, kept.source);
+                assertEquals(0L, kept.globalRow(state.fgLeftBound));
+                assertEquals(first, kept.globalRow(state.fgRightBound));
+                assertEquals(first, kept.globalRow(state.bgLeftBound));
+                assertEquals(last, kept.globalRow(state.bgRightBound));
+            }
+        } finally {
+            state.onNewRecording("");
+            if (oldBin == Integer.MIN_VALUE) prefs.edit().remove(binKey).apply();
+            else prefs.edit().putInt(binKey, oldBin).apply();
+        }
+    }
 }

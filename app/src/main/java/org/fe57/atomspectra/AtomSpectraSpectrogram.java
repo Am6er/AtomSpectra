@@ -869,6 +869,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                     navigator.bind(current);
                     navigator.viewportChanged();
                     colors.viewportChanged();
+                    // Deferred validation can fail without replacing the displayed page.
+                    if (current.source.failure != null) syncRegionsToPreview();
                 } else updateSpectrogram(false);
                 updateMapMenu();
             } else if (Constants.ACTION.ACTION_UPDATE_MENU.equals(action)) {

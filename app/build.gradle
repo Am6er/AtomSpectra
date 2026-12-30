@@ -72,11 +72,24 @@ android.sourceSets.androidTest.assets.srcDir('src/test/resources')
 android.sourceSets.main.java.srcDir(layout.buildDirectory.dir('generated/source/aswf8'))
 tasks.named('preBuild').configure { dependsOn generateAswf8 }
 
+def mockito = 'org.mockito:mockito-core:5.14.2'
+def mockitoAgent = configurations.create('mockitoAgent') {
+    canBeConsumed = false
+    transitive = false
+}
+
+// Register before test execution so JVMs that disallow dynamic attachment can run the same suite.
+tasks.withType(Test).configureEach {
+    jvmArgumentProviders.add({ ["-javaagent:${mockitoAgent.singleFile.absolutePath}"] } as CommandLineArgumentProvider)
+}
+
 dependencies {
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
+    testImplementation mockito
+    add('mockitoAgent', mockito)
     implementation "androidx.legacy:legacy-support-v4:1.0.0"
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'

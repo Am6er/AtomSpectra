@@ -1,5 +1,6 @@
 package org.fe57.atomspectra;
 
+import android.view.View;
 import android.content.Context;
 import android.net.Uri;
 import android.os.SystemClock;
@@ -251,6 +252,68 @@ public class SpectrogramStorageTest {
     }
 
     @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void lostDescriptorBeforePreallocationFailsReadAndReleasesStagingForRetry() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        try {
+            File imports = sandbox.newFolder("spectrogram-import");
+            File source = sandbox.newFile("large.aswf");
+            byte[] content = new byte[1024 * 1024 + 17];
+            new java.util.Random(23).nextBytes(content);
+            java.nio.file.Files.write(source.toPath(), content);
+            Uri uri = Uri.parse("content://org.fe57.atomspectra.test.lost/" + id);
+            android.os.ParcelFileDescriptor[] opened = {null};
+            android.content.ContentProvider provider = new android.content.ContentProvider() {
+                @Override public boolean onCreate() { return true; }
+                @Override public String getType(Uri u) { return "application/octet-stream"; }
+                @Override public Uri insert(Uri u, android.content.ContentValues v) { throw new AssertionError(); }
+                @Override public int delete(Uri u, String s, String[] a) { throw new AssertionError(); }
+                @Override public int update(Uri u, android.content.ContentValues v, String s, String[] a) {
+                    throw new AssertionError();
+                }
+                @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
+                    android.database.MatrixCursor cursor = new android.database.MatrixCursor(
+                            new String[]{android.provider.OpenableColumns.SIZE});
+                    cursor.addRow(new Object[]{source.length()});
+                    return cursor;
+                }
+                @Override public android.os.ParcelFileDescriptor openFile(Uri u, String mode)
+                        throws java.io.FileNotFoundException {
+                    assertEquals("r", mode);
+                    return opened[0] = android.os.ParcelFileDescriptor.open(source,
+                            android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+                }
+            };
+            android.content.ContentResolver local = android.content.ContentResolver.wrap(provider);
+            Context isolated = new android.content.ContextWrapper(app) {
+                @Override public File getFilesDir() { return sandbox.getRoot(); }
+                @Override public android.content.ContentResolver getContentResolver() { return local; }
+            };
+            assertEquals(content.length, DocumentFile.fromSingleUri(isolated, uri).length());
+            boolean[] revoked = {false};
+            CancellationToken interrupted = new CancellationToken() {
+                @Override public void check() throws java.io.InterruptedIOException {
+                    super.check();
+                    if (opened[0] != null && !revoked[0]) {
+                        try { opened[0].close(); revoked[0] = true; }
+                        catch (IOException e) { throw new AssertionError(e); }
+                    }
+                }
+            };
+            assertThrows(IOException.class, () -> SpectrogramStorage.copy(isolated, uri, interrupted,
+                    n -> fail("A closed descriptor cannot supply bytes")));
+            assertTrue(revoked[0]);
+            assertArrayEquals(new String[0], imports.list());
+            assertArrayEquals(content, java.nio.file.Files.readAllBytes(source.toPath()));
+            File retry = SpectrogramStorage.copy(isolated, uri, new CancellationToken(), n -> {});
+            assertArrayEquals(content, java.nio.file.Files.readAllBytes(retry.toPath()));
+        } finally {
+            sandbox.delete();
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
     @Test public void largeDocumentReservesSpaceAndChecksActualBytesBeforePublication() throws Exception {
         SpectrogramStorage.interrupted(app);
         org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
@@ -302,6 +365,71 @@ public class SpectrogramStorageTest {
         }
     }
 
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void oversizedSafCandidateIsRejectedBeforeStagingWhenDiskReserveWouldBeCrossed() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        Uri target = null;
+        try {
+            Context isolated = new android.content.ContextWrapper(app) {
+                @Override public File getFilesDir() { return sandbox.getRoot(); }
+            };
+            File imports = sandbox.newFolder("spectrogram-import");
+            target = SpectrogramStorage.createTarget(app, tree.toString(),
+                    "Run" + (System.nanoTime() & Long.MAX_VALUE) + "OversizedReserve.aswf");
+            long oversized = 1L << 60;
+            assertTrue(oversized > new android.os.StatFs(imports.getPath()).getAvailableBytes());
+            Uri candidate = target;
+            DocumentFile document = DocumentFile.fromSingleUri(app, target);
+            assertNotNull(document);
+            assertTrue(document.exists());
+            assertEquals(oversized, document.length());
+            IOException failure = assertThrows(IOException.class, () ->
+                    SpectrogramStorage.copy(isolated, candidate, new CancellationToken(), copied -> {}));
+            assertEquals(app.getString(R.string.spg_disk), failure.getMessage());
+            assertArrayEquals("Disk-reserve rejection must not leave staging files", new String[0], imports.list());
+            assertTrue(document.exists());
+            assertEquals(oversized, document.length());
+        } finally {
+            if (target != null) {
+                DocumentFile document = DocumentFile.fromSingleUri(app, target);
+                if (document != null && document.exists()) assertTrue(document.delete());
+            }
+            sandbox.delete();
+        }
+    }
+
+    @Test public void largeLocalCopyWritesAllBytesWhenPreallocationIsBestEffort() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        File external = app.getExternalFilesDir(null);
+        assertNotNull("External files directory is unavailable", external);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(external);
+        sandbox.create();
+        File source = File.createTempFile("large-local-", ".bin", app.getCacheDir());
+        File copy = null;
+        try {
+            Context isolated = new android.content.ContextWrapper(app) {
+                @Override public File getFilesDir() { return sandbox.getRoot(); }
+            };
+            File imports = new File(sandbox.getRoot(), "spectrogram-import");
+            byte[] content = new byte[2 * 1024 * 1024 + 17];
+            new java.util.Random(37).nextBytes(content);
+            try (FileOutputStream out = new FileOutputStream(source)) { out.write(content); }
+            copy = SpectrogramStorage.copy(isolated, Uri.fromFile(source), new CancellationToken(), n -> {});
+            assertEquals(imports, copy.getParentFile());
+            assertArrayEquals(content, java.nio.file.Files.readAllBytes(copy.toPath()));
+            SpectrogramStorage.discard(copy);
+            assertFalse(copy.exists());
+            copy = null;
+        } finally {
+            if (copy != null) SpectrogramStorage.discard(copy);
+            if (source.exists()) assertTrue(source.delete());
+            sandbox.delete();
+        }
+    }
+
     @Test public void shortenedInputCannotLeaveAPartialImport() throws Exception {
         SpectrogramStorage.interrupted(app);
         org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
@@ -325,6 +453,83 @@ public class SpectrogramStorageTest {
                 assertArrayEquals(new String[0], imports.list());
             }
         } finally { sandbox.delete(); }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void copyRejectsReportedSizeLargerThanSourceWithoutPartialFile() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        try {
+            File imports = sandbox.newFolder("spectrogram-import");
+            File source = sandbox.newFile("actual.aswf");
+            byte[] content = {1, 2, 3, 4, 5, 6, 7, 8};
+            java.nio.file.Files.write(source.toPath(), content);
+            long reported = 2L * 1024 * 1024;
+            Uri uri = Uri.parse("content://org.fe57.atomspectra.test.reported/" + id);
+            android.content.ContentProvider provider = new android.content.ContentProvider() {
+                @Override public boolean onCreate() { return true; }
+                @Override public String getType(Uri u) { return "application/octet-stream"; }
+                @Override public Uri insert(Uri u, android.content.ContentValues v) { throw new AssertionError(); }
+                @Override public int delete(Uri u, String s, String[] a) { throw new AssertionError(); }
+                @Override public int update(Uri u, android.content.ContentValues v, String s, String[] a) { throw new AssertionError(); }
+                @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
+                    android.database.MatrixCursor cursor = new android.database.MatrixCursor(new String[]{android.provider.OpenableColumns.SIZE});
+                    cursor.addRow(new Object[]{reported}); return cursor;
+                }
+                @Override public android.os.ParcelFileDescriptor openFile(Uri u, String mode) throws java.io.FileNotFoundException {
+                    assertEquals("r", mode); return android.os.ParcelFileDescriptor.open(source, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+                }
+            };
+            Context isolated = new android.content.ContextWrapper(app) {
+                @Override public File getFilesDir() { return sandbox.getRoot(); }
+                @Override public android.content.ContentResolver getContentResolver() { return android.content.ContentResolver.wrap(provider); }
+            };
+            assertEquals(reported, DocumentFile.fromSingleUri(isolated, uri).length());
+            IOException failure = assertThrows(IOException.class, () ->
+                    SpectrogramStorage.copy(isolated, uri, new CancellationToken(), copied -> {}));
+            assertEquals("Incomplete document", failure.getMessage());
+            assertArrayEquals(new String[0], imports.list());
+            assertArrayEquals(content, java.nio.file.Files.readAllBytes(source.toPath()));
+        } finally { sandbox.delete(); }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void cursorNullAndNullDisplayNamesPreserveOtherWorkingNames() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        String title = "Cursor" + id.replace("-", "");
+        String raw = "Spectrogram-" + title + "-2026-11-28_17-48-04.txt";
+        String base = title + "-2026-11-28_17-48-04.aswf";
+        String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
+        android.content.SharedPreferences preferences = PrefHelper.getASSharedPreferences(app);
+        String previous = preferences.getString(key, null);
+        int[] calls = {0};
+        Uri tree = android.provider.DocumentsContract.buildTreeDocumentUri("org.fe57.atomspectra.test.cursors", "fixtures");
+        android.content.ContentProvider provider = new android.content.ContentProvider() {
+            @Override public boolean onCreate() { return true; }
+            @Override public String getType(Uri u) { return null; }
+            @Override public Uri insert(Uri u, android.content.ContentValues v) { throw new AssertionError(); }
+            @Override public int delete(Uri u, String s, String[] a) { throw new AssertionError(); }
+            @Override public int update(Uri u, android.content.ContentValues v, String s, String[] a) { throw new AssertionError(); }
+            @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
+                if (calls[0]++ == 0) return null;
+                android.database.MatrixCursor cursor = new android.database.MatrixCursor(p);
+                cursor.addRow(new Object[]{null}); cursor.addRow(new Object[]{"../unrelated.aswf"});
+                cursor.addRow(new Object[]{base});
+                return cursor;
+            }
+        };
+        try {
+            assertTrue(preferences.edit().putString(key, tree.toString()).commit());
+            Context isolated = new android.content.ContextWrapper(app) {
+                @Override public android.content.ContentResolver getContentResolver() { return android.content.ContentResolver.wrap(provider); }
+            };
+            Uri uri = Uri.fromFile(new File(app.getCacheDir(), raw));
+            assertEquals(Arrays.asList(base), SpectrogramStorage.preview(isolated, Arrays.asList(uri), Arrays.asList(raw)));
+            assertEquals(Arrays.asList(title + "-2026-11-28_17-48-04 (2).aswf"),
+                    SpectrogramStorage.preview(isolated, Arrays.asList(uri), Arrays.asList(raw)));
+            assertEquals(2, calls[0]);
+        } finally { assertTrue(preferences.edit().putString(key, previous).commit()); }
     }
 
     @Test public void localTargetsDecodeOnlyUrisReserveNamesAndRejectInvalidLocations() throws Exception {
@@ -655,6 +860,15 @@ public class SpectrogramStorageTest {
             assertEquals(1, pending.getLong(key, 0));
             assertEquals(current, saved.getString(key, null));
             assertTrue(pending.edit().remove(key).commit());
+            AtomSpectraSpectrogramData showing = new AtomSpectraSpectrogramData();
+            showing.addWindowSegment(null, 0, 0);
+            showing.addWindowSegment(Uri.fromFile(source), 8, 0);
+            assertTrue(showing.usesFile(source));
+            showing.discardUnusedCopy(source, current, verified);
+            assertTrue(source.isFile());
+            assertEquals(verified.st_ino, android.system.Os.stat(source.getPath()).st_ino);
+            showing.clear();
+            assertFalse(showing.usesFile(source));
             AtomSpectraSpectrogramData.instance.discardUnusedCopy(source, current, verified);
             assertFalse(source.exists());
             assertTrue(document.isFile());
@@ -832,6 +1046,47 @@ public class SpectrogramStorageTest {
             assertEquals(Arrays.asList(first, tail), SpectrogramCatalog.files(app, id));
             assertArrayEquals(before, java.nio.file.Files.readAllBytes(stage.toPath()));
         } finally { SpectrogramStorage.abandonRecovery(app, stage); }
+    }
+
+    @Test public void disappearedSeriesAfterListingCannotPublishAnOrphanedTail() throws Exception {
+        File original = part();
+        File stage = SpectrogramRecovery.recoverCopy(app, original);
+        File destination = SpectrogramCatalog.recoveryTarget(app, stage);
+        byte[] before = java.nio.file.Files.readAllBytes(stage.toPath());
+        byte[] originalBytes = java.nio.file.Files.readAllBytes(original.toPath());
+        android.content.SharedPreferences records = app.getSharedPreferences("aswf-series", 0);
+        String entry = records.getString(id, null);
+        assertNotNull(entry);
+        java.util.concurrent.atomic.AtomicBoolean remove = new java.util.concurrent.atomic.AtomicBoolean(true);
+        Context racing = new android.content.ContextWrapper(app) {
+            @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+                if (!"aswf-series".equals(name)) return super.getSharedPreferences(name, mode);
+                return (android.content.SharedPreferences) java.lang.reflect.Proxy.newProxyInstance(getClassLoader(),
+                        new Class<?>[]{android.content.SharedPreferences.class}, (proxy, method, args) -> {
+                            Object result = method.invoke(records, args);
+                            if ("getString".equals(method.getName()) && id.equals(args[0])
+                                    && remove.compareAndSet(true, false))
+                                assertTrue(records.edit().remove(id).commit());
+                            return result;
+                        });
+            }
+        };
+        try {
+            assertTrue(SpectrogramCatalog.lastSeries(racing, original).isEmpty());
+            assertFalse(remove.get());
+            assertTrue(records.edit().putString(id, entry).commit());
+            remove.set(true);
+            IOException mismatch = assertThrows(IOException.class, () -> SpectrogramCatalog.replaceTail(
+                    racing, id, java.util.Collections.singletonList(original), stage));
+            assertEquals("ASWF history changed", mismatch.getMessage());
+            assertFalse(remove.get());
+            assertFalse(records.contains(id));
+            assertFalse(destination.exists());
+            assertArrayEquals(before, java.nio.file.Files.readAllBytes(stage.toPath()));
+            assertArrayEquals(originalBytes, java.nio.file.Files.readAllBytes(original.toPath()));
+        } finally {
+            SpectrogramStorage.abandonRecovery(app, stage);
+        }
     }
 
     @Test public void resumeRejectsStaleOrderOrChangedRowsWithoutPublishingTheStagedTail() throws Exception {
@@ -1059,6 +1314,128 @@ public class SpectrogramStorageTest {
         } finally {
             DocumentFile document = DocumentFile.fromSingleUri(app, target);
             if (document != null && document.exists()) assertTrue(document.delete());
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void lockedEmptySafCandidateIsPreservedAndDeletesOnlyAfterRetry() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        long stamp = System.nanoTime() & Long.MAX_VALUE;
+        String base = "Run" + stamp + "LockedEmptySequential-" + stamp;
+        Uri witness = SpectrogramStorage.createTarget(app, tree.toString(), base + ".txt");
+        Uri target = null;
+        try {
+            target = SpectrogramStorage.createTarget(app, tree.toString(), base + ".aswf");
+            DocumentFile placeholder = DocumentFile.fromSingleUri(app, target);
+            assertNotNull(placeholder);
+            assertTrue(placeholder.exists());
+            assertEquals(0L, placeholder.length());
+            android.os.ParcelFileDescriptor fd = app.getContentResolver().openFileDescriptor(target, "wa");
+            assertNotNull(fd);
+            try (android.os.ParcelFileDescriptor.AutoCloseOutputStream holder =
+                         new android.os.ParcelFileDescriptor.AutoCloseOutputStream(fd);
+                 java.nio.channels.FileLock lock = holder.getChannel().tryLock(1L << 62, 1, false)) {
+                assertNotNull("The fixture must allow an independent writer lock", lock);
+                SpectrogramStorage.discardEmpty(app, target);
+                assertTrue("A locked empty candidate must survive rejected cleanup", placeholder.exists());
+                assertEquals(0L, placeholder.length());
+            }
+            SpectrogramStorage.discardEmpty(app, target);
+            assertFalse("Retry after lock release must remove the unchanged empty document", placeholder.exists());
+        } finally {
+            for (Uri uri : new Uri[]{target, witness}) {
+                if (uri == null) continue;
+                DocumentFile document = DocumentFile.fromSingleUri(app, uri);
+                if (document != null && document.exists()) assertTrue(document.delete());
+            }
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void safCleanupRejectsUnverifiableOrChangedCandidatesAndRetryKeepsData() throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        long stamp = System.nanoTime() & Long.MAX_VALUE;
+        String snapshotBase = "Run" + stamp + "LockedEmptySnapshot-" + stamp;
+        Uri witness = null;
+        Uri snapshot = null;
+        Uri unknown = null;
+        Uri race = null;
+        try {
+            witness = SpectrogramStorage.createTarget(app, tree.toString(), snapshotBase + ".txt");
+            snapshot = SpectrogramStorage.createTarget(app, tree.toString(), snapshotBase + ".aswf");
+            DocumentFile snapshotDocument = DocumentFile.fromSingleUri(app, snapshot);
+            assertNotNull(snapshotDocument);
+            assertTrue(snapshotDocument.exists());
+            SpectrogramStorage.discardEmpty(app, snapshot);
+            assertTrue("A reader snapshot with a different inode must not authorize deletion", snapshotDocument.exists());
+            assertEquals(0L, snapshotDocument.length());
+
+            unknown = SpectrogramStorage.createTarget(app, tree.toString(),
+                    "Run" + stamp + "StreamPipeUnknown-" + stamp + ".aswf");
+            DocumentFile unknownDocument = DocumentFile.fromSingleUri(app, unknown);
+            assertNotNull(unknownDocument);
+            assertTrue(unknownDocument.exists());
+            SpectrogramStorage.discardEmpty(app, unknown);
+            try (java.io.InputStream cleanup = app.getContentResolver().openInputStream(unknown)) {
+                assertNotNull(cleanup);
+                assertEquals(-1, cleanup.read());
+            }
+            assertTrue("Unknown provider metadata must not classify a candidate as empty", unknownDocument.exists());
+            assertEquals(0L, unknownDocument.length());
+
+            race = SpectrogramStorage.createTarget(app, tree.toString(),
+                    "Run" + stamp + "StreamRace-" + stamp + ".aswf");
+            DocumentFile raceDocument = DocumentFile.fromSingleUri(app, race);
+            assertNotNull(raceDocument);
+            assertEquals(0L, raceDocument.length());
+            SpectrogramStorage.discardEmpty(app, race);
+            assertTrue("A candidate filled before the writer lock must be preserved", raceDocument.exists());
+            assertEquals(1L, raceDocument.length());
+            SpectrogramStorage.discardEmpty(app, race);
+            assertTrue("Retry must not delete a document that is no longer empty", raceDocument.exists());
+            try (java.io.InputStream in = app.getContentResolver().openInputStream(race)) {
+                assertNotNull(in);
+                assertEquals(42, in.read());
+                assertEquals(-1, in.read());
+            }
+        } finally {
+            for (Uri uri : new Uri[]{race, unknown, snapshot, witness}) {
+                if (uri == null) continue;
+                DocumentFile document = DocumentFile.fromSingleUri(app, uri);
+                if (document != null && document.exists()) assertTrue(document.delete());
+            }
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void nonRegularWriterDescriptorPreservesEmptySafDocument() throws Exception {
+        assertEmptySafPreserved("StreamPipe-");
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void refusedWriterDescriptorPreservesEmptySafDocument() throws Exception {
+        assertEmptySafPreserved("StreamDenied-");
+    }
+
+    private void assertEmptySafPreserved(String fixture) throws Exception {
+        Uri tree = SpectrogramTestDocuments.grant(app);
+        long stamp = System.nanoTime() & Long.MAX_VALUE;
+        Uri target = SpectrogramStorage.createTarget(app, tree.toString(),
+                "Run" + stamp + fixture + stamp + ".aswf");
+        DocumentFile candidate = DocumentFile.fromSingleUri(app, target);
+        try {
+            assertNotNull(candidate);
+            assertTrue(candidate.exists());
+            assertEquals(0L, candidate.length());
+            SpectrogramStorage.discardEmpty(app, target);
+            assertTrue(fixture + " cleanup must preserve the empty document", candidate.exists());
+            assertEquals(0L, candidate.length());
+            try (java.io.InputStream in = app.getContentResolver().openInputStream(target)) {
+                assertNotNull(in);
+                assertEquals(-1, in.read());
+            }
+        } finally {
+            if (candidate != null && candidate.exists()) assertTrue(candidate.delete());
         }
     }
 
@@ -1337,5 +1714,612 @@ public class SpectrogramStorageTest {
         checksum.update(bytes, offset, size - 4);
         data.putInt(offset + size - 4, (int) checksum.getValue());
         java.nio.file.Files.write(file.toPath(), bytes);
+    }
+
+    @Test
+    public void startupCleanupRemovesOnlyOwnedCopiesAndRestoresPendingSources() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        java.lang.reflect.Field initialized = SpectrogramStorage.class.getDeclaredField("initialized");
+        initialized.setAccessible(true);
+        java.lang.reflect.Field storageApp = SpectrogramStorage.class.getDeclaredField("app");
+        storageApp.setAccessible(true);
+        boolean wasInitialized = initialized.getBoolean(null);
+        Object previousApp = storageApp.get(null);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        String prefix = "startup-copies-" + id + "-";
+        try {
+            Context isolated = new android.content.ContextWrapper(app) {
+                @Override public File getFilesDir() { return sandbox.getRoot(); }
+                @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+                    return app.getSharedPreferences(prefix + name, mode);
+                }
+            };
+            File imports = sandbox.newFolder("spectrogram-import");
+            File recordings = sandbox.newFolder("spectrograms");
+            File staleCopy = new File(imports, "view-" + id + "-old.bin");
+            File wrongSuffix = new File(imports, "view-" + id + "-keep.BIN");
+            File otherImport = new File(imports, "keep-" + id + ".bin");
+            byte[] staleCopyBytes = ("old-copy-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] wrongSuffixBytes = ("wrong-suffix-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] otherImportBytes = ("other-import-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            writeAndReadBack(staleCopy, staleCopyBytes);
+            writeAndReadBack(wrongSuffix, wrongSuffixBytes);
+            writeAndReadBack(otherImport, otherImportBytes);
+
+            File stage = new File(recordings, "stage-" + id + ".aswf.converting");
+            File pendingFile = new File(recordings, "Spectrogram-" + id + "-pending.aswf");
+            File nativeFile = new File(recordings, "Spectrogram-" + id + "-native.aswf");
+            File originFalseFile = new File(recordings, "Imported-" + id + "-origin.aswf");
+            File convertedFile = new File(recordings, "Converted-" + id + "-implicit.aswf");
+            File foreignFile = new File(recordings, "Foreign-" + id + ".aswf");
+            File receiptFile = new File(recordings, "Published-" + id + ".aswf");
+            File legacyFile = new File(recordings, "Legacy-" + id + ".aswf");
+            File directoryNamedAsRecording = new File(recordings, "Folder-" + id + ".aswf");
+            File nested = new File(directoryNamedAsRecording, "keep-" + id + ".txt");
+            assertTrue(directoryNamedAsRecording.mkdir());
+            byte[] stageBytes = ("stage-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] pendingBytes = ("pending-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] nativeBytes = ("native-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] originFalseBytes = ("origin-false-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] convertedBytes = ("converted-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] foreignBytes = ("foreign-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] receiptBytes = ("receipt-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] legacyBytes = ("legacy-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] nestedBytes = ("nested-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            writeAndReadBack(stage, stageBytes);
+            writeAndReadBack(pendingFile, pendingBytes);
+            writeAndReadBack(nativeFile, nativeBytes);
+            writeAndReadBack(originFalseFile, originFalseBytes);
+            writeAndReadBack(convertedFile, convertedBytes);
+            writeAndReadBack(foreignFile, foreignBytes);
+            writeAndReadBack(receiptFile, receiptBytes);
+            writeAndReadBack(legacyFile, legacyBytes);
+            writeAndReadBack(nested, nestedBytes);
+
+            android.content.SharedPreferences pending = isolated.getSharedPreferences("pending-aswf", 0);
+            android.content.SharedPreferences origins = isolated.getSharedPreferences("aswf-native", 0);
+            android.content.SharedPreferences saved = isolated.getSharedPreferences("published-aswf", 0);
+            String pendingName = pendingFile.getName();
+            String originFalseName = originFalseFile.getName();
+            String receiptName = receiptFile.getName();
+            String legacyName = legacyFile.getName();
+            String receipt = new JSONObject()
+                    .put("uri", Uri.fromFile(new File(sandbox.getRoot(), "unused-" + id)).toString())
+                    .put("size", 1L).put("sha256", "unused").put("device", device).toString();
+            assertTrue(pending.edit().putLong(pendingName, 7L).commit());
+            assertTrue(origins.edit().putBoolean(originFalseName, false).commit());
+            assertTrue(saved.edit().putString(receiptName, receipt).putBoolean(legacyName, true).commit());
+            assertEquals(7L, pending.getLong(pendingName, 0));
+            assertFalse(origins.getBoolean(originFalseName, true));
+            assertEquals(receipt, saved.getString(receiptName, null));
+            assertTrue(saved.getBoolean(legacyName, false));
+
+            synchronized (SpectrogramStorage.class) {
+                initialized.setBoolean(null, false);
+                assertFalse(initialized.getBoolean(null));
+                java.util.List<File> interrupted = SpectrogramStorage.interrupted(isolated);
+                assertEquals(1, interrupted.size());
+                assertEquals(nativeFile, interrupted.get(0));
+            }
+
+            assertFalse("Only matching import copies are stale", staleCopy.exists());
+            assertArrayEquals(wrongSuffixBytes, java.nio.file.Files.readAllBytes(wrongSuffix.toPath()));
+            assertArrayEquals(otherImportBytes, java.nio.file.Files.readAllBytes(otherImport.toPath()));
+            assertFalse("Interrupted conversion stage is stale", stage.exists());
+            assertArrayEquals(pendingBytes, java.nio.file.Files.readAllBytes(pendingFile.toPath()));
+            assertEquals(7L, pending.getLong(pendingName, 0));
+            assertArrayEquals(nativeBytes, java.nio.file.Files.readAllBytes(nativeFile.toPath()));
+            assertEquals(-2L, pending.getLong(nativeFile.getName(), 0));
+            assertArrayEquals(originFalseBytes, java.nio.file.Files.readAllBytes(originFalseFile.toPath()));
+            assertEquals(-1L, pending.getLong(originFalseName, 0));
+            assertTrue("Source record must survive queue restoration", origins.contains(originFalseName));
+            assertArrayEquals(convertedBytes, java.nio.file.Files.readAllBytes(convertedFile.toPath()));
+            assertEquals(-1L, pending.getLong(convertedFile.getName(), 0));
+            assertArrayEquals(foreignBytes, java.nio.file.Files.readAllBytes(foreignFile.toPath()));
+            assertFalse(pending.contains(foreignFile.getName()));
+            assertArrayEquals(receiptBytes, java.nio.file.Files.readAllBytes(receiptFile.toPath()));
+            assertFalse(pending.contains(receiptName));
+            assertEquals(receipt, saved.getString(receiptName, null));
+            assertArrayEquals(legacyBytes, java.nio.file.Files.readAllBytes(legacyFile.toPath()));
+            assertFalse(pending.contains(legacyName));
+            assertTrue(saved.getBoolean(legacyName, false));
+            assertTrue(directoryNamedAsRecording.isDirectory());
+            assertArrayEquals(nestedBytes, java.nio.file.Files.readAllBytes(nested.toPath()));
+            assertFalse(pending.contains(directoryNamedAsRecording.getName()));
+        } finally {
+            synchronized (SpectrogramStorage.class) {
+                initialized.setBoolean(null, wasInitialized);
+                storageApp.set(null, previousApp);
+            }
+            sandbox.delete();
+            discardIsolatedPreferences(prefix);
+        }
+    }
+
+    @Test
+    public void startupOriginCleanupPreservesActiveRetainedPendingSavedAndBoundSources() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        java.lang.reflect.Field initialized = SpectrogramStorage.class.getDeclaredField("initialized");
+        initialized.setAccessible(true);
+        java.lang.reflect.Field storageApp = SpectrogramStorage.class.getDeclaredField("app");
+        storageApp.setAccessible(true);
+        boolean wasInitialized = initialized.getBoolean(null);
+        Object previousApp = storageApp.get(null);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        String prefix = "startup-origins-" + id + "-";
+        try {
+            Context isolated = new android.content.ContextWrapper(app) {
+                @Override public File getFilesDir() { return sandbox.getRoot(); }
+                @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+                    return app.getSharedPreferences(prefix + name, mode);
+                }
+            };
+            File recordings = sandbox.newFolder("spectrograms");
+            File existing = new File(recordings, "Existing-" + id + ".keep");
+            byte[] existingBytes = ("existing-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            writeAndReadBack(existing, existingBytes);
+            File retainedFile = part();
+            byte[] retainedBytes = java.nio.file.Files.readAllBytes(retainedFile.toPath());
+
+            android.content.SharedPreferences origins = isolated.getSharedPreferences("aswf-native", 0);
+            android.content.SharedPreferences pending = isolated.getSharedPreferences("pending-aswf", 0);
+            android.content.SharedPreferences saved = isolated.getSharedPreferences("published-aswf", 0);
+            android.content.SharedPreferences destinations = isolated.getSharedPreferences("live-aswf-documents", 0);
+            android.content.SharedPreferences direct = isolated.getSharedPreferences("aswf-direct", 0);
+            String existingName = existing.getName();
+            String staleName = "StaleSource-" + id + ".aswf";
+            String pendingName = "PendingSource-" + id + ".aswf";
+            String savedName = "SavedSource-" + id + ".aswf";
+            String destinationName = "DestinationSource-" + id + ".aswf";
+            String unrelatedName = "UnrelatedSource-" + id + ".aswf";
+            String retainedName = retainedFile.getName();
+            String proof = new JSONObject().put("uri", Uri.fromFile(retainedFile).toString())
+                    .put("size", retainedBytes.length).put("sha256", "unused").put("device", device).toString();
+            String destination = Uri.fromFile(new File(sandbox.getRoot(), "outside-target-" + id + ".aswf")).toString();
+            assertTrue(origins.edit().putBoolean(existingName, true).putBoolean(staleName, true)
+                    .putBoolean(pendingName, true).putBoolean(savedName, true)
+                    .putBoolean(destinationName, true).putBoolean(retainedName, true).commit());
+            assertTrue(pending.edit().putLong(pendingName, 5L).putLong(unrelatedName, 9L).commit());
+            assertTrue(saved.edit().putString(savedName, proof).commit());
+            assertTrue(destinations.edit().putString(destinationName, destination).commit());
+            assertTrue(direct.edit().putString(retainedName, Uri.fromFile(retainedFile).toString()).commit());
+            assertTrue(origins.getBoolean(staleName, false));
+            assertEquals(5L, pending.getLong(pendingName, 0));
+            assertEquals(9L, pending.getLong(unrelatedName, 0));
+            assertEquals(proof, saved.getString(savedName, null));
+            assertEquals(destination, destinations.getString(destinationName, null));
+            assertEquals(Uri.fromFile(retainedFile).toString(), direct.getString(retainedName, null));
+
+            synchronized (SpectrogramStorage.class) {
+                initialized.setBoolean(null, false);
+                assertFalse(initialized.getBoolean(null));
+                assertTrue(SpectrogramStorage.interrupted(isolated).isEmpty());
+            }
+
+            assertFalse("Only an unprotected missing origin is stale", origins.contains(staleName));
+            assertTrue(origins.contains(existingName));
+            assertTrue(origins.contains(pendingName));
+            assertTrue(origins.contains(savedName));
+            assertTrue(origins.contains(destinationName));
+            assertTrue(origins.contains(retainedName));
+            assertEquals(5L, pending.getLong(pendingName, 0));
+            assertEquals(9L, pending.getLong(unrelatedName, 0));
+            assertEquals(proof, saved.getString(savedName, null));
+            assertEquals(destination, destinations.getString(destinationName, null));
+            assertEquals(Uri.fromFile(retainedFile).toString(), direct.getString(retainedName, null));
+            assertArrayEquals(existingBytes, java.nio.file.Files.readAllBytes(existing.toPath()));
+            assertArrayEquals(retainedBytes, java.nio.file.Files.readAllBytes(retainedFile.toPath()));
+        } finally {
+            synchronized (SpectrogramStorage.class) {
+                initialized.setBoolean(null, wasInitialized);
+                storageApp.set(null, previousApp);
+            }
+            sandbox.delete();
+            discardIsolatedPreferences(prefix);
+        }
+    }
+
+    private static void writeAndReadBack(File file, byte[] bytes) throws IOException {
+        try (FileOutputStream out = new FileOutputStream(file)) { out.write(bytes); }
+        assertArrayEquals("Recorded file must read back unchanged",
+                bytes, java.nio.file.Files.readAllBytes(file.toPath()));
+    }
+
+    private void discardIsolatedPreferences(String prefix) {
+        for (String store : new String[]{"aswf-series", "aswf-direct", "pending-aswf",
+                "published-aswf", "live-aswf-documents", "aswf-native"}) {
+            String name = prefix + store;
+            app.getSharedPreferences(name, 0).edit().clear().commit();
+            if (android.os.Build.VERSION.SDK_INT >= 24) app.deleteSharedPreferences(name);
+        }
+    }
+
+    @Test public void scrolledPickerPreservesFirstVisibleFileAndSelectionAcrossAsyncResort() throws Exception {
+        checkPickerResort(false);
+    }
+
+    @Test public void userChosenNameSortAndPartialScrollSurviveAsyncHeaderUpdate() throws Exception {
+        checkPickerResort(true);
+    }
+
+    @Test public void pickerRestoresMissingNamesAndIgnoresResultAfterDestruction() {
+        try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                     androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            screen.onActivity(host -> {
+                java.util.List<Uri> opened = new java.util.ArrayList<>();
+                String first = Uri.fromFile(new File(app.getCacheDir(), "first.aswf")).toString();
+                String second = Uri.fromFile(new File(app.getCacheDir(), "second file.txt")).toString();
+                for (boolean hasName : new boolean[]{true, false}) {
+                    android.os.Bundle saved = new android.os.Bundle(), state = new android.os.Bundle();
+                    saved.putBundle("spgPicker", state);
+                    state.putStringArrayList("files", new java.util.ArrayList<>(java.util.Arrays.asList(first, second)));
+                    if (hasName) state.putStringArrayList("names",
+                            new java.util.ArrayList<>(java.util.Collections.singletonList("known title")));
+                    state.putBoolean("choosing", hasName);
+                    SpectrogramPicker picker = SpectrogramPicker.restore(host, saved, opened::addAll);
+                    assertNotNull(picker);
+                    try {
+                        android.os.Bundle out = new android.os.Bundle();
+                        picker.save(out);
+                        android.os.Bundle restored = out.getBundle("spgPicker");
+                        assertNotNull(restored);
+                        assertEquals(java.util.Arrays.asList(first, second), restored.getStringArrayList("files"));
+                        assertEquals(java.util.Arrays.asList(hasName ? "known title" : "first.aswf", "second file.txt"),
+                                restored.getStringArrayList("names"));
+                        assertEquals(hasName, restored.getBoolean("choosing"));
+                        assertFalse(restored.containsKey("tree"));
+                        assertNull(pickerField(picker, "dialog"));
+                    } finally {
+                        picker.destroy();
+                    }
+                    picker.onTreeResult(android.app.Activity.RESULT_OK,
+                            new android.content.Intent().setData(Uri.fromFile(app.getCacheDir())));
+                    assertNull(pickerField(picker, "tree"));
+                    assertNull(pickerField(picker, "dialog"));
+                    assertTrue(opened.isEmpty());
+                }
+            });
+        }
+    }
+
+    @Test public void emptyPickerBundleDoesNotOpenAnyRecordingOrInventAPath() {
+        try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                     androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            screen.onActivity(host -> {
+                android.os.Bundle saved = new android.os.Bundle();
+                saved.putBundle("spgPicker", null);
+                assertNull(SpectrogramPicker.restore(host, saved, files -> fail("null state")));
+                android.os.Bundle folderOnly = new android.os.Bundle();
+                String folder = Uri.fromFile(app.getCacheDir()).toString();
+                folderOnly.putString("tree", folder);
+                saved.putBundle("spgPicker", folderOnly);
+                SpectrogramPicker picker = SpectrogramPicker.restore(host, saved, files -> fail("no files"));
+                assertNotNull(picker);
+                try {
+                    assertNull(pickerField(picker, "dialog"));
+                    android.os.Bundle out = new android.os.Bundle();
+                    picker.save(out);
+                    android.os.Bundle restored = out.getBundle("spgPicker");
+                    assertNotNull(restored);
+                    assertEquals(folder, restored.getString("tree"));
+                    assertEquals(java.util.Collections.emptyList(), restored.getStringArrayList("path"));
+                    assertEquals(java.util.Collections.emptyList(), restored.getStringArrayList("files"));
+                    assertEquals(java.util.Collections.emptyList(), restored.getStringArrayList("names"));
+                } finally {
+                    picker.destroy();
+                }
+            });
+        }
+    }
+
+    private void checkPickerResort(boolean byName) throws Exception {
+        android.app.Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        java.util.concurrent.atomic.AtomicReference<SpectrogramPicker> handle =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.List<Uri> opened = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try {
+            File retained = part(device);
+            assertTrue(SpectrogramCatalog.localFiles(app).contains(retained));
+            File root = sandbox.newFolder("picker-" + id);
+            File folder = byName ? root : new File(root, "Folder A");
+            if (!byName) {
+                assertTrue(folder.mkdir());
+                assertTrue(new File(root, "Folder B").mkdir());
+                assertTrue(new File(folder, "Folder D1").mkdir());
+            }
+            int count = 20, first = byName ? 0 : 2;
+            long start = 1700000000000L;
+            for (int i = 0; i < count; i++) {
+                File file = new File(folder, String.format(java.util.Locale.US, "Recording-%02d.txt", i));
+                writePickerRecording(file, "Name-" + (char) ('A' + i),
+                        start + (byName ? count - 1 - i : i) * 1000L);
+            }
+            try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                         androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(host -> {
+                    SpectrogramPicker picker = new SpectrogramPicker(host, opened::addAll);
+                    handle.set(picker);
+                    picker.onTreeResult(android.app.Activity.RESULT_OK,
+                            new android.content.Intent().setData(Uri.fromFile(root)));
+                });
+                SpectrogramPicker picker = handle.get();
+                try {
+                    // The root also lists recordings retained by the app outside this folder.
+                    if (byName) {
+                        instrumentation.runOnMainSync(() -> {
+                            android.app.Dialog dialog = (android.app.Dialog) pickerField(picker, "dialog");
+                            ((android.widget.EditText) dialog.findViewById(R.id.pickerSearch)).setText("Recording-");
+                        });
+                    } else {
+                        awaitPickerState("root folders", () -> pickerList(picker).getCount() >= 2
+                                && pickerReady(picker, pickerList(picker).getCount()));
+                        instrumentation.runOnMainSync(() -> {
+                            android.widget.ListView list = pickerList(picker);
+                            assertEquals("Folder A", entryName(list.getItemAtPosition(0)));
+                            assertEquals("Folder B", entryName(list.getItemAtPosition(1)));
+                            clickFirstPickerRow(list);
+                        });
+                    }
+                    awaitPickerState("recording headers", () -> pickerReady(picker, first + count)
+                            && pickerEntriesResolved(picker));
+                    if (byName) {
+                        instrumentation.runOnMainSync(() -> assertEquals("Name-A",
+                                entryTitle(pickerList(picker).getItemAtPosition(0))));
+                        assertTrue(clickPickerView(picker, R.id.pickerSort));
+                        awaitPickerState("sort menu", () -> {
+                            android.app.AlertDialog menu = (android.app.AlertDialog) pickerField(picker, "sortDialog");
+                            return menu != null && menu.isShowing() && menu.getListView().getChildCount() >= 4;
+                        });
+                        instrumentation.runOnMainSync(() -> {
+                            android.widget.ListView choices =
+                                    ((android.app.AlertDialog) pickerField(picker, "sortDialog")).getListView();
+                            assertTrue(choices.performItemClick(choices.getChildAt(3), 3, choices.getItemIdAtPosition(3)));
+                        });
+                        awaitPickerState("descending names", () -> "Name-T".equals(
+                                entryTitle(pickerList(picker).getChildAt(0).getTag())));
+                    }
+                    instrumentation.runOnMainSync(() -> {
+                        android.widget.ListView list = pickerList(picker);
+                        if (!byName) {
+                            assertNull(list.getItemAtPosition(0));
+                            assertEquals("Folder D1", entryName(list.getItemAtPosition(1)));
+                        }
+                        for (int i = 0; i < count; i++)
+                            assertEquals("Name-" + (char) ('T' - i), entryTitle(list.getItemAtPosition(first + i)));
+                        if (byName) clickFirstPickerRow(list);
+                    });
+                    int[] viewport = pickerListViewport(picker);
+                    int distance = byName ? viewport[1] * 7 / 8 : viewport[1] * 7 / 2;
+                    assertTrue(distance > 0 && distance < viewport[2]);
+                    long[] gesture = holdPickerDrag(picker, viewport[0] / 2, viewport[2], distance, 6);
+                    assertEquals(1L, gesture[3]);
+                    awaitPickerState("drag started", () -> pickerFlag(picker, "touching") && pickerFlag(picker, "scrolling"));
+                    java.util.concurrent.atomic.AtomicReference<PickerAnchor> anchor =
+                            new java.util.concurrent.atomic.AtomicReference<>();
+                    instrumentation.runOnMainSync(() -> {
+                        android.widget.ListView list = pickerList(picker);
+                        PickerAnchor current = new PickerAnchor(list);
+                        anchor.set(current);
+                        if (byName) {
+                            assertEquals(0, current.position);
+                            assertTrue(current.offset < 0);
+                            assertEquals(Uri.fromFile(new File(folder, "Recording-19.txt")), current.uri);
+                        } else {
+                            assertTrue(current.position >= first);
+                            clickFirstPickerRow(list);
+                        }
+                    });
+                    awaitPickerState("check mark", () -> topChecked(pickerList(picker)));
+                    writePickerRecording(new File(folder, "Recording-00.txt"), "Zulu-Updated", start + 30000L);
+                    assertTrue(clickPickerView(picker, R.id.pickerRefresh));
+                    awaitPickerState("refresh deferred until drag ends", () -> pickerFlag(picker, "pendingFilter")
+                            && pickerFlag(picker, "touching") && pickerFlag(picker, "scrolling")
+                            && pickerFlag(picker, "finishedReading") && pickerEntriesResolved(picker));
+                    instrumentation.runOnMainSync(() -> anchor.get().verify(pickerList(picker), 0));
+                    assertTrue(releasePickerDrag(picker, gesture));
+                    awaitPickerState("resorted list", () -> !pickerFlag(picker, "pendingFilter")
+                            && !pickerFlag(picker, "touching") && !pickerFlag(picker, "scrolling")
+                            && !pickerList(picker).isLayoutRequested());
+                    instrumentation.runOnMainSync(() -> {
+                        android.widget.ListView list = pickerList(picker);
+                        assertEquals("Zulu-Updated", entryTitle(list.getItemAtPosition(first)));
+                        anchor.get().verify(list, 1);
+                        android.app.Dialog dialog = (android.app.Dialog) pickerField(picker, "dialog");
+                        assertTrue(dialog.findViewById(R.id.pickerOpen).isEnabled());
+                    });
+                    assertTrue(clickPickerView(picker, R.id.pickerOpen));
+                    assertEquals(java.util.Collections.singletonList(anchor.get().uri), opened);
+                } finally {
+                    releasePicker(instrumentation, picker);
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync(AtomSpectraSpectrogramData.instance::clear);
+            instrumentation.waitForIdleSync();
+            SpectrogramMetadataCache.clear(app);
+            sandbox.delete();
+        }
+    }
+
+    private static boolean pickerFlag(SpectrogramPicker picker, String name) {
+        return Boolean.TRUE.equals(pickerField(picker, name));
+    }
+
+    private static boolean pickerReady(SpectrogramPicker picker, int count) {
+        android.widget.ListView list = pickerList(picker);
+        return list != null && list.getCount() == count && list.getChildCount() > 0
+                && pickerFlag(picker, "finishedReading") && !list.isLayoutRequested();
+    }
+
+    private static void clickFirstPickerRow(android.widget.ListView list) {
+        int position = list.getFirstVisiblePosition();
+        assertTrue(list.performItemClick(list.getChildAt(0), position, list.getItemIdAtPosition(position)));
+    }
+
+    private static boolean topChecked(android.widget.ListView list) {
+        android.widget.CheckBox checked = list.getChildAt(0).findViewById(R.id.pickerChecked);
+        return checked != null && checked.isChecked();
+    }
+
+    private static final class PickerAnchor {
+        final int position, offset;
+        final Uri uri;
+
+        PickerAnchor(android.widget.ListView list) {
+            position = list.getFirstVisiblePosition();
+            View top = list.getChildAt(0);
+            offset = top.getTop() - list.getPaddingTop();
+            uri = (Uri) pickerField(top.getTag(), "key");
+        }
+
+        void verify(android.widget.ListView list, int shift) {
+            PickerAnchor current = new PickerAnchor(list);
+            assertEquals(position + shift, current.position);
+            assertEquals(offset, current.offset);
+            assertEquals(uri, current.uri);
+            assertTrue(topChecked(list));
+        }
+    }
+
+    private interface PickerState { boolean ready(); }
+
+    private static Object pickerField(Object target, String name) {
+        try {
+            java.lang.reflect.Field field = target.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(target);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new AssertionError("Cannot read picker field " + name, e);
+        }
+    }
+
+    private static android.widget.ListView pickerList(SpectrogramPicker picker) {
+        return (android.widget.ListView) pickerField(picker, "list");
+    }
+
+    private static boolean pickerEntriesResolved(SpectrogramPicker picker) {
+        java.util.List<?> entries = (java.util.List<?>) pickerField(picker, "entries");
+        if (entries == null || entries.isEmpty()) return false;
+        for (Object entry : entries)
+            if (!Boolean.TRUE.equals(pickerField(entry, "resolved"))) return false;
+        return true;
+    }
+
+    private static String entryName(Object entry) {
+        return (String) pickerField(entry, "name");
+    }
+
+    private static String entryTitle(Object entry) {
+        return (String) pickerField(pickerField(entry, "parsed"), "title");
+    }
+
+    private static void awaitPickerState(String message, PickerState state) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + 20000;
+        while (true) {
+            final boolean[] ready = new boolean[1];
+            final Throwable[] failure = new Throwable[1];
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                try {
+                    ready[0] = state.ready();
+                } catch (Throwable e) {
+                    failure[0] = e;
+                }
+            });
+            if (failure[0] instanceof RuntimeException) throw (RuntimeException) failure[0];
+            if (failure[0] instanceof Error) throw (Error) failure[0];
+            if (failure[0] != null) throw new AssertionError(failure[0]);
+            if (ready[0]) return;
+            if (SystemClock.uptimeMillis() >= deadline) fail(message);
+            java.util.concurrent.CountDownLatch tick = new java.util.concurrent.CountDownLatch(1);
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(tick::countDown, 10);
+            assertTrue(message + ": main looper stalled", tick.await(1L, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
+    private static int[] pickerListViewport(SpectrogramPicker picker) {
+        final int[] viewport = new int[3];
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            android.widget.ListView list = pickerList(picker);
+            View first = list == null ? null : list.getChildAt(0);
+            viewport[0] = list == null ? 0 : list.getWidth();
+            viewport[1] = first == null ? 0 : first.getHeight();
+            viewport[2] = list == null ? 0 : Math.max(0, list.getHeight() - list.getPaddingBottom() - 1);
+        });
+        return viewport;
+    }
+
+    private static long[] holdPickerDrag(SpectrogramPicker picker, int x, int yStart, int distance, int steps) {
+        final long[] gesture = new long[4];
+        gesture[1] = x;
+        gesture[2] = yStart - distance;
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            android.widget.ListView list = pickerList(picker);
+            long base = SystemClock.uptimeMillis() - (steps + 3L) * 20L;
+            gesture[0] = base;
+            android.view.MotionEvent down = android.view.MotionEvent.obtain(
+                    base, base, android.view.MotionEvent.ACTION_DOWN, (float) x, (float) yStart, 0);
+            gesture[3] = list.dispatchTouchEvent(down) ? 1L : 0L;
+            down.recycle();
+            for (int step = 1; step <= steps; step++) {
+                int y = yStart - (int) Math.round((double) distance * step / steps);
+                android.view.MotionEvent move = android.view.MotionEvent.obtain(
+                        base, base + step * 20L, android.view.MotionEvent.ACTION_MOVE, (float) x, (float) y, 0);
+                list.dispatchTouchEvent(move);
+                move.recycle();
+            }
+        });
+        return gesture;
+    }
+
+    private static boolean releasePickerDrag(SpectrogramPicker picker, long[] gesture) {
+        final boolean[] handled = new boolean[1];
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            android.widget.ListView list = pickerList(picker);
+            // A stationary finger before ACTION_UP prevents a fling from moving the anchor.
+            long now = SystemClock.uptimeMillis();
+            for (int delta = 80; delta > 0; delta -= 20) {
+                android.view.MotionEvent still = android.view.MotionEvent.obtain(
+                        gesture[0], now - delta, android.view.MotionEvent.ACTION_MOVE,
+                        (float) gesture[1], (float) gesture[2], 0);
+                list.dispatchTouchEvent(still);
+                still.recycle();
+            }
+            android.view.MotionEvent up = android.view.MotionEvent.obtain(
+                    gesture[0], now, android.view.MotionEvent.ACTION_UP,
+                    (float) gesture[1], (float) gesture[2], 0);
+            handled[0] = list.dispatchTouchEvent(up);
+            up.recycle();
+        });
+        return handled[0];
+    }
+
+    private static boolean clickPickerView(SpectrogramPicker picker, int id) {
+        final boolean[] clicked = new boolean[1];
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            android.app.Dialog dialog = (android.app.Dialog) pickerField(picker, "dialog");
+            View view = dialog == null ? null : dialog.findViewById(id);
+            clicked[0] = view != null && view.performClick();
+        });
+        return clicked[0];
+    }
+
+    private static void writePickerRecording(File file, String title, long start) throws IOException {
+        writeAndReadBack(file, SpectrogramTestDocuments.legacyRecording(title, start));
+    }
+
+    private static void releasePicker(android.app.Instrumentation instrumentation, SpectrogramPicker picker)
+            throws Exception {
+        if (picker == null) return;
+        instrumentation.runOnMainSync(picker::destroy);
+        for (String name : new String[]{"executor", "headers", "previews"}) {
+            java.util.concurrent.ExecutorService pool =
+                    (java.util.concurrent.ExecutorService) pickerField(picker, name);
+            if (!pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS))
+                fail("Picker worker pool must stop: " + name);
+        }
     }
 }
