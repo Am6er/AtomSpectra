@@ -242,7 +242,10 @@ final class SpectrogramArchive {
                     if (resumeDevice != null && (reader.rows != part.count
                             || !resumeDevice.equals(reader.nativeIdentity())))
                         throw new IOException("ASWF history changed");
-                    if (cache != null) cache.read(part, reader, from, to, data, token);
+                    // A long live pan would evict its own raw blocks before they
+                    // could be reused. Stream directly into the reduced history page.
+                    boolean stream = live && to - from > SpectrogramMemory.cacheBytes() / (512L + 8L * reader.channels);
+                    if (cache != null && !stream) cache.read(part, reader, from, to, data, token);
                     // addRow reduces counts immediately and clones calibration. A streaming
                     // scan can therefore reuse its channel buffer even on the first page.
                     else reader.scanRange(from, to, row -> {

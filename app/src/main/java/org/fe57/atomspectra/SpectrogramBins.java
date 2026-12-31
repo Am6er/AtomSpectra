@@ -209,6 +209,12 @@ final class SpectrogramBins {
 
     static AtomSpectraSpectrogramData window(SpectrogramArchive source, long start, int span,
                                              int bin, CancellationToken token, ProgressCallback<Integer> progress) throws IOException {
+        return window(source, start, span, bin, token, progress, null);
+    }
+
+    static AtomSpectraSpectrogramData window(SpectrogramArchive source, long start, int span,
+                                             int bin, CancellationToken token, ProgressCallback<Integer> progress,
+                                             AtomSpectraSpectrogramData previousPage) throws IOException {
         AtomSpectraSpectrogramData page = new AtomSpectraSpectrogramData();
         long stop = start + Math.min(source.total - start, span);
         long[] processed = {0};
@@ -221,9 +227,12 @@ final class SpectrogramBins {
             // Each part starts a fresh grid. Do not silently truncate the last group of a page.
             to += Math.min(part.count - to, (bin - to % bin) % bin);
             page.addWindowSegment(Uri.fromFile(part.file), part.version, from, part.detector);
+            long resume = page.reuseGroups(previousPage, from, to, bin);
+            processed[0] += resume - from;
+            if (resume == to) continue;
             try (SpectrogramReader reader = new SpectrogramReader(part.file, part.version)) {
                 if (reader.rows < to) throw new IOException("ASWF history changed");
-                scan(reader, from, to, bin, token, (counts, seconds, grid, first, last, telemetry,
+                scan(reader, resume, to, bin, token, (counts, seconds, grid, first, last, telemetry,
                         dose, compensated, gap, n, peaks, lastPeakWithoutTail, peakCps, peakOffset) -> {
                     page.addBin(bin, counts, seconds, grid, first, last, telemetry, dose, compensated, gap, n,
                             peaks, lastPeakWithoutTail, peakCps, peakOffset);

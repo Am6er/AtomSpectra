@@ -1289,7 +1289,6 @@ public class SpectrogramUiCoverageTest {
                         activity.dialogs.close();
                         state.fgSelected = false;
                         state.bgSelected = false;
-                        activity.display.describeBand(0, 0);
                         activity.display.compare(null);
 
                         Field colorsField = AtomSpectraSpectrogram.class.getDeclaredField("colors");
@@ -1355,7 +1354,6 @@ public class SpectrogramUiCoverageTest {
                 activity.display.previewMode(1, original);
                 activity.display.regionOptions(false);
                 activity.display.regionOptions(true);
-                activity.display.describeBand(0, 0);
                 activity.display.compare(null);
                 activity.display.select(0, 0);
                 activity.display.selectionChanged();

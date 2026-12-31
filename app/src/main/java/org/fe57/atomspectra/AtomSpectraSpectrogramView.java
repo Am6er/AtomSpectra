@@ -1184,7 +1184,6 @@ public class AtomSpectraSpectrogramView extends View {
         default void onColorChanged() {}
         default void onRateSelection(long first, long last) {}
         default void onRateAxis(boolean peak) {}
-        default void onBandSelection(int from, int to) {}
         default void onTimeAxisTap(float x, float y) {}
         default void onEnergyAxisTap() {}
 
@@ -1310,7 +1309,6 @@ public class AtomSpectraSpectrogramView extends View {
     // a second finger, and an interrupted gesture must never export a draft.
     private SpectrogramSlice slice;
     private boolean armed, movedHandle, edgeScheduled;
-    private int traceFirst = -1, traceLast;
     private float dragY, grabOffset;
     private long consumedDown = -1;
     private final Runnable hold = () -> beginSlice(true);
@@ -1400,17 +1398,6 @@ public class AtomSpectraSpectrogramView extends View {
         dragY = lastTouchY;
         grabOffset = 0;
         slice = new SpectrogramSlice(snapshot.globalRow(row), snapshot.globalRow(ceilBoundToRowBinEnd(row)), true, false);
-        traceFirst = -1;
-        if (!pickingBackground && boundViewState.bgSelected && backgroundHandlesVisible) {
-            int start = channelBinAt(lastTouchX) * channelBinning;
-            AtomSpectraSpectrogramData.SegmentData s = segmentsData.get(row.segmentIndex);
-            int size = s.getSpectrogram().get(s.stored(row.rowIndex)).length;
-            if (start >= 0 && start < size) {
-                traceFirst = start == 0 ? 0 : snapshot.originalChannel(row.segmentIndex, row.rowIndex, start-1)+1;
-                traceLast = snapshot.originalChannel(row.segmentIndex, row.rowIndex, start+channelBinning-1);
-                if (boundViewState.hideLast && traceLast > 0 && start+channelBinning >= size) traceLast--;
-            }
-        }
         if (vibrate) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
         sliceChanged();
     }
@@ -1439,7 +1426,6 @@ public class AtomSpectraSpectrogramView extends View {
     }
 
     private void finishSlice() {
-        boolean describeBand = slice.creating && !pickingBackground && traceFirst >= 0 && traceLast >= traceFirst;
         removeCallbacks(edgeScroll);
         edgeScheduled = false;
         if (stateChangedListener != null) stateChangedListener.onStopPan();
@@ -1460,7 +1446,6 @@ public class AtomSpectraSpectrogramView extends View {
             pickingBackground = false;
             syncSelectionToViewState();
             if (stateChangedListener != null) stateChangedListener.onRowSelectionChanged();
-            if (describeBand && stateChangedListener != null) stateChangedListener.onBandSelection(traceFirst, traceLast);
         } else pickingBackground = false;
         sliceChanged();
     }
@@ -2421,6 +2406,12 @@ public class AtomSpectraSpectrogramView extends View {
             return null;
         }
 
+        // At even interval sizes the center is exactly on a row boundary.
+        // Rounding both the display offset and half-height can lose one row
+        // on every recreation. Use the same logical pitch as restoreViewportCenter.
+        int rows = intervalLines();
+        if (rows > 0 && gapRowsBefore == null && Float.isNaN(projectedOffset))
+            return nearestAnchor((int) Math.floor((double) verticalOffsetPx / lineHeight + rows * .5));
         int anchorVirtualRow = (int) timeIndex(snappedVerticalOffsetPx() + spgViewHeight / 2);
         return nearestAnchor(anchorVirtualRow);
     }

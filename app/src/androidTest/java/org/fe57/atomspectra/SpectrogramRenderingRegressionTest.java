@@ -107,11 +107,10 @@ public class SpectrogramRenderingRegressionTest {
         final List<Text> texts = new ArrayList<>();
         final List<Line> lines = new ArrayList<>();
         final List<Path> pathsGeometry = new ArrayList<>();
-        final List<float[]> barPoints = new ArrayList<>();
         final List<BitmapDraw> bitmapDraws = new ArrayList<>();
         final List<RectDraw> rectDraws = new ArrayList<>();
         final List<Integer> clears = new ArrayList<>();
-        int images, paths, circles, barBatches;
+        int images, paths, circles;
         @Override public void drawColor(int color) { clears.add(color); }
         @Override public void drawText(String t, float x, float y, Paint p) { texts.add(new Text(t, x, y, p)); }
         @Override public void drawLine(float x, float y, float x2, float y2, Paint p) {
@@ -132,11 +131,11 @@ public class SpectrogramRenderingRegressionTest {
             pathsGeometry.add(new Path(path));
         }
         @Override public void drawCircle(float x, float y, float radius, Paint p) { circles++; }
-        @Override public void drawLines(float[] pts, int offset, int count, Paint p) {
-            barBatches++;
-            float[] copy = new float[count];
-            System.arraycopy(pts, offset, copy, 0, count);
-            barPoints.add(copy);
+        List<RectDraw> previewBars() {
+            List<RectDraw> bars = new ArrayList<>();
+            for (RectDraw rect : rectDraws)
+                if (rect.color != 0xf020272a) bars.add(rect); // Exclude the probe label.
+            return bars;
         }
     }
 
@@ -449,18 +448,19 @@ public class SpectrogramRenderingRegressionTest {
             Commands waiting = new Commands();
             view.draw(waiting);
             assertTrue(containsText(waiting, "loading"));
-            assertEquals(1, waiting.barPoints.size());
-            float[] bar = waiting.barPoints.get(0);
-            assertEquals(4, bar.length);
-            assertEquals(previewPlot(waiting).centerX(), bar[0], 1f);
-            assertEquals(bar[0], bar[2], 0);
-            assertNotEquals(bar[1], bar[3], 0);
+            assertEquals(1, waiting.previewBars().size());
+            Commands.RectDraw bar = waiting.previewBars().get(0);
+            assertEquals(previewPlot(waiting).left, bar.left, 0);
+            assertEquals(previewPlot(waiting).right, bar.right, 0);
+            assertTrue(bar.top < bar.bottom);
             assertPreviewReading(view, 11, R.string.spg_channel, true);
             view.showUpdating("");
             Commands quiet = new Commands();
             view.draw(quiet);
             assertFalse(containsText(quiet, "loading"));
-            assertArrayEquals(bar, quiet.barPoints.get(0), 0);
+            Commands.RectDraw again = quiet.previewBars().get(0);
+            assertRect("Single bar", new RectF(again.left, again.top, again.right, again.bottom),
+                    bar.left, bar.top, bar.right, bar.bottom);
             view.setSpectra(new double[]{2, 7, 3}, new double[]{3, 10, 4}, null, new int[]{10, 11, 12});
             assertPreviewReading(view, 11, R.string.spg_channel, false);
         });
@@ -604,7 +604,7 @@ public class SpectrogramRenderingRegressionTest {
             view.hideLastRawChannel(true);
             Commands bars = new Commands();
             view.draw(bars);
-            assertTrue(bars.barBatches > 0);
+            assertFalse(bars.previewBars().isEmpty());
             assertTrue(containsText(bars, app.getString(R.string.spg_channel)));
             view.setReferenceUnavailable();
             Commands unavailable = new Commands();
@@ -613,7 +613,7 @@ public class SpectrogramRenderingRegressionTest {
             view.setMode(SpectrogramComparison.Mode.SLICE);
             Commands slice = new Commands();
             view.draw(slice);
-            assertTrue(slice.barBatches > 0);
+            assertFalse(slice.previewBars().isEmpty());
             view.showStatus("empty");
             Commands empty = new Commands();
             view.draw(empty);
@@ -727,16 +727,16 @@ public class SpectrogramRenderingRegressionTest {
         assertEquals(what + " bottom", bottom, actual.bottom, 0.05f);
     }
 
-    private static void assertBars(String what, float[] points, RectF plot, double[] values, double scaleMax) {
-        assertEquals(what + " point count", 4 * values.length, points.length);
+    private static void assertBars(String what, List<Commands.RectDraw> bars, RectF plot, double[] values, double scaleMax) {
+        assertEquals(what + " bar count", values.length, bars.size());
+        float step = plot.width() / (values.length - 1f);
         for (int i = 0; i < values.length; i++) {
-            float x = plot.left + plot.width() * i / (values.length - 1f);
+            Commands.RectDraw bar = bars.get(i);
             float top = plot.bottom - plot.height() * (float) (values[i] / scaleMax);
-            assertEquals(what + " channel " + i + " x", x, points[4 * i], 0.05f);
-            assertEquals(what + " channel " + i + " top", top, points[4 * i + 1], 0.05f);
-            assertEquals(what + " channel " + i + " x end", x, points[4 * i + 2], 0.05f);
-            assertEquals(what + " channel " + i + " baseline", plot.bottom, points[4 * i + 3], 0.05f);
-            assertTrue(what + " channel " + i + " is a non-empty segment", points[4 * i + 3] > points[4 * i + 1]);
+            assertRect(what + " channel " + i, new RectF(bar.left, bar.top, bar.right, bar.bottom),
+                    i == 0 ? plot.left : plot.left + Math.round((i - .5f) * step), top,
+                    i == values.length - 1 ? plot.right : plot.left + Math.round((i + .5f) * step), plot.bottom);
+            assertTrue(bar.bottom > bar.top && bar.right > bar.left);
         }
     }
 
@@ -774,9 +774,10 @@ public class SpectrogramRenderingRegressionTest {
             Commands bars = new Commands();
             view.draw(bars);
             assertTrue(containsText(bars, "refreshing"));
-            assertEquals("Background and foreground bar batches", 2, bars.barPoints.size());
-            assertBars("Background bars", bars.barPoints.get(0), plot, background, 15);
-            assertBars("Foreground bars", bars.barPoints.get(1), plot, foreground, 15);
+            List<Commands.RectDraw> drawn = bars.previewBars();
+            assertEquals(background.length + foreground.length, drawn.size());
+            assertBars("Background bars", drawn.subList(0, background.length), plot, background, 15);
+            assertBars("Foreground bars", drawn.subList(background.length, drawn.size()), plot, foreground, 15);
         });
     }
 
@@ -810,8 +811,7 @@ public class SpectrogramRenderingRegressionTest {
             Commands bars = new Commands();
             view.draw(bars);
             assertTrue(containsText(bars, "refreshing"));
-            assertEquals("Only the baseline produces a bar batch", 1, bars.barPoints.size());
-            assertBars("Baseline bars", bars.barPoints.get(0), plot, background, 8);
+            assertBars("Baseline bars", bars.previewBars(), plot, background, 8);
         });
     }
 
@@ -2284,7 +2284,7 @@ public class SpectrogramRenderingRegressionTest {
         });
     }
 
-    @Test public void foregroundSliceDescribesOnlyVisibleChannelsAgainstAnActiveBackground() throws Exception {
+    @Test public void foregroundSliceKeepsSelectionWithOrWithoutBackground() throws Exception {
         onMain(() -> {
             AtomSpectraSpectrogramData data = sliceArchive(10);
             long start = android.os.SystemClock.uptimeMillis();
@@ -2298,32 +2298,22 @@ public class SpectrogramRenderingRegressionTest {
                         options.cbinLandscape = options.cbinPortrait = group;
                         options.hideLast = hidden;
                         AtomSpectraSpectrogramView plot = new AtomSpectraSpectrogramView(app);
-                        java.util.List<String> bands = new java.util.ArrayList<>();
                         plot.setOnSpectrogramStateChangedListener(new AtomSpectraSpectrogramView.OnSpectrogramStateChangedListener() {
                             @Override public void onVisibleChannelsChanged(int first, int last) {}
                             @Override public void onRowSelectionChanged() {}
-                            @Override public void onBandSelection(int first, int last) {
-                                bands.add(first + "-" + last);
-                            }
                         });
                         draw(plot, data, options, dp(360), dp(190));
                         float y = plot.probeY(6);
                         for (int x : new int[]{dp(43) + 1, plot.getWidth() - 1}) {
                             int first = plot.channelBinAt(x) * group;
                             assertEquals(x < dp(50) ? 0 : 8 - group, first);
-                            int last = Math.min(first + group - 1, hidden ? 6 : 7);
-                            bands.clear();
                             plot.armSlice(false);
                             assertTrue(touch(plot, start, start, MotionEvent.ACTION_DOWN, x, y));
                             assertTrue(plot.drawingSlice());
-                            assertTrue(bands.isEmpty());
                             assertTrue(touch(plot, start, start + 20, MotionEvent.ACTION_UP, x, y));
                             assertTrue(options.fgSelected && options.bgSelected);
                             assertEquals(6, plot.sliceFirst());
                             assertEquals(6, plot.sliceLast());
-                            if (background && last >= first)
-                                assertEquals(java.util.Collections.singletonList(first + "-" + last), bands);
-                            else assertTrue(bands.isEmpty());
                             start += 40;
                         }
                     }
@@ -2332,7 +2322,7 @@ public class SpectrogramRenderingRegressionTest {
         });
     }
 
-    @Test public void sliceInBlankColumnsOfShorterSpectrumDoesNotProposeABand() throws Exception {
+    @Test public void sliceInBlankColumnsOfShorterSpectrumKeepsRowSelection() throws Exception {
         onMain(() -> {
             AtomSpectraSpectrogramData page = new AtomSpectraSpectrogramData();
             page.addWindowSegment(Uri.EMPTY, 8, 0, "A");
@@ -2353,14 +2343,9 @@ public class SpectrogramRenderingRegressionTest {
             AtomSpectraSpectrogramData data = new AtomSpectraSpectrogramData();
             data.replace(page, source, 0);
             options.recordingId = source.id;
-            java.util.List<Integer> bands = new java.util.ArrayList<>();
             plot.setOnSpectrogramStateChangedListener(new AtomSpectraSpectrogramView.OnSpectrogramStateChangedListener() {
                 @Override public void onVisibleChannelsChanged(int first, int last) {}
                 @Override public void onRowSelectionChanged() {}
-                @Override public void onBandSelection(int first, int last) {
-                    bands.add(first);
-                    bands.add(last);
-                }
             });
             draw(plot, data, options, dp(360), dp(190));
             long t = android.os.SystemClock.uptimeMillis();
@@ -2373,8 +2358,6 @@ public class SpectrogramRenderingRegressionTest {
                 assertTrue(touch(plot, t, t + 20, MotionEvent.ACTION_UP, x, y));
                 assertEquals(row, plot.sliceFirst());
                 assertEquals(row, plot.sliceLast());
-                if (row == 3) assertTrue(bands.isEmpty());
-                else assertEquals(java.util.Arrays.asList(3, 3), bands);
                 t += 40;
             }
         });
@@ -2464,11 +2447,11 @@ public class SpectrogramRenderingRegressionTest {
             view.setStyle(false, true);
             Commands bars = new Commands();
             view.draw(bars);
-            assertEquals(1, bars.barPoints.size());
-            float[] points = bars.barPoints.get(0);
-            assertEquals(4, points.length);
-            assertEquals(plot.bottom, points[1], .05f);
-            assertEquals(plot.bottom, points[3], .05f);
+            // Zero bars can be omitted. No negative log value may add height.
+            for (Commands.RectDraw bar : bars.previewBars()) {
+                assertEquals(plot.bottom, bar.top, .05f);
+                assertEquals(plot.bottom, bar.bottom, .05f);
+            }
         });
     }
 
@@ -3085,7 +3068,7 @@ public class SpectrogramRenderingRegressionTest {
             view.setStyle(false, true);
             Commands overlayBars = new Commands();
             view.draw(overlayBars);
-            assertTrue(overlayBars.barBatches > 0);
+            assertFalse(overlayBars.previewBars().isEmpty());
             assertTrue("Composite foreground/background reading", containsText(overlayBars, expected));
             view.setStyle(false, false);
 

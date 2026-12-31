@@ -84,8 +84,10 @@ public class SpectrogramRangeTest {
             assertEquals(1 + 3 * 8191, snapshot.channelToEnergy(0,0,1023), 0);
             SpectrogramRangeExporter.Sum sum = new SpectrogramRangeExporter.Sum();
             sum.add(row, 2000000, 1, new double[]{1,3}, "A");
-            assertEquals(4, SpectrogramSelectionPreview.rates(sum, true)[1023], 0);
-            assertEquals(500000004, SpectrogramSelectionPreview.rates(sum, false)[1023], 0);
+            assertEquals(4, SpectrogramSelectionPreview.rates(sum, true)[8190], 0);
+            assertEquals(0, SpectrogramSelectionPreview.rates(sum, true)[8191], 0);
+            assertEquals(4, SpectrogramSelectionPreview.rates(sum, false)[8190], 0);
+            assertEquals(500000000, SpectrogramSelectionPreview.rates(sum, false)[8191], 0);
             assertEquals(1000000008, sum.total);
             state.hideLast = false;
             assertEquals(500000004, snapshot.frame(4,2).segments.get(0).get(0)[255], 8);

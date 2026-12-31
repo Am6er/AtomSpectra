@@ -220,14 +220,13 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 }
                 @Override public void onRateSelection(long first, long last) { display.select(first, last); }
                 @Override public void onRateAxis(boolean peak) { display.editAxis(peak); }
-                @Override public void onBandSelection(int from, int to) { display.describeBand(from, to); }
 
                 @Override
                 public void onVisibleChannelsChanged(int startChannel, int endChannel) {
                     colors.viewportChanged();
                     AtomSpectraSpectrogramPreviewView preview = findViewById(R.id.viewSpectrogramPreview);
                     if (preview != null && SpectrogramUIViewState.instance.previewVisible) {
-                        preview.setVisibleChannelRange(startChannel, endChannel);
+                        setPreviewChannelRange(preview, spgView, startChannel, endChannel);
                     }
                 }
             });
@@ -358,6 +357,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         }
         boolean signal = state.fgSelected && !state.fgLost;
         boolean background = state.backgroundVisible && state.bgSelected && !state.bgLost;
+        preview.hideLastRawChannel(snapshot.source != null && state.hideLast);
         SpectrogramComparison modes = findViewById(R.id.spgComparison);
         boolean both = signal && background;
         modes.setVisibility(both ? View.VISIBLE : View.GONE);
@@ -375,10 +375,16 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             preview.showStatus(getString(R.string.spg_select_prompt));
             return;
         }
-        if (snapshot.source != null && (snapshot.stride() > 1
-                || signal && (snapshot.outside(state.fgLeftBound) || snapshot.outside(state.fgRightBound))
-                || background && (snapshot.outside(state.bgLeftBound) || snapshot.outside(state.bgRightBound)))) {
-            preview.setVisibleChannelRange(spgView.getVisibleStartChannel(), spgView.getVisibleEndChannel());
+        // Even a native-time snapshot stores reduced energy channels. Read the
+        // selected source rows before filtering or comparing either preview.
+        if (snapshot.source != null) {
+            if (signal && snapshot.noExposure(state.fgLeftBound, state.fgRightBound)) {
+                rangePreview.cancel();
+                updateExportButton();
+                preview.showStatus(getString(R.string.event_no_data));
+                return;
+            }
+            setPreviewChannelRange(preview, spgView, spgView.getVisibleStartChannel(), spgView.getVisibleEndChannel());
             rangePreview.load(this, preview, snapshot.source,
                     signal ? snapshot.range(state.fgLeftBound, state.fgRightBound) : null,
                     background ? snapshot.range(state.bgLeftBound, state.bgRightBound) : null);
@@ -413,7 +419,18 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         }
         preview.setSpectra(bg == null ? null : bg.rates, fg == null ? null : fg.rates, energies, channels);
         if (incompatible) preview.setReferenceUnavailable();
-        preview.setVisibleChannelRange(spgView.getVisibleStartChannel(), spgView.getVisibleEndChannel());
+        setPreviewChannelRange(preview, spgView, spgView.getVisibleStartChannel(), spgView.getVisibleEndChannel());
+    }
+
+    // The heatmap uses reduced bins. The preview uses original channels.
+    static void setPreviewChannelRange(AtomSpectraSpectrogramPreviewView preview,
+                                       AtomSpectraSpectrogramView plot, int first, int last) {
+        AtomSpectraSpectrogramData.Snapshot snapshot = plot.getSnapshot();
+        if (snapshot == null || first < 0 || last < first || first >= snapshot.channelCount()) {
+            preview.setVisibleChannelRange(-1, -1);
+            return;
+        }
+        preview.setVisibleChannelRange(first, Math.min(last, snapshot.channelCount() - 1), snapshot.source != null);
     }
 
     @Override
@@ -1461,7 +1478,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             String recording = AtomSpectraSpectrogramData.instance.getRecordingId();
             if (!Objects.equals(recording, state.recordingId))
                 resetRecording(recording, AtomSpectraSpectrogramData.instance.archive());
-            AtomSpectraSpectrogramData.Snapshot snapshot = AtomSpectraSpectrogramData.instance.snapshotForDisplay(state.autoScroll);
+            AtomSpectraSpectrogramData.Snapshot snapshot = navigator.displayPage(scrollToBottom);
+            if (snapshot == null) return;
             navigator.bind(snapshot);
             if (snapshot.stride() > 1 && snapshot.stride() != state.sbin) {
                 state.setSbin(snapshot.stride(), sharedPreferences);

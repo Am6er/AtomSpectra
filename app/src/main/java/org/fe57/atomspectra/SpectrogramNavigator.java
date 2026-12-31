@@ -20,7 +20,9 @@ final class SpectrogramNavigator {
     private final View previousButton, nextButton;
     private final SpectrogramWindowLoader worker = new SpectrogramWindowLoader();
     private CancellationToken pending, prefetch;
-    private OneShotPreDrawListener pendingSliceFit, pendingOverviewFit;
+    private CancellationToken liveRead;
+    private boolean touching, deferredGrowth;
+    private OneShotPreDrawListener pendingSliceFit, pendingOverviewFit, pendingLiveFollow;
     private View.OnLayoutChangeListener pendingPanLayout;
     private CancellationToken channelJob;
     private DetailBuffer readyZoom;
@@ -114,7 +116,7 @@ final class SpectrogramNavigator {
         }
         location.setRange(first, last, archive.total);
         enable(previousButton, first > 0);
-        enable(nextButton, last < archive.total - 1 || archive.live && !model.followsTail());
+        enable(nextButton, last < archive.total - 1);
     }
 
     void showInterval(long first, long last) {
@@ -144,6 +146,7 @@ final class SpectrogramNavigator {
     private boolean fitting, resumeFit;
 
     void pause() {
+        touching = deferredGrowth = false;
         plot.stopMotion();
         resumeFit = fitting || pendingOverviewFit != null;
         cancel();
@@ -214,11 +217,164 @@ final class SpectrogramNavigator {
         if (!archive.live) { seek(archive.total - 1); return; }
         plot.stopMotion();
         SpectrogramUIViewState.instance.fitTime = false;
-        model.followTail();
         SpectrogramUIViewState.instance.resetVerticalScroll(true);
         // Publishing the top of the page even briefly would make viewportChanged()
         // freeze it as history before we reached the current recording tail.
         activity.showLiveTail();
+    }
+
+    private void cancelLiveRead() {
+        if (pendingLiveFollow != null) {
+            pendingLiveFollow.removeListener();
+            pendingLiveFollow = null;
+        }
+        if (liveRead != null) liveRead.cancel();
+        liveRead = null;
+    }
+
+    // Follow is a property of the viewport. The raw recording buffer is only
+    // one possible supplier for it. Never publish its clipped prefix as a preview.
+    Snapshot displayPage(boolean jump) {
+        Snapshot page = model.takeSnapshot();
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        if (page.source == null || !page.source.live || page.totalRows() == 0) return page;
+        Snapshot shown = plot.getSnapshot();
+        if (!state.autoScroll || pending != null) return page;
+        if (archive != page.source) bind(page);
+        if (plot.getHeight() == 0 && page.firstRow() + page.rowCount() < page.totalRows()) {
+            // After recreation the old page knows the new total, but cannot yet
+            // show the new rows. Do not lose follow while measuring the viewport.
+            if (pendingLiveFollow == null) pendingLiveFollow = OneShotPreDrawListener.add(plot, () -> {
+                pendingLiveFollow = null;
+                if (archive == page.source && model.archive() == archive && archive.live
+                        && !activity.isFinishing() && !activity.isDestroyed()) {
+                    state.autoScroll = true;
+                    activity.showLiveTail();
+                }
+            });
+            return page;
+        }
+        SpectrogramMemory.recoverIfPossible();
+        long end = page.totalRows();
+        int bin = Math.max(1, state.sbin);
+        int lines = state.intervalBin == bin && state.intervalLines > 0
+                ? state.intervalLines : Math.max(1, plot.linesPerScreen());
+        lines = Math.min(lines, Math.max(1, SpectrogramMemory.rows()));
+        long first = state.fitTime ? 0 : liveFirst(page.source, end, lines, bin);
+        boolean atEnd = page.firstRow() + page.rowCount() == end;
+        boolean rawFits = model.tailStart() <= first;
+        // Raw updates in place already preserve a live pinch pivot (and must
+        // invalidate it on eviction). Only defer a switch of the backing page.
+        if (touching && !jump && shown != null && page.source == shown.source
+                && page.totalRows() > shown.totalRows() && (page.stride() > 1 || !rawFits)) {
+            deferredGrowth = true;
+            return null;
+        }
+        if (state.fitTime && end > (long) lines * bin && plot.getHeight() > 0) {
+            long needed = 1 + (end - 1) / lines;
+            if (atEnd && page.firstRow() == 0 && page.stride() == 1
+                    && needed <= SpectrogramUIViewState.MAX_SBIN && page.canBinRows((int) needed)) {
+                state.setSbin((int) needed, PrefHelper.getASSharedPreferences(activity));
+                return page;
+            }
+            if (liveRead == null) loadLivePage(page, lines, bin);
+            return null;
+        }
+        if (atEnd && page.firstRow() <= first && page.stride() == bin
+                && (!jump || bin > 1 || model.followsTail() || !rawFits))
+            return page;
+        if (rawFits && (page.stride() == 1 || bin == 1)) {
+            if (jump && !model.followsTail()) model.followTail();
+            return model.snapshotForDisplay(true);
+        }
+        if ((atEnd && page.firstRow() == 0) || plot.getHeight() == 0)
+            return page;
+        if (liveRead == null) loadLivePage(page, lines, bin);
+        return null;
+    }
+
+    // Work backwards from the last measurement. A partial group consumes
+    // one display line, and every new physical part starts a new group.
+    private static long liveFirst(SpectrogramArchive source, long end, int lines, int bin) {
+        if (bin == 1) return Math.max(0, end - lines);
+        java.util.List<SpectrogramArchive.Part> parts = source.snapshot();
+        for (int i = parts.size() - 1; i >= 0; i--) {
+            SpectrogramArchive.Part part = parts.get(i);
+            long count = Math.min(end - part.first, part.count);
+            if (count <= 0) continue;
+            long groups = 1 + (count - 1) / bin;
+            if (groups >= lines) return part.first + (groups - lines) * bin;
+            lines -= (int) groups;
+        }
+        return 0;
+    }
+
+    private void loadLivePage(Snapshot page, int lines, int bin) {
+        SpectrogramArchive source = page.source;
+        long end = page.totalRows();
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        boolean fit = state.fitTime;
+        // Grow automatic overview groups geometrically. Rebuilding the entire
+        // overview on every one-line increase in required stride is quadratic.
+        long needed = 1 + (end - 1) / lines;
+        if (fit && (needed > SpectrogramUIViewState.MAX_SBIN || end > Integer.MAX_VALUE / 2)) {
+            state.fitTime = false;
+            ToastHelper.showToastOnly(activity, activity.getString(R.string.spg_window_limit));
+            plot.post(refresh);
+            return;
+        }
+        int scale = fit && needed > bin
+                ? (int) Math.min(SpectrogramUIViewState.MAX_SBIN, Math.max(needed, bin + Math.max(1, bin / 4)))
+                : bin;
+        int groups = Math.max(lines, windowSize(scale) / scale);
+        long earliest = fit ? 0 : liveFirst(source, end, groups, scale);
+        long required = fit ? 0 : liveFirst(source, end, lines, scale);
+        // A prepared interval can be narrower than the normal pan cache. Avoid
+        // reading a new prefix just to fill unused space on each append.
+        long start = page.stride() == scale && page.firstRow() <= required
+                ? Math.max(earliest, page.firstRow()) : earliest;
+        // The group at the left edge must start at the file's own grid origin.
+        if (end - start > Integer.MAX_VALUE) {
+            ToastHelper.showToastOnly(activity, activity.getString(R.string.spg_window_limit));
+            return;
+        }
+        int size = (int) (end - start);
+        AtomSpectraSpectrogramData previous = model.historyPage(source);
+        int channels = channelBin();
+        CancellationToken token = liveRead = new CancellationToken();
+        worker.execute(() -> {
+            try {
+                token.check();
+                AtomSpectraSpectrogramData next = scale == 1
+                        ? source.window(start, size, token, ignored -> {}, worker)
+                        : SpectrogramBins.window(source, start, size, scale, token, ignored -> {}, previous);
+                token.check();
+                next.prepare(channels, scale);
+                activity.runOnUiThread(() -> {
+                    if (liveRead != token) return;
+                    liveRead = null;
+                    if (archive != source || !source.live || source.lifetime.isCancelled()
+                            || !state.autoScroll || state.sbin != bin
+                            || state.fitTime != fit || activity.isFinishing() || activity.isDestroyed()) return;
+                    if (next.rowCount() < size) {
+                        ToastHelper.showToastOnly(activity, activity.getString(R.string.spg_preview_unavailable));
+                        return;
+                    }
+                    if (!model.moveWindow(next, source, start)) return;
+                    if (scale != bin) state.setSbin(scale, PrefHelper.getASSharedPreferences(activity));
+                    activity.showLiveTail();
+                    activity.pageColorsReady();
+                });
+            } catch (Exception e) {
+                activity.runOnUiThread(() -> {
+                    if (liveRead != token) return;
+                    liveRead = null;
+                    if (model.archive() != source) return;
+                    AtomSpectraLog.error(activity, LogTag.SPECTROGRAM_ACT, "Cannot extend live page", e);
+                    ToastHelper.showToastOnly(activity, activity.getString(R.string.spectrogram_load_error, e.getMessage()));
+                });
+            }
+        });
     }
 
     void seek(long row) {
@@ -360,7 +516,8 @@ final class SpectrogramNavigator {
         if (focus < 0) SpectrogramUIViewState.instance.clearIntervalZoom();
         Snapshot s = plot.getSnapshot();
         if (archive == null || s == null || s.rowCount() == 0
-                || archive.live && s.stride() == 1 && (s.rowCount() == archive.total || model.followsTail()))
+                || archive.live && s.stride() == 1 && (s.rowCount() == archive.total
+                || model.followsTail() && (focus < 0 || s.rowCount() >= (long) plot.linesPerScreen() * bin)))
             return false;
         long center = s.globalRow(plot.captureViewportCenterAnchor());
         if (center < 0) return false;
@@ -454,6 +611,10 @@ final class SpectrogramNavigator {
         long margin = Math.max(0, size - (long) plot.linesPerScreen() * bin) / 2;
         long preferred = top >= 0 ? top - margin : row - size / 2;
         long start = Math.max(0, Math.min(archive.total - size, preferred));
+        return alignedStart(start, bin);
+    }
+
+    private long alignedStart(long start, int bin) {
         if (bin == 1) return start;
         for (SpectrogramArchive.Part part : archive.snapshot()) {
             if (start >= part.first && start - part.first < part.count)
@@ -476,7 +637,11 @@ final class SpectrogramNavigator {
 
     private int windowSize(int bin) {
         if (bin == 1) {
-            int screens = archive.live || SpectrogramMemory.profile() != 0 ? 2 : 6;
+            if (archive.live) {
+                boolean moving = paging || android.os.SystemClock.uptimeMillis() - lastMove <= 120;
+                return SpectrogramMemory.historyRows(plot.linesPerScreen(), moving ? rowsPerMs : 0);
+            }
+            int screens = SpectrogramMemory.profile() != 0 ? 2 : 6;
             int cap = screens == 2 ? SpectrogramMemory.window(plot.getWidth(), plot.getHeight(), 1)
                     : Math.min(2048, Math.max(1, SpectrogramMemory.rows()));
             return Math.min(cap, Math.max(256, plot.linesPerScreen() * screens + 128));
@@ -491,6 +656,7 @@ final class SpectrogramNavigator {
     }
 
     void pan(int dy, int overflow) {
+        cancelLiveRead();
         if (archive == null || pending != null && !paging) return;
         long first = visibleFirst(), last = visibleLast();
         if (first < 0 || last < first || first == 0 && last == archive.total - 1) return;
@@ -514,7 +680,7 @@ final class SpectrogramNavigator {
         // Start preparing the back buffer before a fast flick reaches the edge.
         // Keep enough overlap for the entire current viewport even on a reversal.
         long lead = 0;
-        if (!archive.live) {
+        if (!archive.live || SpectrogramMemory.profile() == 0) {
             long travel = Math.max(0, (s.rowCount() - (last - first + 1)) / 2);
             // Coarse groups can require tens of thousands of physical rows.
             // Start the read early on those pages too. The short page just
@@ -774,7 +940,7 @@ final class SpectrogramNavigator {
                     long row = followPan ? panTarget(s, scale) : target;
                     long dragPixels = unconsumedPx;
                     long remainder = dragPixels % plot.linePixels();
-                    int carry = followPan && !source.live ?
+                    int carry = followPan ?
                             plot.centerRemainder() + (int) remainder : 0;
                     // A second vertical pinch already owns a source point on
                     // the preview. Replaying DOWN on a fitted overview would
@@ -889,6 +1055,17 @@ final class SpectrogramNavigator {
     // vertical pinch supersedes the pending target even on an incomplete page.
     boolean deferTouch(MotionEvent event) {
         int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            touching = true;
+            deferredGrowth = liveRead != null;
+            cancelLiveRead();
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            touching = false;
+            if (deferredGrowth) {
+                deferredGrowth = false;
+                plot.post(refresh);
+            }
+        }
         if (action == MotionEvent.ACTION_DOWN) {
             // The first page is usable while the overview builds. A gesture takes
             // ownership of the viewport, including before the first pre-draw.
@@ -1019,6 +1196,7 @@ final class SpectrogramNavigator {
 
     void resume() {
         // Returning from another activity does not by itself imply memory pressure.
+        SpectrogramMemory.recoverIfPossible();
         int profile = SpectrogramMemory.profile();
         Snapshot page = plot.getSnapshot();
         if (profile != memoryProfile || profile == 2 || page != null && page.storedRows() > SpectrogramMemory.rows())
@@ -1029,7 +1207,7 @@ final class SpectrogramNavigator {
     void trim() {
         // resume() may trim before the first layout on a low-memory device.
         // The scheduled fit will use the new budget and has no worker to cancel yet.
-        if (pendingOverviewFit != null) {
+        if (pendingOverviewFit != null || pendingLiveFollow != null) {
             releaseCache();
             return;
         }
@@ -1051,12 +1229,14 @@ final class SpectrogramNavigator {
     }
 
     void cancel() {
+        rowsPerMs = 0;
         trimAfterGesture = false;
         discardTouches();
         finishRequest();
     }
 
     private void finishRequest() {
+        cancelLiveRead();
         projectingGesture = false;
         if (pendingPanLayout != null) {
             plot.removeOnLayoutChangeListener(pendingPanLayout);

@@ -111,6 +111,16 @@ public class AtomSpectraSpectrogramData {
         synchronized (spectrogramSync) { return detached == null && held == null; }
     }
 
+    long tailStart() {
+        synchronized (spectrogramSync) { return firstRow; }
+    }
+
+    // Detached pages are immutable once published. The recorder only mutates segments
+    // on the owning model, which must never escape to a background reader.
+    AtomSpectraSpectrogramData historyPage(SpectrogramArchive source) {
+        synchronized (spectrogramSync) { return archive == source ? detached : null; }
+    }
+
     void followTail() {
         synchronized (spectrogramSync) { detached = null; held = null; cached = null; }
     }
@@ -380,7 +390,28 @@ public class AtomSpectraSpectrogramData {
     // Display groups are immutable after construction. A shifted page can share the
     // spectra and metadata of its overlap, but owns its own row lists and file offsets.
     void appendBins(AtomSpectraSpectrogramData source, int first, int end) {
-        Segment src = source.lastSegment(), dst = lastSegment();
+        appendBins(source.lastSegment(), first, end);
+    }
+
+    // Only whole groups are stable while a file grows. Re-read the last
+    // incomplete group including its preceding timestamp, even across eviction.
+    long reuseGroups(AtomSpectraSpectrogramData previous, long from, long to, int bin) {
+        if (previous == null || from % bin != 0) return from;
+        Segment dst = lastSegment();
+        for (Segment src : previous.segments) {
+            if (src.stride != bin || !src.spectrogramFileName.equals(dst.spectrogramFileName)
+                    || src.fileStart > from || src.fileStart % bin != 0) continue;
+            long stop = Math.min(to, src.fileStart + src.rawRows);
+            stop -= stop % bin;
+            if (stop <= from) return from;
+            appendBins(src, (int) ((from - src.fileStart) / bin), (int) ((stop - src.fileStart) / bin));
+            return stop;
+        }
+        return from;
+    }
+
+    private void appendBins(Segment src, int first, int end) {
+        Segment dst = lastSegment();
         if (dst.rowCount() == 0) dst.baseDate = first == 0 ? src.baseDate : src.binStarts.get(first);
         limit = Integer.MAX_VALUE;
         dst.stride = src.stride;
@@ -821,6 +852,22 @@ public class AtomSpectraSpectrogramData {
         boolean outside(SelectionBound a) {
             long row = globalRow(a);
             return row < first || row - first >= rowCount();
+        }
+
+        // Only native rows inside this page can prove a selection has no exposure.
+        boolean noExposure(SelectionBound a, SelectionBound b) {
+            if (stride() != 1 || outside(a) || outside(b)) return false;
+            long left = Math.min(globalRow(a), globalRow(b)) - first;
+            long right = Math.max(globalRow(a), globalRow(b)) - first;
+            for (SegmentData segment : segments) {
+                int count = segment.getRowCount();
+                for (int i = (int) Math.max(0, left); i < count && i <= right; i++)
+                    if (segment.durations.get(i) > 0) return false;
+                left -= count;
+                right -= count;
+                if (right < 0) break;
+            }
+            return true;
         }
 
         List<SegmentExportRange> freeze(SelectionBound a, SelectionBound b) {

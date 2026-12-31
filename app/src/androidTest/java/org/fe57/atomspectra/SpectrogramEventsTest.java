@@ -1761,6 +1761,7 @@ public class SpectrogramEventsTest {
                     assertEquals(0f, plot.getSnapshot().getSegments().get(0).getDurations().get(0), 0f);
                     if (!state.previewVisible) a.findViewById(R.id.buttonPreviewToggle).performClick();
                 });
+                SpectrogramScreenTest.awaitExportReady(screen);
                 instrumentation.waitForIdleSync();
                 screen.onActivity(a -> {
                     View preview = a.findViewById(R.id.viewSpectrogramPreview);
@@ -1782,6 +1783,7 @@ public class SpectrogramEventsTest {
                             java.util.Arrays.equals(eventData.get(), previewPixels(preview)));
                     a.applyRegion(false, rows - 1, rows - 1);
                 });
+                SpectrogramScreenTest.awaitExportReady(screen);
                 instrumentation.waitForIdleSync();
                 screen.onActivity(a -> {
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);

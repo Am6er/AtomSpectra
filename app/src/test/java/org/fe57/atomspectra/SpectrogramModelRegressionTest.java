@@ -514,8 +514,13 @@ public class SpectrogramModelRegressionTest {
         SpectrogramRangeExporter.Sum wideSum = rangeSum(wide, 2000000, new double[]{0, 1});
         double[] full = SpectrogramSelectionPreview.rates(wideSum, false);
         double[] hidden = SpectrogramSelectionPreview.rates(wideSum, true);
-        assertEquals(channelCount, full.length);
-        assertEquals(channelCount, hidden.length);
+        assertEquals(wide.length, full.length);
+        assertEquals(wide.length, hidden.length);
+        for (int i = 0; i < wide.length - 1; i++) {
+            assertEquals(wide[i] / 2.0, full[i], 0);
+            assertEquals(full[i], hidden[i], 0);
+        }
+        assertEquals(0, hidden[wide.length - 1], 0);
         double fullRate = 0, hiddenRate = 0;
         for (double value : full) fullRate += value;
         for (double value : hidden) hiddenRate += value;

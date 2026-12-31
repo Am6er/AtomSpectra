@@ -6,9 +6,9 @@ import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Exact off-window preview. A late result must never replace a newer selection. */
+/** Exact source-channel preview. A late result must never replace a newer selection. */
 final class SpectrogramSelectionPreview {
-    // Serialize the preview, band readout and difference reference. A second consumer
+    // Serialize the preview and difference reference. A second consumer
     // of an in-flight interval will find the completed sum when its turn arrives.
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     final SpectrogramSelectionSums sums = new SpectrogramSelectionSums();
@@ -90,13 +90,18 @@ final class SpectrogramSelectionPreview {
     static double[] rates(SpectrogramRangeExporter.Sum sum, boolean hideLast) {
         if (sum == null) return null;
         int n = sum.counts.length;
-        double[] result = new double[Math.min(AtomSpectraSpectrogramData.CHANNEL_COUNT, n)];
-        for (int k = 0, i = 0; k < result.length; k++) {
-            int end = (k + 1) * n / result.length;
-            if (hideLast && n > 1 && end == n) end--;
-            while (i < end) result[k] += sum.counts[i++];
-            result[k] /= SpectrogramReader.seconds(sum.micros);
-        }
+        // Keep the original channel grid through filtering and comparison. Pixel
+        // reduction belongs to the renderer, after the filter has run.
+        double[] result = SpectrogramEventAnalysis.rates(sum);
+        if (hideLast && n > 1) result[n - 1] = 0;
+        return result;
+    }
+
+    static double[] energies(int channels, double[] calibration) {
+        double[] result = new double[channels];
+        for (int i = 0; i < channels; i++)
+            for (int k = calibration.length - 1; k >= 0; k--)
+                result[i] = result[i] * i + calibration[k];
         return result;
     }
 
@@ -175,14 +180,10 @@ final class SpectrogramSelectionPreview {
                 if (grid == null || grid.counts == null) throw new IOException("No rows with positive duration");
                 boolean incompatible = fg != null && bg != null && !SpectrogramEventAnalysis.compatible(signal, background);
                 double[] front = rates(signal, hideLast), back = incompatible ? null : rates(background, hideLast);
-                int n = grid.counts.length, m = Math.min(AtomSpectraSpectrogramData.CHANNEL_COUNT, n);
-                int[] channels = new int[m];
-                double[] energies = new double[m];
-                for (int i = 0; i < m; i++) {
-                    channels[i] = (i + 1) * n / m - 1;
-                    for (int k = grid.calibration.length - 1; k >= 0; k--)
-                        energies[i] = energies[i] * channels[i] + grid.calibration[k];
-                }
+                int n = grid.counts.length;
+                int[] channels = new int[n];
+                for (int i = 0; i < n; i++) channels[i] = i;
+                double[] energies = energies(n, grid.calibration);
                 boolean calibrated = grid.calibration.length >= 2;
                 Result result = new Result(source.lifetime, key, back, front,
                         calibrated ? energies : null, calibrated ? null : channels, incompatible);

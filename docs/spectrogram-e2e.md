@@ -227,6 +227,7 @@ adb devices -l
 | P1 | Первый жест во время автоматической подгонки | SpectrogramNavigationTest.initialOverviewUsesTheLaidOutPlotAndHonorsEarlyTouch |
 | P1 | Инерционная прокрутка через границу страницы и возврат к началу | SpectrogramNavigationTest.flickCoastsAcrossRawPageAndReverseStopsAtFirstRow |
 | P1 | Слежение за растущей записью только в конце | SpectrogramNavigationTest.liveScrollFollowsOnlyWhileLastRowIsVisible |
+| P0 | В активной записи при группировке ×10 сохранить видимое время и шаг при добавлении строки, переходе к концу и начале следующей группы | SpectrogramNavigationTest.wideLivePageKeepsItsGridThroughFollowAndPartialGroup |
 | P1 | Отмена поиска до получения результатов, повторный запуск и перегруппировка с сохранением среза | SpectrogramEndToEndTest.searchCancellationRetryAndEditingKeepCommittedOptionsAndSelection |
 | P1 | Редактирование интервала из полноэкранного сравнения и экспорт обеих кривых после поворота | SpectrogramEndToEndTest.fullScreenComparisonReopensPeriodEditorAndExportsUpdatedRange |
 | P1 | Независимый сдвиг четырёх границ, отмена перетаскивания и экспорт выделения | SpectrogramEndToEndTest.fourFileGripsMoveIndependentlyAndCancelledDragDoesNotAffectExport |
@@ -349,7 +350,7 @@ adb devices -l
 | P0 | Завершение поиска от прежней записи закрывает старое окно и сохраняет выделение в новой записи. | SpectrogramEventsTest.pendingSearchAfterArchiveReplacementClosesOnCompletionAndKeepsNewSession |
 | P1 | Повторное сравнение использует другое событие. После замены архива команда старого сравнения не меняет новый выбор. | SpectrogramEventsTest.repeatedComparisonUsesAnotherEventAndStaleCompareAfterReplacementClosesSearch |
 | P1 | После отключения экрана результат импорта TXT доставляется восстановленной Activity ровно один раз. Обе строки и метаданные сохранены в ASWF v8, исходный файл не изменён. | SpectrogramDeviceTest.deferredTxtConversionPublishesOnceOnRestoredScreen |
-| P1 | Отмена чтения при смене выделения не регистрирует ошибку. Команда из останавливаемого при повороте окна сравнения не меняет выбранный режим. | SpectrogramScreenTest.comparisonModeAndCancelledBandReadRespectActiveDisplay |
+| P1 | Команда из останавливаемого при повороте окна сравнения не меняет выбранный режим. | SpectrogramScreenTest.comparisonModeRespectsActiveDisplay |
 | P0 | Если имя занято после резервирования, импорт не меняет чужую запись и не регистрирует её для публикации. | SpectrogramPublicationRetryTest.conversionCollisionPreservesForeignBytesAndDropsReservation |
 | P0 | Если результат конвертации исчез до публикации, загрузчик завершает запрос один раз, снимает резерв имени и сохраняет исходный TXT. | SpectrogramPublicationRetryTest.missingConversionStageReleasesTheReservedName |
 | P0 | После замены выбранной записи папкой с тем же именем обновление оставляет только второй файл и его предпросмотр. Если обе записи стали папками, открыть их нельзя. | SpectrogramMetadataCacheTest.pickerDropsSelectedFileReplacedByDirectory |
@@ -395,3 +396,4 @@ adb devices -l
 | P1 | После отмены экспорта отложенный черновик не закрывает новый поиск событий. | SpectrogramEndToEndTest.searchReplacesPendingDraftAfterExportCancellation |
 | P1 | После отмены экспорта отложенный черновик не перекрывает новое полноэкранное сравнение. | SpectrogramEndToEndTest.fullComparisonReplacesPendingDraftAfterExportCancellation |
 | P1 | Во время увеличения из живой страницы вытеснена опорная строка. Отпускание пальцев сохраняет масштаб, данные хвоста и полную запись ASWF. | SpectrogramEndToEndTest.evictingPinchPivotFromLiveTailKeepsScaleAndRemainingRows |
+| P1 | Выделение сигнала при выбранном фоне сохраняет режим кривых и не открывает сравнение. Автоматическая подсказка полосы отсутствует. | SpectrogramScreenTest.selectingSignalKeepsTheComparisonModeWithoutOpeningAComparison |

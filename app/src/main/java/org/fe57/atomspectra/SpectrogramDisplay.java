@@ -155,38 +155,6 @@ final class SpectrogramDisplay {
         if (state.bgSelected) refresh.run();
     }
 
-    void describeBand(int first, int last) {
-        Snapshot page = plot.getSnapshot();
-        if (!state.bgSelected || !state.fgSelected || page.source == null) return;
-        Interval bg = interval(page, true), fg = interval(page, false);
-        if (detail != null) detail.cancel();
-        CancellationToken token = detail = new CancellationToken();
-        preview.worker.execute(() -> {
-            try {
-                SpectrogramRangeExporter.Sum signal = preview.sums.read(page.source,
-                        page.source.range(fg.first, fg.last), false, token, () -> {});
-                SpectrogramRangeExporter.Sum reference = preview.sums.read(page.source,
-                        page.source.range(bg.first, bg.last), true, token, () -> {});
-                if (!SpectrogramEventAnalysis.compatible(signal, reference) || last >= signal.counts.length) return;
-                SpectrogramBand band = new SpectrogramBand(false, first, last);
-                double a = band.rate(reference.counts, SpectrogramReader.seconds(reference.micros), reference.calibration);
-                double b = band.rate(signal.counts, SpectrogramReader.seconds(signal.micros), signal.calibration);
-                activity.runOnUiThread(() -> {
-                    if (token.isCancelled() || source != page.source || !state.fgSelected || !state.bgSelected) return;
-                    Interval current = interval(plot.getSnapshot(), false);
-                    Interval referenceRange = interval(plot.getSnapshot(), true);
-                    if (state.backgroundVisible && referenceRange.first == bg.first && referenceRange.last == bg.last
-                            && current.first == fg.first && current.last == fg.last)
-                        ToastHelper.showToastOnly(activity, str(R.string.event_rates,
-                                str(R.string.event_band, first, last), SpectrogramProbe.rate(a),
-                                SpectrogramProbe.rate(b), str(R.string.spg_cps)));
-                });
-            } catch (IOException e) {
-                if (!token.isCancelled()) AtomSpectraLog.error(activity, LogTag.SPECTROGRAM_ACT, "Band comparison failed", e);
-            }
-        });
-    }
-
     void gap(long first, long last) {
         SpectrogramArchive archive = source;
         if (detail != null) detail.cancel();

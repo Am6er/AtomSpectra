@@ -478,7 +478,6 @@ public class SpectrogramModelBoundaryTest {
         listener.onSliceChanged();
         listener.onRateSelection(11, 18);
         listener.onRateAxis(true);
-        listener.onBandSelection(2, 7);
         listener.onTimeAxisTap(10, 12);
         listener.onEnergyAxisTap();
         listener.onColorChanged();

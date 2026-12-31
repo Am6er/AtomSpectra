@@ -9,13 +9,17 @@ final class SpectrogramMemory {
     static final long MIB = 1L << 20;
     private static volatile int mode;
     private static volatile boolean pressure;
+    private static volatile long trimmedAt;
 
     static void configure(Context c) {
         SharedPreferences sp = PrefHelper.getASSharedPreferences(c);
         mode = Math.min(2, Math.max(0, sp.getInt(KEY, 0)));
     }
 
-    static void trim() { pressure = true; }
+    static void trim() {
+        trimmedAt = System.nanoTime();
+        pressure = true;
+    }
     static void reset() { pressure = false; }
 
     private static long free() {
@@ -36,6 +40,28 @@ final class SpectrogramMemory {
         // Two windows, renderer, live tail and transient SDK/bitmap allocations coexist.
         int cap = profile() == 2 ? 512 : profile() == 1 ? 1024 : 3072;
         return (int) Math.min(cap, available / (5 * 5504));
+    }
+
+    // History pages may outlive several appends. Only extend raw pages on a
+    // fast pan, with room for both the current page and its replacement.
+    static int historyRows(int visible, float rowsPerMs) {
+        return historyRows(visible, rowsPerMs, rows(), free());
+    }
+
+    static int historyRows(int visible, float rowsPerMs, int budget, long available) {
+        if (visible >= budget) return Math.max(1, budget);
+        int base = Math.min(budget, Math.max(256, visible * 2 + 128));
+        int ahead = Math.min(4096, Math.round(1000 * rowsPerMs));
+        int cap = budget >= 3072 ? (int) Math.min(4096,
+                Math.max(0, available - 12 * MIB) / (5 * 5504)) : budget;
+        return Math.max(1, Math.min(cap, base + ahead));
+    }
+
+    static void recoverIfPossible() {
+        // A foreground app can leave the temporary trim profile. Do not alter
+        // the user's configured ceiling, and use hysteresis around 32 MiB.
+        if (pressure && System.nanoTime() - trimmedAt >= 30_000_000_000L && free() >= 64 * MIB)
+            pressure = false;
     }
 
     static int window(int width, int height, int bin) {

@@ -26,7 +26,7 @@ import java.util.Locale;
 @SuppressLint({"DefaultLocale", "DrawAllocation"})
 public class AtomSpectraSpectrogramPreviewView extends View {
     private int backgroundColor = 0xFF44E044;
-    private float tapX = -1;
+    private float tapX = -1, tapY, barZero;
     private int probeChannel = -1;
     private String reading;
     private final Paint probe = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -39,9 +39,13 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         invalidate();
     }
 
+
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) clearPoint();
-        if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) tapX = event.getX();
+        if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
+            tapX = event.getX();
+            tapY = event.getY();
+        }
         return super.dispatchTouchEvent(event);
     }
 
@@ -59,6 +63,17 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         int start = firstChannel(count), stop = lastChannel(count, start);
         if (stop < start) return;
         int i = start + Math.round(fraction * (stop - start));
+        if (bars && tapX >= 0 && stop - start >= width) {
+            double[] signal = smooth ? filteredSignal : foreground;
+            double[] reference = smooth ? filteredBackground : background;
+            boolean signed = mode == SpectrogramComparison.Mode.DIFFERENCE && signal != null && reference != null;
+            if (signed && difference == null) difference = subtract(signal, reference);
+            double[] front = mode == SpectrogramComparison.Mode.BACKGROUND ? null : signed ? difference : signal;
+            double[] back = mode == SpectrogramComparison.Mode.OVERLAY || front == null ? reference : null;
+            int pixel = Math.max(0, Math.min(width - 1, (int) (tapX - left)));
+            int last = hideLast && count > 1 ? Math.min(count - 2, stop) : stop;
+            i = barChannel(front, back, start, last, stop - start, width, pixel, signed && tapY > barZero);
+        }
         if (i < 0 || i >= count || hideLast && count > 1 && i == count - 1) return;
         String value;
         if (foreground == null || mode == SpectrogramComparison.Mode.BACKGROUND) {
@@ -101,13 +116,22 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         zoomRight = zoomLeft + span;
     }
 
+    // A selected spectrum can have a different grid from the visible live tail.
+    // Transform both edges using the selected spectrum, once its exact size is known.
+    static int originalEdge(int edge, int count) {
+        int bins = Math.min(count, AtomSpectraSpectrogramData.CHANNEL_COUNT);
+        return bins == 0 ? 0 : (int) ((long) Math.min(bins, Math.max(0, edge)) * count / bins);
+    }
+
     private int firstChannel(int count) {
-        return interactive ? zoomStart(count) : Math.max(0, visibleStartChannel);
+        if (interactive) return zoomStart(count);
+        return heatmapRange ? originalEdge(visibleStartChannel, count) : Math.max(0, visibleStartChannel);
     }
 
     private int lastChannel(int count, int start) {
-        return interactive ? start + zoomWidth(count) - 1
-                : visibleEndChannel < 0 ? count - 1 : Math.min(count - 1, visibleEndChannel);
+        if (interactive) return start + zoomWidth(count) - 1;
+        if (visibleEndChannel < 0) return count - 1;
+        return heatmapRange ? originalEdge(visibleEndChannel + 1, count) - 1 : Math.min(count - 1, visibleEndChannel);
     }
 
     private void clearPoint() {
@@ -118,6 +142,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     }
 
     @Override protected void onDetachedFromWindow() {
+        highlightBand(-1, -1);
         clearPoint();
         super.onDetachedFromWindow();
     }
@@ -125,6 +150,8 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     private void drawPoint(Canvas canvas, int first, int span, int left, int top, int width, int bottom) {
         float fraction = span == 0 ? .5f : (probeChannel - first) / (float) span;
         float x = left + fraction * width;
+        if (bars && span >= width)
+            x = left + barPixel(probeChannel - first, width / (float) span, width) + .5f;
         probe.setColor(0xb0000000);
         probe.setStrokeWidth(dpToPx(3));
         canvas.drawLine(x, top, x, bottom, probe);
@@ -230,6 +257,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     private int[] channels;
     private String scale = AtomSpectraSpectrogramView.SCALE_LIN;
     private int visibleStartChannel = -1;
+    private boolean heatmapRange;
     private int visibleEndChannel = -1;
     private String status;
     private String updating;
@@ -408,7 +436,12 @@ public class AtomSpectraSpectrogramPreviewView extends View {
      * unbinned channel space. Pass -1, -1 to show the full range.
      */
     public void setVisibleChannelRange(int startChannel, int endChannel) {
-        if (visibleStartChannel == startChannel && visibleEndChannel == endChannel) return;
+        setVisibleChannelRange(startChannel, endChannel, false);
+    }
+
+    void setVisibleChannelRange(int startChannel, int endChannel, boolean heatmap) {
+        if (visibleStartChannel == startChannel && visibleEndChannel == endChannel && heatmapRange == heatmap) return;
+        heatmapRange = heatmap;
         clearPoint();
         this.visibleStartChannel = startChannel;
         this.visibleEndChannel = endChannel;
@@ -462,14 +495,18 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         int chSpan = endCh - startCh;
         // Keep the physical channel axis and zoom mapping unchanged.
         int lastDrawn = hideLast && channelCount > 1 ? Math.min(channelCount - 2, endCh) : endCh;
-        if (bandFirst >= 0 && bandLast >= startCh && bandFirst <= endCh) {
-            float scale = plotWidth / (float) (chSpan + 1);
-            float left = plotLeft + (Math.max(bandFirst, startCh) - startCh) * scale;
-            float right = plotLeft + (Math.min(bandLast, endCh) - startCh + 1) * scale;
-            canvas.save();
-            canvas.clipRect(left, plotTop, right, plotBottom);
-            canvas.drawColor(0x3868e0ea);
-            canvas.restore();
+        if (bandFirst >= 0 && bandLast >= bandFirst && lastDrawn >= startCh) {
+            int first = Math.max(startCh, sourceChannelIndex(bandFirst, true, channelCount));
+            int last = Math.min(lastDrawn, sourceChannelIndex(bandLast, false, channelCount));
+            if (first <= last) {
+                float step = chSpan == 0 ? plotWidth : plotWidth / (float) chSpan;
+                float left = chSpan == 0 ? plotLeft : Math.max(plotLeft, plotLeft + (first - startCh - .5f) * step);
+                float right = chSpan == 0 ? plotRight : Math.min(plotRight, plotLeft + (last - startCh + .5f) * step);
+                canvas.save();
+                canvas.clipRect(left, plotTop, right, plotBottom);
+                canvas.drawColor(0x3868e0ea);
+                canvas.restore();
+            }
         }
 
         double maxCpsValue = 0, negative = 0;
@@ -502,6 +539,7 @@ public class AtomSpectraSpectrogramPreviewView extends View {
         maxCpsValue = Math.ceil(maxCpsValue / yStep) * yStep;
         if (signed) negative = Math.max(maxCpsValue * .2, negative / verticalZoom);
         float zero = plotTop + (float)(plotHeight * maxCpsValue / (maxCpsValue + negative));
+        barZero = zero;
         for (int i = 0; i <= 2; i++) {
             float y = signed && i == 1 ? zero : plotTop + plotHeight * i / 2f;
             canvas.drawLine(plotLeft, y, plotRight, y, paintGrid);
@@ -570,6 +608,22 @@ public class AtomSpectraSpectrogramPreviewView extends View {
     // A reference alone can have a different length from the selected spectrum.
     private boolean energyAxis() {
         return energies != null && energies.length >= count();
+    }
+
+    // The selection reports inclusive original channel numbers. The plot can
+    // also be supplied a sparse channel grid, so resolve both ends separately.
+    private int sourceChannelIndex(int channel, boolean lower, int count) {
+        if (channels == null || channels.length < count) {
+            if (lower) return Math.max(0, Math.min(count, channel));
+            return Math.max(-1, Math.min(count - 1, channel));
+        }
+        int lo = 0, hi = count;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (channels[mid] < channel || !lower && channels[mid] == channel) lo = mid + 1;
+            else hi = mid;
+        }
+        return lower ? lo : lo - 1;
     }
 
     private String axisUnit() {
@@ -730,22 +784,67 @@ public class AtomSpectraSpectrogramPreviewView extends View {
 
     // A single draw call per trace. With more channels than pixels retain both
     // extrema in each column so a narrow peak or a negative residual stays visible.
+    private static int barPixel(int index, float step, int width) {
+        return Math.min(width - 1, Math.round(index * step));
+    }
+
+    // Probe the extremum actually drawn in a dense pixel. The readout still
+    // uses the original (unfiltered) rates at the selected source channel.
+    static int barChannel(double[] front, double[] back, int first, int last, int span,
+                          int width, int pixel, boolean negative) {
+        float step = width / (float) span;
+        int best = -1;
+        double height = -1;
+        for (int i = first + Math.max(0, (int) ((pixel - .5f) / step) - 1); i <= last; i++) {
+            int x = barPixel(i - first, step, width);
+            if (x > pixel) break;
+            if (x < pixel) continue;
+            double value = front != null && i < front.length ? front[i] : 0;
+            if (back != null && i < back.length) value = Math.max(value, back[i]);
+            double h = negative ? -value : value;
+            if (best < 0 || h > height) {
+                best = i;
+                height = h;
+            }
+        }
+        return best;
+    }
+
     private void drawBars(Canvas canvas, double[] values, int first, int last, int span,
                           int left, int top, int width, int height, double max, double minNonZero,
                           float zero, double negative) {
         int capacity = 4 * Math.min(last - first + 1, width);
         if (barLines.length < capacity) barLines = new float[capacity];
         float step = span == 0 ? width : width / (float) span;
+        if (step > 1) {
+            paintBars.setColor(paintLine.getColor());
+            paintBars.setStyle(Paint.Style.FILL);
+            // Android may antialias Paint() by default. Fractional adjacent
+            // rectangles then blend with the background at their shared edge.
+            paintBars.setAntiAlias(false);
+            for (int i = first; i <= last; i++) {
+                double value = values[i];
+                if (value == 0) continue;
+                int x1 = span == 0 ? left : Math.max(left, left + Math.round((i - first - .5f) * step));
+                int x2 = span == 0 ? left + width
+                        : Math.min(left + width, left + Math.round((i - first + .5f) * step));
+                float y = value < 0
+                        ? zero + (top + height - zero) * (float) scaledRatio(-value, negative, minNonZero)
+                        : zero - (zero - top) * (float) scaledRatio(value, max, minNonZero);
+                canvas.drawRect(x1, Math.min(zero, y), x2, Math.max(zero, y), paintBars);
+            }
+            return;
+        }
         int n = 0;
         for (int i = first; i <= last; ) {
-            int pixel = Math.min(width - 1, Math.round((i - first) * step));
-            float x = span == 0 ? width * .5f : step > 1 ? (i - first) * step : pixel + .5f;
+            int pixel = barPixel(i - first, step, width);
+            float x = pixel + .5f;
             double low = 0, high = 0;
             do {
                 low = Math.min(low, values[i]);
                 high = Math.max(high, values[i]);
                 i++;
-            } while (step <= 1 && i <= last && Math.min(width - 1, Math.round((i - first) * step)) == pixel);
+            } while (i <= last && barPixel(i - first, step, width) == pixel);
             if (low == 0 && high == 0) continue;
             barLines[n++] = left + x;
             barLines[n++] = zero - (zero - top) * (float) scaledRatio(high, max, minNonZero);
@@ -753,7 +852,8 @@ public class AtomSpectraSpectrogramPreviewView extends View {
             barLines[n++] = zero + (top + height - zero) * (float) scaledRatio(-low, negative, minNonZero);
         }
         paintBars.setColor(paintLine.getColor());
-        paintBars.setStrokeWidth(Math.max(1, step * .8f));
+        paintBars.setStyle(Paint.Style.STROKE);
+        paintBars.setStrokeWidth(1);
         canvas.drawLines(barLines, 0, n, paintBars);
     }
 
