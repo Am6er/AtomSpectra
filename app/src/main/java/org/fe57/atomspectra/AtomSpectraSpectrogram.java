@@ -36,7 +36,7 @@ import java.util.List;
 import java.util.Objects;
 
 public class AtomSpectraSpectrogram extends Activity implements GestureDetector.OnDoubleTapListener, GestureDetector.OnGestureListener {
-    private static boolean isActive = false;
+    private boolean isActive;
 
     // exporting state
     private static volatile boolean isExportingSpectrum = false;
@@ -50,7 +50,6 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
 
     private Menu optionsMenu;
     final SpectrogramDialogs dialogs = new SpectrogramDialogs();
-    private SpectrogramDialogs.State restoreForm;
     SpectrogramIntervals intervals;
     private SpectrogramColors colors;
     private SpectrogramColors.Draft restoreColors;
@@ -111,7 +110,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             });
             button.setOnLongClickListener(v -> { display.regionOptions(bg); return true; });
         }
-        findViewById(R.id.eventCurrent).setOnClickListener(v -> showSearch());
+        findViewById(R.id.eventCurrent).setOnClickListener(v -> openSearch());
         findViewById(R.id.eventPrevious).setOnClickListener(v -> moveEvent(-1));
         findViewById(R.id.eventNext).setOnClickListener(v -> moveEvent(1));
         findViewById(R.id.recordHint).setOnClickListener(v -> chooseRecordingInterval());
@@ -133,10 +132,26 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             if (navigator.deferTouch(event)) return true;
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 AtomSpectraSpectrogramView.SelectionBound hit = spgView.rowAt(event.getY());
-                repeatProbe = hit != null && spgView.rates().inspecting()
-                        && spgView.rates().matches(spgView.getSnapshot().globalRow(hit), spgView.probeColumnAt(event.getX(), hit));
-                spgView.rates().clearPoint();
                 ignoreTap = spgView.sliceTarget(event);
+                if (ignoreTap) {
+                    // The detector will not receive this DOWN to cancel a pending single tap.
+                    MotionEvent cancel = MotionEvent.obtain(event);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    try { gestureDetector.onTouchEvent(cancel); } finally { cancel.recycle(); }
+                    spgView.rates().clearPoint();
+                    return false;
+                }
+                probeDown = event.getDownTime();
+                probeRow = -1;
+                if (hit != null) {
+                    AtomSpectraSpectrogramData.Snapshot page = spgView.getSnapshot();
+                    probeArchive = new java.lang.ref.WeakReference<>(page.source);
+                    probeRow = page.globalRow(hit);
+                    probeColumn = spgView.probeColumnAt(event.getX(), hit);
+                }
+                repeatProbe = hit != null && spgView.rates().inspecting()
+                        && spgView.rates().matches(probeRow, probeColumn);
+                spgView.rates().clearPoint();
             }
             if (!ignoreTap) {
                 if (action == MotionEvent.ACTION_UP && !spgView.isTapRelease(event)) {
@@ -226,7 +241,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             findViewById(R.id.spgPreviewPanel).setVisibility(state.previewVisible ? View.VISIBLE : View.GONE);
             preview.setCurveColors(0xff70baff, 0xffffcc66);
             bindPreviewStyle(findViewById(R.id.spgPreviewActions), preview);
-            findViewById(R.id.spvExpand).setOnClickListener(v -> display.compare(null));
+            findViewById(R.id.spvExpand).setOnClickListener(v -> {
+                dialogs.pending = null;
+                display.compare(null);
+            });
             preview.setOnClickListener(v -> preview.inspectPoint());
             preview.setContentDescription(getString(R.string.spg_ui_preview));
             SpectrogramComparison modes = findViewById(R.id.spgComparison);
@@ -243,8 +261,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         }
         Object savedDialog = getLastNonConfigurationInstance();
         if (savedDialog instanceof SpectrogramDialogs.State) {
-            restoreForm = (SpectrogramDialogs.State) savedDialog;
-            savedDialog = restoreForm.underlying;
+            dialogs.pending = (SpectrogramDialogs.State) savedDialog;
+            savedDialog = dialogs.pending.underlying;
         }
         if (savedDialog instanceof SpectrogramColors.Draft)
             restoreColors = (SpectrogramColors.Draft) savedDialog;
@@ -277,6 +295,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
 
     @Override public Object onRetainNonConfigurationInstance() {
         if (loader != null) return loader;
+        if (dialogs.pending != null) return dialogs.pending;
         SpectrogramColors.Draft draft = colors.retain();
         if (draft != null) return draft;
         intervals.savePicker();
@@ -405,12 +424,20 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         AtomSpectraSpectrogramView.SelectionBound b=plot.rowAt(e.getY());
         AtomSpectraSpectrogramData.Snapshot snap=plot.getSnapshot();
         if(b==null || snap==null) return false;
-        if (!repeatProbe) showProbe(plot, b, plot.probeColumnAt(e.getX(), b));
+        int column = plot.probeColumnAt(e.getX(), b);
+        // GestureDetector waits for a possible double tap. A different page can
+        // take the same screen coordinates while that confirmation is pending.
+        if (probeDown == e.getDownTime() && (probeRow != snap.globalRow(b)
+                || probeArchive.get() != snap.source || probeColumn != column)) return false;
+        if (!repeatProbe) showProbe(plot, b, column);
         repeatProbe = false;
         return true;
     }
 
     private boolean repeatProbe;
+    private long probeDown = Long.MIN_VALUE, probeRow;
+    private int probeColumn;
+    private java.lang.ref.WeakReference<SpectrogramArchive> probeArchive = new java.lang.ref.WeakReference<>(null);
 
     private void showProbe(AtomSpectraSpectrogramView plot, AtomSpectraSpectrogramView.SelectionBound row, int column) {
         if (plot.holdingDifference()) return;
@@ -625,6 +652,11 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         return super.onOptionsItemSelected(item);
     }
 
+    // Retain the identity of the displayed part, without keeping the whole page in the dialog.
+    private Runnable closeAction(SpectrogramArchive source, SpectrogramArchive.Part tail) {
+        return () -> closeCompleted(source, tail);
+    }
+
     private void closeCompleted(SpectrogramArchive source, SpectrogramArchive.Part tail) {
         AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
@@ -672,11 +704,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
 
     private void confirmClear() {
         List<DialogHelper.StackedAction> actions = new ArrayList<>();
-        if (AtomSpectraSpectrogramData.instance.hasCompletedSegments()) {
-            SpectrogramArchive source = AtomSpectraSpectrogramData.instance.archive();
-            SpectrogramArchive.Part tail = source == null ? null : source.tail();
+        AtomSpectraSpectrogramData.Snapshot shown = renderedSnapshot();
+        if (AtomSpectraSpectrogramData.instance.canCloseCompleted(shown)) {
             actions.add(new DialogHelper.StackedAction(getString(R.string.close_completed),
-                    () -> closeCompleted(source, tail)));
+                    closeAction(shown.source, shown.tail)));
         }
         actions.add(new DialogHelper.StackedAction(getString(R.string.spectrogram_clear_restart_button), () -> {
             SpectrogramUIViewState.instance.clearSelection();
@@ -878,6 +909,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 updateMapMenu();
             } else if (Constants.ACTION.ACTION_SPECTROGRAM_EXPORT_STATE_CHANGED.equals(action)) {
                 updateControlPanel();
+                restorePendingForm();
             }
         }
 
@@ -921,13 +953,16 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 if (!isDestroyed() && !isFinishing()) colors.colorOptions(draft);
             });
         }
-        if (restoreForm != null) {
-            SpectrogramDialogs.State form = restoreForm;
-            restoreForm = null;
-            findViewById(R.id.viewSpectrogram).post(() -> {
-                if (!isDestroyed() && !isFinishing()) form.restore(this);
-            });
-        }
+        if (dialogs.pending != null) findViewById(R.id.viewSpectrogram).post(this::restorePendingForm);
+    }
+
+    private void restorePendingForm() {
+        // Another viewer may be saving while this one is recreated. Keep the draft
+        // through further rotations until the progress dialog releases the screen.
+        if (dialogs.pending == null || isDestroyed() || isFinishing() || !isActive || isExportingSpectrum) return;
+        SpectrogramDialogs.State form = dialogs.pending;
+        dialogs.pending = null;
+        form.restore(this);
     }
 
     @Override
@@ -967,7 +1002,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         navigator.close();
         super.onDestroy();
         unregisterReceiver(mDataUpdateReceiver);
-        dismissSpectrumExportingDialog();
+        if (spectrumExportingDialog != null && spectrumExportingDialog.getOwnerActivity() == this)
+            dismissSpectrumExportingDialog();
     }
 
     private void chooseRecordingInterval() {
@@ -1028,6 +1064,11 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         current.setContentDescription(getString(R.string.spg_event_description, label, band, getString(R.string.search_return)));
     }
 
+    private void openSearch() {
+        dialogs.pending = null;
+        showSearch();
+    }
+
     private void showSearch() {
         SpectrogramArchive archive = AtomSpectraSpectrogramData.instance.archive();
         if (archive == null || archive.total == 0) return;
@@ -1045,7 +1086,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         updateTitle(root);
         root.findViewById(R.id.spgTitle).setOnClickListener(v -> showInfo());
         root.findViewById(R.id.spgOpen).setOnClickListener(v -> { dismiss.run(); openPicker(); });
-        root.findViewById(R.id.spgSearch).setOnClickListener(v -> { dismiss.run(); showSearch(); });
+        root.findViewById(R.id.spgSearch).setOnClickListener(v -> { dismiss.run(); openSearch(); });
         root.findViewById(R.id.spgMore).setOnClickListener(v -> { dismiss.run(); showControls(); });
     }
 
@@ -1100,7 +1141,7 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         boolean available = archive != null && archive.total > 0;
         SpectrogramMenu menu = new SpectrogramMenu(this);
         menu.action(R.drawable.ic_smenu_folder, R.string.water_open, null, this::openPicker);
-        menu.row(R.drawable.ic_smenu_search, R.string.smenu_search, null, null, available, this::showSearch);
+        menu.row(R.drawable.ic_smenu_search, R.string.smenu_search, null, null, available, this::openSearch);
         String time = available ? SpectrogramIntervals.format(plot.sliceTime(navigator.visibleFirst(), true),
                 plot.sliceTime(navigator.visibleLast(), false)) : null;
         menu.row(R.drawable.ic_smenu_time, R.string.water_time, time, null, available, this::viewTime);
@@ -1145,9 +1186,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         if (AtomSpectraService.isSpectrogramRecordingActive() || SpectrogramRecorder.hasPendingWork()) {
             menu.action(R.drawable.ic_smenu_trash, R.string.spectrogram_clear, null, this::clearSpectrogram);
         }
-        if (archive != null && AtomSpectraSpectrogramData.instance.hasCompletedSegments()) {
-            SpectrogramArchive.Part tail = archive.tail();
-            menu.action(R.drawable.ic_smenu_close, R.string.close_completed, null, () -> closeCompleted(archive, tail));
+        AtomSpectraSpectrogramData.Snapshot shown = plot.getSnapshot();
+        if (AtomSpectraSpectrogramData.instance.canCloseCompleted(shown)) {
+            menu.action(R.drawable.ic_smenu_close, R.string.close_completed, null,
+                    closeAction(shown.source, shown.tail));
         }
         menu.action(R.drawable.ic_smenu_trash, R.string.smenu_close, null, this::confirmCloseRecording);
         menu.show();
@@ -1712,31 +1754,33 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                     }
                 } finally {
                     SpectrogramStorage.endExport();
-                    isExportingSpectrum = false;
-                    mainHandler.post(() -> dismissSpectrumExportingDialog());
-                    appContext.sendBroadcast(exportStateChanged);
+                    mainHandler.post(() -> {
+                        isExportingSpectrum = false;
+                        dismissSpectrumExportingDialog();
+                        appContext.sendBroadcast(exportStateChanged);
+                    });
                 }
             }, "Spectrogram-Export").start();
         });
         names.show();
         dialogs.track(names, a -> {
-            if (!isExportingSpectrum && Objects.equals(recording, AtomSpectraSpectrogramData.instance.getRecordingId()))
+            if (Objects.equals(recording, AtomSpectraSpectrogramData.instance.getRecordingId()))
                 a.showSpectrumExportNameDialog(snapshot, foreground, baseline, mode, compatible);
         }, fileName, saveBackground);
     }
 
     private void showSpectrumExportingDialog() {
+        // A queued click on a dismissed dialog belongs to the export that created it.
+        CancellationToken token = exportSpectrumCancellationToken;
         final AlertDialog.Builder alert = new AlertDialog.Builder(this)
                 .setTitle(R.string.spectrogram_spectrum_exporting_dialog_title)
                 .setMessage(getString(R.string.spectrogram_spectrum_exporting_dialog_default_message))
-                .setPositiveButton(getString(R.string.dialog_cancel_button), (dialog, whichButton) -> {
-                    if (exportSpectrumCancellationToken != null) {
-                        exportSpectrumCancellationToken.cancel();
-                    }
-                })
+                .setPositiveButton(getString(R.string.dialog_cancel_button), (dialog, whichButton) -> token.cancel())
                 .setCancelable(false);
 
-        spectrumExportingDialog = alert.show();
+        spectrumExportingDialog = alert.create();
+        spectrumExportingDialog.setOwnerActivity(this);
+        spectrumExportingDialog.show();
     }
 
     private void dismissSpectrumExportingDialog() {
@@ -1747,9 +1791,16 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
     }
 
     private void checkSpectrumIsExporting() {
-        if (isActive && isExportingSpectrum && spectrumExportingDialog == null) {
-            showSpectrumExportingDialog();
-        }
+        // A second viewer can resume before the first one stops or is destroyed.
+        if (!isExportingSpectrum) return;
+        if (spectrumExportingDialog != null && spectrumExportingDialog.getOwnerActivity() == this) return;
+        dismissSpectrumExportingDialog();
+        showSpectrumExportingDialog();
+    }
+
+    private static boolean exportDialogActive() {
+        return spectrumExportingDialog != null
+                && ((AtomSpectraSpectrogram) spectrumExportingDialog.getOwnerActivity()).isActive;
     }
 
     private AtomSpectraSpectrogramData.Snapshot renderedSnapshot() {
@@ -1761,10 +1812,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                                  String name, CancellationToken token) throws java.io.IOException {
         Spectrum spectrum = SpectrogramRangeExporter.read(this, ranges, name, token,
                 progress -> runOnUiThread(() -> {
-                    if (isActive && spectrumExportingDialog != null) spectrumExportingDialog.setMessage(progress);
+                    if (exportDialogActive()) spectrumExportingDialog.setMessage(progress);
                 }));
         runOnUiThread(() -> {
-            if (isActive && spectrumExportingDialog != null)
+            if (exportDialogActive())
                 spectrumExportingDialog.setMessage(getString(
                         R.string.spectrogram_spectrum_export_progress_saving_spectrum, name));
         });

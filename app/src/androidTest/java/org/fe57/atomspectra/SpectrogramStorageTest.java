@@ -37,6 +37,59 @@ public class SpectrogramStorageTest {
             if (name.contains(id)) assertTrue(origins.edit().remove(name).commit());
     }
 
+    @Test public void concurrentFirstConversionsShareOneDirectoryAndDistinctStagingNames() throws Exception {
+        // Initialize the process-wide catalog with the actual application directories.
+        SpectrogramStorage.conversionStage(app);
+        File root = new File(app.getCacheDir(), id);
+        assertTrue(root.mkdir());
+        final int writers = 6;
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(writers);
+        try {
+            for (int round = 0; round < 4; round++) {
+                File base = new File(root, "first-" + round);
+                assertTrue(base.mkdir());
+                File directory = new File(base, "spectrograms");
+                java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(writers);
+                java.util.List<java.util.concurrent.Future<File>> names = new java.util.ArrayList<>();
+                for (int i = 0; i < writers; i++) {
+                    names.add(pool.submit(() -> {
+                        Context context = new android.content.ContextWrapper(app) {
+                            @Override public File getFilesDir() {
+                                try {
+                                    start.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                                } catch (Exception e) {
+                                    throw new AssertionError(e);
+                                }
+                                return base;
+                            }
+                        };
+                        return SpectrogramStorage.conversionStage(context);
+                    }));
+                }
+                java.util.Set<File> unique = new java.util.HashSet<>();
+                for (java.util.concurrent.Future<File> name : names) {
+                    File file = name.get(10, java.util.concurrent.TimeUnit.SECONDS);
+                    assertEquals(directory, file.getParentFile());
+                    assertTrue(file.getName().endsWith(".aswf.converting"));
+                    assertTrue(unique.add(file));
+                    assertFalse(file.exists());
+                }
+                assertTrue(directory.isDirectory());
+                assertTrue(directory.delete());
+                assertTrue(base.delete());
+            }
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS));
+            File[] leftovers = root.listFiles();
+            if (leftovers != null) for (File base : leftovers) {
+                new File(base, "spectrograms").delete();
+                base.delete();
+            }
+            assertTrue(root.delete());
+        }
+    }
+
     private java.util.Set<String> ownReservations() {
         java.util.Set<String> names = new java.util.HashSet<>();
         for (String name : app.getSharedPreferences("aswf-native", 0).getAll().keySet())
@@ -236,7 +289,7 @@ public class SpectrogramStorageTest {
             assertEquals(raw, SpectrogramStorage.displayName(app, uri));
             assertEquals(Arrays.asList(base, title + stamp + " (2).aswf"),
                     SpectrogramStorage.preview(app, Arrays.asList(uri, uri), Arrays.asList(raw, raw)));
-            File converted = SpectrogramStorage.newConversion(app, uri, raw, txt);
+            File converted = SpectrogramStorage.newConversion(app, uri, raw, txt, txt);
             assertEquals(base, converted.getName());
             assertFalse(SpectrogramStorage.nativeRecording(app, base));
             File recording = SpectrogramStorage.newRecording(app, title,
@@ -793,7 +846,7 @@ public class SpectrogramStorageTest {
             assertEquals(Arrays.asList("Other.aswf", output), SpectrogramStorage.preview(app,
                     Arrays.asList(Uri.fromFile(new File(app.getCacheDir(), "Other.aswf")), uri),
                     Arrays.asList("Other.aswf", raw)));
-            File target = SpectrogramStorage.newConversion(app, uri, raw, file);
+            File target = SpectrogramStorage.newConversion(app, uri, raw, file, file);
             try {
                 assertEquals(output, target.getName());
                 assertFalse(SpectrogramStorage.nativeRecording(app, output));
@@ -1796,9 +1849,29 @@ public class SpectrogramStorageTest {
             assertTrue(saved.getBoolean(legacyName, false));
 
             synchronized (SpectrogramStorage.class) {
+                // The user may restore access between cold starts. Failed directory
+                // listings must not be interpreted as proof that any file is absent.
+                String reserved = "unlisted-" + id + ".aswf";
+                assertTrue(origins.edit().putBoolean(reserved, true).commit());
+                try {
+                    android.system.Os.chmod(imports.getPath(), 0300);
+                    android.system.Os.chmod(recordings.getPath(), 0300);
+                    assertNull(imports.listFiles());
+                    assertNull(recordings.listFiles());
+                    initialized.setBoolean(null, false);
+                    assertTrue(SpectrogramStorage.interrupted(isolated).isEmpty());
+                    assertTrue(origins.contains(reserved));
+                    assertEquals(7L, pending.getLong(pendingName, 0));
+                    assertTrue(staleCopy.isFile());
+                    assertTrue(stage.isFile());
+                } finally {
+                    android.system.Os.chmod(imports.getPath(), 0700);
+                    android.system.Os.chmod(recordings.getPath(), 0700);
+                }
                 initialized.setBoolean(null, false);
                 assertFalse(initialized.getBoolean(null));
                 java.util.List<File> interrupted = SpectrogramStorage.interrupted(isolated);
+                assertFalse(origins.contains(reserved));
                 assertEquals(1, interrupted.size());
                 assertEquals(nativeFile, interrupted.get(0));
             }
@@ -2320,6 +2393,151 @@ public class SpectrogramStorageTest {
                     (java.util.concurrent.ExecutorService) pickerField(picker, name);
             if (!pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS))
                 fail("Picker worker pool must stop: " + name);
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 26)
+    @Test public void unlistableFolderCannotOverwriteAnExistingRecording() throws Exception {
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        File dir = sandbox.getRoot();
+        File existing = new File(dir, "occupied.aswf");
+        byte[] before = {8, 1, 2, 3};
+        try {
+            try (FileOutputStream stream = new FileOutputStream(existing)) { stream.write(before); }
+            assertNull(SpectrogramStorage.directRecording(app, existing.getPath(), "detector", 1, false));
+            android.system.Os.chmod(dir.getPath(), 0500);
+            assertFalse(dir.canWrite());
+            assertNull(SpectrogramStorage.directRecording(app, dir.getPath(), "detector", 1, false));
+
+            // Search and write are allowed but listing is not. The exclusive create is authoritative.
+            android.system.Os.chmod(dir.getPath(), 0300);
+            assertNull(dir.list());
+            assertTrue(dir.canWrite());
+            IOException conflict = assertThrows(IOException.class, () ->
+                    SpectrogramStorage.createTarget(app, dir.getPath(), existing.getName()));
+            assertEquals("File already exists", conflict.getMessage());
+            assertEquals(before.length, existing.length());
+            Uri created = SpectrogramStorage.createTarget(app, dir.getPath(), "fresh.aswf");
+            assertEquals(Uri.fromFile(new File(dir, "fresh.aswf")), created);
+            try (RandomAccessFile saved = new RandomAccessFile(existing, "r")) {
+                assertEquals(before.length, saved.length());
+                byte[] after = new byte[before.length];
+                saved.readFully(after);
+                assertArrayEquals(before, after);
+            }
+        } finally {
+            android.system.Os.chmod(dir.getPath(), 0700);
+            sandbox.delete();
+        }
+    }
+
+    @Test public void emptyImportAndNonImportNamesKeepSeparateOwnership() throws Exception {
+        File original = File.createTempFile("empty-", ".txt", app.getCacheDir());
+        File copy = null;
+        File other = null;
+        try {
+            copy = SpectrogramStorage.copy(app, Uri.fromFile(original), new CancellationToken(),
+                    size -> fail("No bytes were copied"));
+            assertTrue(copy.isFile());
+            assertEquals(0, copy.length());
+            assertNotEquals(original, copy);
+            other = File.createTempFile("view-", ".aswf", copy.getParentFile());
+            SpectrogramStorage.release(other);
+            assertTrue(other.isFile());
+            SpectrogramStorage.release(copy);
+            assertFalse(copy.exists());
+            assertTrue(original.isFile());
+            assertEquals(0, original.length());
+        } finally {
+            if (other != null && other.exists()) assertTrue(other.delete());
+            if (copy != null && copy.exists()) assertTrue(copy.delete());
+            assertTrue(original.delete());
+        }
+    }
+
+    @Test public void interruptedFiltersUnsafeQueueEntriesAndWrongTypedValueStillPublishesVerifiedCopy() throws Exception {
+        File valid = part();
+        byte[] validBytes = java.nio.file.Files.readAllBytes(valid.toPath());
+        java.lang.reflect.Field finishingField = SpectrogramStorage.class.getDeclaredField("finishing");
+        finishingField.setAccessible(true);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir()); sandbox.create();
+        String prefix = "interrupted-filter-" + id + "-";
+        File finishingFile = new File(sandbox.getRoot(), "spectrograms/Spectrogram-" + id + "-finishing.aswf");
+        try {
+            Context isolated = new android.content.ContextWrapper(app) {
+                @Override public File getFilesDir() { return sandbox.getRoot(); }
+                @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+                    return app.getSharedPreferences(prefix + name, mode);
+                }
+            };
+            File recordings = sandbox.newFolder("spectrograms");
+            android.content.SharedPreferences pending = isolated.getSharedPreferences("pending-aswf", 0);
+            android.content.SharedPreferences catalog = isolated.getSharedPreferences("aswf-series", 0);
+            byte[] bytes = ("interrupted-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            File regular = new File(recordings, "Spectrogram-" + id + "-regular.aswf");
+            File missing = new File(recordings, "Spectrogram-" + id + "-missing.aswf");
+            File conflict = new File(recordings, "Spectrogram-" + id + "-conflict.aswf");
+            File wrongType = new File(recordings, "Spectrogram-" + id + "-typed.aswf");
+            for (File file : new File[]{regular, finishingFile, conflict}) writeAndReadBack(file, bytes);
+            writeAndReadBack(wrongType, validBytes);
+            File outside = new File(sandbox.getRoot(), "outside-" + id + ".aswf");
+            writeAndReadBack(outside, bytes);
+            assertTrue(pending.edit().putLong(regular.getName(), -2L).putLong(missing.getName(), -2L)
+                    .putLong(finishingFile.getName(), -2L).putLong(conflict.getName(), -2L)
+                    .putString(wrongType.getName(), "not-a-number").putLong("../" + outside.getName(), -2L).commit());
+            assertTrue(catalog.edit().putString("pending-recovery/" + conflict.getName(), "occupied").commit());
+            synchronized (SpectrogramStorage.class) { ((java.util.Set) finishingField.get(null)).add(finishingFile); }
+            java.util.Set<File> expected = new java.util.HashSet<>(Arrays.asList(regular));
+            assertEquals(expected, new java.util.HashSet<>(SpectrogramStorage.interrupted(isolated)));
+            writeAndReadBack(missing, bytes);
+            expected.add(missing);
+            assertEquals(expected, new java.util.HashSet<>(SpectrogramStorage.interrupted(isolated)));
+            synchronized (SpectrogramStorage.class) { ((java.util.Set) finishingField.get(null)).remove(finishingFile); }
+            expected.add(finishingFile);
+            assertEquals(expected, new java.util.HashSet<>(SpectrogramStorage.interrupted(isolated)));
+            assertTrue(catalog.edit().remove("pending-recovery/" + conflict.getName()).commit());
+            expected.add(conflict);
+            assertEquals(expected, new java.util.HashSet<>(SpectrogramStorage.interrupted(isolated)));
+            assertEquals(-2L, pending.getLong("../" + outside.getName(), 0));
+            File destination = new File(sandbox.getRoot(), "typed-destination-" + id + ".aswf");
+            writeAndReadBack(destination, validBytes);
+            SpectrogramStorage.bind(isolated, wrongType, Uri.fromFile(destination));
+            Thread caller = Thread.currentThread();
+            java.util.concurrent.atomic.AtomicBoolean corrupted = new java.util.concurrent.atomic.AtomicBoolean();
+            Context damagedQueue = new android.content.ContextWrapper(isolated) {
+                @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+                    android.content.SharedPreferences prefs = super.getSharedPreferences(name, mode);
+                    if ("pending-aswf".equals(name) && Thread.currentThread() != caller
+                            && corrupted.compareAndSet(false, true)) {
+                        // Lose the row count after registration but before the publisher reads its queue entry.
+                        assertEquals(1L, prefs.getLong(wrongType.getName(), -1));
+                        assertTrue(prefs.edit().putString(wrongType.getName(), "lost-count").commit());
+                    }
+                    return prefs;
+                }
+            };
+            SpectrogramStorage.publishLater(damagedQueue, wrongType, 1L);
+            long deadline = android.os.SystemClock.elapsedRealtime() + 10000;
+            for (;;) {
+                synchronized (SpectrogramStorage.class) {
+                    if (!((java.util.Set<?>) finishingField.get(null)).contains(wrongType)) break;
+                }
+                assertTrue("publisher is still running", android.os.SystemClock.elapsedRealtime() < deadline);
+                android.os.SystemClock.sleep(10);
+            }
+            assertTrue(corrupted.get());
+            String proof = isolated.getSharedPreferences("published-aswf", 0).getString(wrongType.getName(), null);
+            assertNotNull(proof);
+            assertEquals(Uri.fromFile(destination).toString(), new JSONObject(proof).getString("uri"));
+            assertFalse(pending.contains(wrongType.getName()));
+            assertEquals(-2L, pending.getLong(regular.getName(), 0)); assertEquals(-2L, pending.getLong(conflict.getName(), 0));
+            for (File kept : new File[]{regular, missing, finishingFile, conflict, wrongType, outside, destination})
+                assertArrayEquals(kept == wrongType || kept == destination ? validBytes : bytes, java.nio.file.Files.readAllBytes(kept.toPath()));
+        } finally {
+            synchronized (SpectrogramStorage.class) { ((java.util.Set) finishingField.get(null)).remove(finishingFile); }
+            sandbox.delete();
+            discardIsolatedPreferences(prefix);
         }
     }
 }

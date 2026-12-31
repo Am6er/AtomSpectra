@@ -77,6 +77,10 @@ public class SpectrogramDirectTest {
         final AtomicReference<Exception> error = new AtomicReference<>();
         final SpectrogramRecorder recorder;
         Session() { this(app); }
+        Session(SpectrogramRecorder.RowWrite write) {
+            recorder = new SpectrogramRecorder(app, this, file -> Long.MAX_VALUE, write);
+            recorders.add(recorder);
+        }
         Session(Context context) {
             recorder = new SpectrogramRecorder(context, this);
             recorders.add(recorder);
@@ -108,6 +112,112 @@ public class SpectrogramDirectTest {
             assertTrue(done.await(15, TimeUnit.SECONDS));
         }
     }
+
+    @Test public void truncatedDirectRowCannotBePublishedOrRemoveRecoveryMarker() throws Exception {
+        workingFolder(false);
+        for (long keep : new long[]{0, 1}) {
+            Session session = new Session((writer, row) -> {
+                writer.write(row);
+                // Simulate an external truncate in the interval before the length is sampled.
+                File file = data.archive().tail().file;
+                try (java.io.RandomAccessFile external = new java.io.RandomAccessFile(file, "rw")) {
+                    if (external.length() <= keep) throw new IOException("Missing test row");
+                    external.setLength(keep);
+                }
+            });
+            session.send(10, 0, START);
+            session.expect("opened");
+            File file = data.archive().tail().file;
+            assertEquals(file, SpectrogramDirect.active(Uri.fromFile(file)).file);
+            session.send(15, 5, START + 5000);
+            session.stop();
+            assertEquals("Closing must not append a trailer after truncation", keep, file.length());
+            session.expect("closed");
+            session.expect("failed");
+            assertTrue(session.error.get() instanceof IOException);
+            assertEquals("ASWF length changed", session.error.get().getMessage());
+            assertTrue(session.events.isEmpty());
+            assertTrue(SpectrogramDirect.interrupted(app, file));
+            assertNull(SpectrogramDirect.active(Uri.fromFile(file)));
+            assertEquals(0, data.takeSnapshot().rowCount());
+            data.clear();
+        }
+    }
+
+    @Test public void lostHeaderCannotPassTheInitialLengthCheck() throws Exception {
+        workingFolder(false);
+        SpectrogramDirect direct = SpectrogramDirect.create(app, folder.getAbsolutePath(), title + "-header.aswf");
+        File file = direct.file;
+        try (SpectrogramDirect held = direct) {
+            held.output.write(new byte[]{1, 2, 3});
+            try (java.io.RandomAccessFile external = new java.io.RandomAccessFile(file, "rw")) {
+                external.setLength(0);
+                assertThrows(IOException.class, held::wrote);
+                assertThrows(IOException.class, held::checkUnchanged);
+            }
+        }
+        assertEquals(0, file.length());
+        assertTrue(SpectrogramDirect.interrupted(app, file));
+    }
+
+    @Test public void unreadableDirectJournalReportsCloseFailureWithoutLosingCompletedRow() throws Exception {
+        workingFolder(false);
+        java.util.concurrent.atomic.AtomicBoolean refuse = new java.util.concurrent.atomic.AtomicBoolean();
+        IllegalStateException unavailable = new IllegalStateException("Cannot read direct recording journal");
+        AtomicReference<Throwable> escaped = new AtomicReference<>();
+        Context context = new android.app.Application() {
+            { attachBaseContext(app); }
+            @Override public Context getApplicationContext() { return this; }
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                if ("aswf-direct".equals(name) && refuse.compareAndSet(true, false)) {
+                    Thread.currentThread().setUncaughtExceptionHandler((thread, error) -> escaped.set(error));
+                    throw unavailable;
+                }
+                return super.getSharedPreferences(name, mode);
+            }
+        };
+        Session session = new Session(context);
+        File file = session.start();
+        assertEquals(folder.getCanonicalFile(), file.getParentFile().getCanonicalFile());
+        refuse.set(true);
+        session.stop();
+        assertFalse("Journal was never accessed", refuse.get());
+        assertSame("Recorder must notify its listener of the storage failure", unavailable, session.error.get());
+        assertEquals(0, unavailable.getSuppressed().length);
+        assertNull(escaped.get());
+        session.expect("closed");
+        session.expect("failed");
+        assertTrue(session.events.isEmpty());
+        assertTrue(SpectrogramDirect.interrupted(app, file));
+        assertNull(SpectrogramDirect.active(Uri.fromFile(file)));
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+            assertTrue(reader.isComplete());
+            assertEquals(1, reader.rowCount());
+            assertArrayEquals(new long[]{5, 0, 0, 0}, reader.readRow(0).counts);
+        }
+        SpectrogramDirect.finished(app, file);
+        assertFalse(SpectrogramDirect.interrupted(app, file));
+
+        data.clear();
+        Session invalid = new Session(context);
+        File prefix = invalid.start();
+        refuse.set(true);
+        invalid.send(-1, 10, START + 10000);
+        invalid.stop();
+        invalid.expect("closed");
+        invalid.expect("failed");
+        assertTrue(invalid.events.isEmpty());
+        assertEquals("Negative device count", invalid.error.get().getMessage());
+        assertArrayEquals(new Throwable[]{unavailable}, invalid.error.get().getSuppressed());
+        assertNull(escaped.get());
+        assertTrue(SpectrogramDirect.interrupted(app, prefix));
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(prefix.getPath())) {
+            assertTrue(reader.isComplete());
+            assertEquals(1, reader.rowCount());
+        }
+        SpectrogramDirect.finished(app, prefix);
+    }
+
 
     @Test public void absolutePathRecordsDirectlyAndResumesSameFile() throws Exception {
         exerciseDirect(false);

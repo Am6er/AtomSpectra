@@ -350,6 +350,7 @@ final class SpectrogramRecorder {
             if (base != null && latest != null) {
                 boolean changedDevice = !java.util.Objects.equals(frame.source, detector);
                 closeFile();
+                if (failed) return; // A queued resume must not reopen a failed generation.
                 if (changedDevice) seriesId = null;
                 gapBefore = true;
                 ToastHelper.showToastOnly(context, context.getString(R.string.spg_resume_gap));
@@ -608,6 +609,12 @@ final class SpectrogramRecorder {
 
     private void closeFile() { closeFile(!failed, null); }
 
+    private static Exception recordFailure(Exception primary, Exception failure) {
+        if (primary == null) return failure;
+        if (primary != failure) primary.addSuppressed(failure);
+        return primary;
+    }
+
     private void closeFile(boolean flush, Exception problem) {
         if (writer == null && base == null && problem == null) return;
         if (flush && base != null && latest != null && continuous(base, latest.spectrum)) {
@@ -619,8 +626,7 @@ final class SpectrogramRecorder {
                 try {
                     append(latest);
                 } catch (Exception e) {
-                    if (problem == null) problem = e;
-                    else problem.addSuppressed(e);
+                    problem = recordFailure(problem, e);
                 }
             }
         }
@@ -637,16 +643,22 @@ final class SpectrogramRecorder {
                 }
             } catch (Exception e) {
                 complete = false;
-                if (problem == null) problem = e;
-                else problem.addSuppressed(e);
+                problem = recordFailure(problem, e);
             }
             if (complete) {
                 // On an unchanged resume, base carries the reconnect time, not the last row time.
                 if (sequence > confirmedRows && base != null) listener.confirmed(base.getSpectrumDate());
-                if (direct == null) SpectrogramStorage.publishLater(context, file, sequence, publication);
-                else completedDirect = true;
-            } else {
-                if (direct == null) SpectrogramStorage.retainInterrupted(context, file, publication);
+            }
+            if (direct == null) {
+                try {
+                    if (complete) SpectrogramStorage.publishLater(context, file, sequence, publication);
+                    else SpectrogramStorage.retainInterrupted(context, file, publication);
+                } catch (RuntimeException error) {
+                    // Startup can rediscover the private recording. Always finish this generation.
+                    problem = recordFailure(problem, error);
+                }
+            } else completedDirect = complete;
+            if (!complete) {
                 AtomSpectraSpectrogramData.instance.interrupted(file);
                 seriesId = null;
             }
@@ -655,10 +667,9 @@ final class SpectrogramRecorder {
             try {
                 direct.close();
                 if (completedDirect) SpectrogramDirect.finished(context, file);
-            }
-            catch (IOException e) {
-                if (problem == null) problem = e;
-                else problem.addSuppressed(e);
+            } catch (IOException | RuntimeException e) {
+                // Storage can reject access to the direct recording journal itself.
+                problem = recordFailure(problem, e);
             }
             direct = null;
         }

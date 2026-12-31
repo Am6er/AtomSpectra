@@ -369,6 +369,7 @@ public class SpectrogramSessionTest {
     }
 
     @Test public void repeatedUsbRecoveryKeepsSingleDirectRecording() throws Exception {
+        SpectrogramTestRecordings.awaitBeforeChangingDirectory();
         android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
         String key = Constants.CONFIG.CONF_DIRECTORY_SELECTED;
         String previousFolder = prefs.getString(key, null);
@@ -628,6 +629,275 @@ public class SpectrogramSessionTest {
         assertFalse(AtomSpectraService.isConnectDecisionPending());
         assertFalse(AtomSpectraService.isRecording());
         assertEquals(0, stops);
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void activeSeriesCanOnlyLeaveTheViewerAndCannotOpenThePicker() throws Exception {
+        android.app.Instrumentation test = InstrumentationRegistry.getInstrumentation();
+        SpectrogramArchive source = splitRecording();
+        File tail = source.tail().file;
+        long count = source.total;
+        Field picker = AtomSpectraSpectrogram.class.getDeclaredField("picker");
+        picker.setAccessible(true);
+        try {
+            for (boolean recording : new boolean[]{true, false}) {
+                // Acquisition and file recording finish at different times on the service thread.
+                set("is_recording", recording);
+                set("spgRecordingActive", !recording);
+                try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                             androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                    screen.onActivity(a -> {
+                        assertTrue(a.findViewById(R.id.spgOpen).performClick());
+                        try { assertNull(picker.get(a)); }
+                        catch (IllegalAccessException e) { throw new AssertionError(e); }
+                        assertFalse(a.isFinishing());
+                        assertTrue(a.findViewById(R.id.spgMore).performClick());
+                    });
+                    test.waitForIdleSync();
+                    screen.onActivity(a -> {
+                        assertTrue(clickShownText(a.getString(R.string.smenu_close)));
+                        assertTrue(a.isFinishing());
+                        assertNull(findShownText(a.getString(R.string.smenu_close_question)));
+                    });
+                }
+                assertSame(source, AtomSpectraSpectrogramData.instance.archive());
+                assertEquals(count, source.total);
+                assertEquals(tail, source.tail().file);
+                assertTrue(tail.isFile());
+            }
+        } finally {
+            set("is_recording", true);
+            set("spgRecordingActive", true);
+            finishFrames();
+            SpectrogramUIViewState.instance.onNewRecording("");
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void recordingBetweenClosePromptAndConfirmationPreservesTheCurrentFile() throws Exception {
+        android.app.Instrumentation test = InstrumentationRegistry.getInstrumentation();
+        File file = offlineRecordingFile();
+        SpectrogramArchive archive = offlineArchive(file);
+        AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
+        try {
+            data.replace(offlinePage(archive), archive, 0);
+            for (String flag : new String[]{"is_recording", "spgRecordingActive"}) {
+                set("is_recording", false);
+                set("spgRecordingActive", false);
+                try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                             androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                    screen.onActivity(a -> assertTrue(a.findViewById(R.id.spgMore).performClick()));
+                    test.waitForIdleSync();
+                    screen.onActivity(a -> {
+                        assertTrue(clickShownText(a.getString(R.string.smenu_close)));
+                        assertNotNull(findShownText(a.getString(R.string.smenu_close_question)));
+                    });
+                    test.waitForIdleSync();
+                    set(flag, true);
+                    screen.onActivity(a -> {
+                        assertTrue(clickShownText(a.getString(R.string.smenu_confirm)));
+                        assertTrue(a.isFinishing());
+                    });
+                }
+                assertSame(archive, data.archive());
+                assertEquals(1, data.rowCount());
+                assertEquals(file, data.archive().tail().file);
+                assertTrue(file.isFile());
+            }
+        } finally {
+            set("is_recording", false);
+            set("spgRecordingActive", false);
+            data.clear();
+            if (file.exists()) assertTrue(file.delete());
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void writerQueuedAfterClosePromptProtectsStoppedLiveSeries() throws Exception {
+        android.app.Instrumentation test = InstrumentationRegistry.getInstrumentation();
+        SpectrogramArchive source = splitRecording();
+        finishFrames();
+        assertTrue(source.live);
+        assertFalse(AtomSpectraService.isRecording());
+        assertFalse(AtomSpectraService.isSpectrogramRecordingActive());
+        File tail = source.tail().file;
+        long total = source.total;
+        CountDownLatch blocked = new CountDownLatch(1), release = new CountDownLatch(1);
+        CountDownLatch drained = new CountDownLatch(1);
+        try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                     androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            screen.onActivity(a -> assertTrue(a.findViewById(R.id.spgMore).performClick()));
+            test.waitForIdleSync();
+            screen.onActivity(a -> {
+                assertTrue(clickShownText(a.getString(R.string.smenu_close)));
+                assertNotNull(findShownText(a.getString(R.string.smenu_close_question)));
+            });
+            SpectrogramRecorder writer = new SpectrogramRecorder(app, new SpectrogramRecorder.Listener() {
+                public void opened() {}
+                public void updated() {}
+                public void closed() {}
+                public void failed(Exception e) { throw new AssertionError(e); }
+            });
+            writer.shutdown(() -> {
+                blocked.countDown();
+                try {
+                    if (release.await(10, TimeUnit.SECONDS)) drained.countDown();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            try {
+                assertTrue(blocked.await(5, TimeUnit.SECONDS));
+                screen.onActivity(a -> {
+                    assertTrue(SpectrogramRecorder.hasPendingWork());
+                    assertTrue(clickShownText(a.getString(R.string.smenu_confirm)));
+                    assertTrue(a.isFinishing());
+                });
+            } finally {
+                release.countDown();
+                assertTrue(drained.await(5, TimeUnit.SECONDS));
+            }
+        }
+        assertSame(source, AtomSpectraSpectrogramData.instance.archive());
+        assertEquals(total, source.total);
+        assertEquals(tail, source.tail().file);
+        assertTrue(tail.isFile());
+    }
+
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void activeSeriesKeepsDetachedHistoryUntilFollowIsRestoredOnResume() throws Exception {
+        AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        SpectrogramArchive source = splitRecording();
+        try {
+            assertTrue(AtomSpectraService.isRecording());
+            AtomSpectraSpectrogramData first = source.window(0, 1, new CancellationToken(), ignored -> {});
+            assertTrue(data.moveWindow(first, source, 0));
+            state.onNewRecording(data.getRecordingId());
+            state.resetVerticalScroll(false);
+            try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                         androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView view = a.findViewById(R.id.viewSpectrogram);
+                    assertSame(source, view.getSnapshot().source);
+                    assertEquals(0, view.getSnapshot().firstRow());
+                    assertEquals(1, view.getSnapshot().rowCount());
+                    assertFalse(data.followsTail());
+                });
+                screen.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                    assertFalse(data.followsTail());
+                    state.resetVerticalScroll(true);
+                });
+                screen.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView view = a.findViewById(R.id.viewSpectrogram);
+                    AtomSpectraSpectrogramData.Snapshot page = view.getSnapshot();
+                    assertSame(source, page.source);
+                    assertTrue(data.followsTail());
+                    assertEquals(source.total, page.firstRow() + page.rowCount());
+                    AtomSpectraSpectrogramView.SelectionBound last = page.project(source.total - 1);
+                    assertSingleExportRow(page.freeze(last, last), source.tail().file, 2, 2);
+                });
+            }
+        } finally {
+            finishFrames();
+            state.onNewRecording("");
+        }
+    }
+
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void menuCannotClosePartsOfAnArchiveThatHasNotReachedTheScreen() throws Exception {
+        checkCloseBeforeRefresh(false);
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test public void clearConfirmationWaitsForTheNewEmptyTailOnAHeldPage() throws Exception {
+        checkCloseBeforeRefresh(true);
+    }
+
+    private void checkCloseBeforeRefresh(boolean sameSeries) throws Exception {
+        android.app.Instrumentation test = InstrumentationRegistry.getInstrumentation();
+        AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String binKey = Constants.CONFIG.CONF_SPG_SBIN;
+        int previous = prefs.getInt(binKey, -1);
+        SpectrogramArchive old = splitRecording();
+        finishFrames();
+        File tail = SpectrogramStorage.newRecording(app);
+        File first = sameSeries ? null : SpectrogramStorage.newRecording(app);
+        String series = sameSeries ? old.tailSeries : java.util.UUID.randomUUID().toString();
+        String detector = old.tail().detector;
+        try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                     androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+            test.waitForIdleSync();
+            if (sameSeries) {
+                data.hold(data.takeSnapshot());
+                assertFalse(data.followsTail());
+            } else {
+                try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(first.getPath(), 4)) {
+                    data.startPart(app, new Spectrum(4), android.net.Uri.fromFile(first), detector, series);
+                    long[] counts = {5, 0, 0, 0};
+                    writer.write(counts, 1000000);
+                    data.addDelta(counts, 1, 2000, new double[]{0, 1}, RowTelemetry.EMPTY);
+                    writer.complete();
+                }
+            }
+            // The writer has published the baseline, but the activity is still showing its previous page.
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(tail.getPath(), 4)) {
+                data.startPart(app, new Spectrum(4), android.net.Uri.fromFile(tail), detector, series);
+                set("spgRecordingActive", true);
+                SpectrogramArchive current = data.archive();
+                assertEquals(sameSeries, current == old);
+                assertFalse(data.canCloseCompleted(null));
+                assertTrue(data.hasCompletedSegments());
+                assertEquals(0, current.tail().count);
+                int parts = current.snapshot().size();
+                screen.onActivity(a -> {
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertSame(old, plot.getSnapshot().source);
+                    if (sameSeries) {
+                        assertEquals(current.total, plot.getSnapshot().totalRows());
+                        android.view.Menu menu = new android.widget.PopupMenu(a, a.findViewById(R.id.spgMore)).getMenu();
+                        a.onCreateOptionsMenu(menu);
+                        a.onPrepareOptionsMenu(menu);
+                        assertTrue(a.onOptionsItemSelected(menu.findItem(R.id.action_spectrogram_clear)));
+                    } else assertTrue(a.findViewById(R.id.spgMore).performClick());
+                });
+                test.waitForIdleSync();
+                screen.onActivity(a -> {
+                    String label = a.getString(sameSeries ? R.string.dialog_cancel_button : R.string.smenu_gaps);
+                    android.view.View shown = findShownText(label);
+                    assertNotNull(shown);
+                    a.publishPage(-1, 0);
+                    assertNull("Old dialog offered to close a different tail",
+                            findShownText(a.getString(R.string.close_completed)));
+                    assertSame(current, data.archive());
+                    assertEquals(parts, current.snapshot().size());
+                    if (sameSeries) assertTrue(clickShownText(label));
+                    else assertTrue(clickShownDescription(rootOf(shown), a.getString(android.R.string.cancel)));
+                });
+                test.waitForIdleSync();
+                screen.onActivity(a -> assertTrue(a.findViewById(R.id.spgMore).performClick()));
+                test.waitForIdleSync();
+                screen.onActivity(a -> assertTrue(clickShownText(a.getString(R.string.close_completed))));
+                assertEquals(1, data.archive().snapshot().size());
+                assertEquals(tail, data.archive().tail().file);
+                assertEquals(0, data.archive().total);
+                writer.complete();
+            }
+        } finally {
+            set("spgRecordingActive", false);
+            state.onNewRecording("");
+            data.clear();
+            if (previous < 0) prefs.edit().remove(binKey).apply();
+            else prefs.edit().putInt(binKey, previous).apply();
+            if (first != null && first.exists()) assertTrue(first.delete());
+            if (tail.exists()) assertTrue(tail.delete());
+        }
     }
 
     private File offlineRecordingFile() throws Exception {
@@ -940,6 +1210,28 @@ public class SpectrogramSessionTest {
                     assertEquals(0L, page.globalRow(state.fgRightBound));
                     assertSingleExportRow(page.freeze(state.fgLeftBound, state.fgRightBound), expectedFile, 0, 0);
 
+                    // A one-line viewport needs a bin of two, but the grids cannot be combined locally.
+                    int height = view.getHeight(), width = view.getWidth();
+                    int footer = height - view.spectrogramPlotHeightPx(height);
+                    view.layout(0, 0, width, footer + view.linePixels());
+                    SpectrogramNavigator nav = new SpectrogramNavigator(a, view, () -> fail("unexpected local fit"));
+                    try {
+                        nav.bind(page);
+                        assertEquals(1, view.linesPerScreen());
+                        nav.fitRecording();
+                        assertEquals(2, nav.requestedBin());
+                        android.view.MotionEvent down = android.view.MotionEvent.obtain(
+                                10, 10, android.view.MotionEvent.ACTION_DOWN, width / 2f, 1, 0);
+                        try { assertTrue(nav.deferTouch(down)); }
+                        finally { down.recycle(); }
+                        assertEquals(2, nav.requestedBin());
+                        assertSame(page, view.getSnapshot());
+                        assertEquals(1, state.sbin);
+                        assertSingleExportRow(page.freeze(state.fgLeftBound, state.fgRightBound), expectedFile, 0, 0);
+                    } finally {
+                        nav.close();
+                        view.layout(0, 0, width, height);
+                    }
                     a.applySpectrumBin(2);
                     assertEquals("Rejected regrouping must keep the current row step", 1, state.sbin);
                     assertTrue(state.fgSelected);

@@ -6,7 +6,9 @@ param(
     [ValidatePattern('^emulator-[0-9]+$')][string]$Api25Serial,
     [string]$Api25AvdName,
     [ValidatePattern('^emulator-[0-9]+$')][string]$Api22Serial,
-    [string]$Api22AvdName
+    [string]$Api22AvdName,
+    [ValidatePattern('^emulator-[0-9]+$')][string]$DensitySerial,
+    [string]$DensityAvdName
 )
 $ErrorActionPreference = 'Stop'
 $package = 'org.fe57.atomspectra'
@@ -23,7 +25,12 @@ Assert-SpectrogramEmulator $Serial $AvdName 26
 if ($Api25Serial -or $Api25AvdName) { Assert-SpectrogramEmulator $Api25Serial $Api25AvdName 25 }
 if ($Api22Serial -or $Api22AvdName) { Assert-SpectrogramEmulator $Api22Serial $Api22AvdName 22 }
 
+if ($DensitySerial -or $DensityAvdName) { Assert-SpectrogramEmulator $DensitySerial $DensityAvdName 36 }
+
 $tests = @(
+    # File.mkdirs() can lose to a concurrent writer between two isDirectory() calls.
+    # Exercise the race on different Android runtimes and verify all staging names.
+    'SpectrogramStorageTest#concurrentFirstConversionsShareOneDirectoryAndDistinctStagingNames'
     'SpectrogramDeviceTest#replacedRecordingCannotMixCachedBlocksAndNewEdges'
     'SpectrogramStorageTest#sameSizeReplacementDuringSafVerificationCannotBeDeletedByOldReceipt'
     'SpectrogramStorageTest#privateWriteDuringSafVerificationPreservesBothVersionsForRetry'
@@ -80,11 +87,13 @@ try {
     $before = (Get-FileHash -LiteralPath $inputs).Hash
     $dir = New-Item -ItemType Directory -Force -Path 'app/build/reports/jacoco/legacy-input'
     $traces = [Collections.Generic.List[string]]::new()
-    function Invoke-SpectrogramInstrumentation($Device, $Api, $Methods) {
-        foreach ($apk in $apks) {
-            if ((Get-Item $apk).LastWriteTimeUtc -gt $ec[0].LastWriteTimeUtc) { throw "APK rebuilt after suite: $apk" }
-            adb -s $Device install -r -t $apk
-            if ($LASTEXITCODE) { throw "Installation failed: $apk" }
+    function Invoke-SpectrogramInstrumentation($Device, $Api, $Methods, $Suffix = '') {
+        if (!$Suffix) {
+            foreach ($apk in $apks) {
+                if ((Get-Item $apk).LastWriteTimeUtc -gt $ec[0].LastWriteTimeUtc) { throw "APK rebuilt after suite: $apk" }
+                adb -s $Device install -r -t $apk
+                if ($LASTEXITCODE) { throw "Installation failed: $apk" }
+            }
         }
         if ($Api -eq 25) {
             $permissions = adb -s $Device shell dumpsys package $package
@@ -96,22 +105,22 @@ try {
         $id = [Guid]::NewGuid().ToString('N')
         # A view-only test on a fresh install may never create files/.
         $remote = "/data/data/$package/$id.ec"
-        $log = Join-Path $dir.FullName "instrumentation-$Api.txt"
-        $data = Join-Path $dir.FullName "api$Api.ec"
+        $log = Join-Path $dir.FullName "instrumentation-$Api$Suffix.txt"
+        $data = Join-Path $dir.FullName "api$Api$Suffix.ec"
         adb -s $Device shell am instrument -w -e class $targets -e coverage true -e coverageFile $remote `
             "$package.test/androidx.test.runner.AndroidJUnitRunner" > $log
         $status = $LASTEXITCODE
         Get-Content $log
         if ($status -or !(Select-String -Quiet -Pattern "^OK \($($Methods.Count) tests?\)\s*$" $log) -or
                 (Select-String -Quiet -Pattern 'Failed to generate .*coverage' $log)) {
-            throw "Incomplete API $Api test run"
+            throw "Incomplete API $Api$Suffix test run"
         }
         # PowerShell 7.4+ preserves native stdout bytes on redirection.
         adb -s $Device exec-out run-as $package cat $remote > $data
         # Old adb versions can write a cat error to stdout and return success.
         if ($LASTEXITCODE -or (Get-Item $data).Length -lt 100 -or
                 [Convert]::ToHexString([byte[]](Get-Content $data -AsByteStream -TotalCount 3)) -ne '01C0C0') {
-            throw "Missing or invalid API $Api coverage data"
+            throw "Missing or invalid API $Api$Suffix coverage data"
         }
         $traces.Add($data)
     }
@@ -125,15 +134,54 @@ try {
             'SpectrogramDeviceTest#zeroSpeedAndItsOptionalAccuracyRoundTripWithoutInventingOtherFixFields'
             'SpectrogramNavigationTest#drawReverseCancelAndClearSlice'
             'SpectrogramZoomTest#shortLiveWindowKeepsHeightAndZoomCommitsColorsBeforeLastFingerUp'
+            'SpectrogramStorageTest#concurrentFirstConversionsShareOneDirectoryAndDistinctStagingNames'
         )
         $options += '-PincludeApi25'
     }
     if ($Api22Serial) {
         # The selected mode has no LayerDrawable underline before API 23.
         Invoke-SpectrogramInstrumentation $Api22Serial 22 @(
+            # Exercise retry before the first recording initializes the storage singleton.
+            'SpectrogramDeviceTest#emptyPublicationRetryFinishesBeforeAnyRecordingIsOpened'
             'SpectrogramAndroidCoverageTest#comparisonViewButtonsPickerAndMeasurePaths'
+            'SpectrogramStorageTest#concurrentFirstConversionsShareOneDirectoryAndDistinctStagingNames'
         )
         $options += '-PincludeApi22'
+    }
+    if ($DensitySerial) {
+        # At 333 dpi the hinted clock glyphs require all three fitting passes.
+        # Only use a dedicated emulator. Never overwrite an existing density override.
+        $original = @(adb -s $DensitySerial shell wm density)
+        if ($LASTEXITCODE -or $original.Count -ne 1 -or $original[0] -notmatch '^Physical density: [0-9]+$') {
+            throw 'Use an API 36 emulator without a density override'
+        }
+        try {
+            adb -s $DensitySerial shell wm density 333
+            if ($LASTEXITCODE -or !(adb -s $DensitySerial shell wm density | Select-String '^Override density: 333$')) {
+                throw 'Could not set 333 dpi'
+            }
+            Invoke-SpectrogramInstrumentation $DensitySerial 36 @(
+                'SpectrogramRenderingRegressionTest#secondTicksStayInsideTheTimeAxisAfterFontRounding'
+            )
+            $options += '-PincludeApi36Density'
+        } finally {
+            Assert-SpectrogramEmulator $DensitySerial $DensityAvdName 36
+            adb -s $DensitySerial shell wm density reset
+            $restored = @(adb -s $DensitySerial shell wm density)
+            if ($LASTEXITCODE -or (Compare-Object $original $restored)) {
+                throw 'Failed to restore emulator density'
+            }
+        }
+        # A fixed number of fresh processes samples concurrent mkdirs without relying on
+        # the order or warm state of the main suite. Keep every trace and fail on any error.
+        $runs = 10
+        foreach ($round in 1..$runs) {
+            Assert-SpectrogramEmulator $DensitySerial $DensityAvdName 36
+            Invoke-SpectrogramInstrumentation $DensitySerial 36 @(
+                'SpectrogramStorageTest#concurrentFirstConversionsShareOneDirectoryAndDistinctStagingNames'
+            ) "-storage$round"
+        }
+        $options += "-Papi36StorageRuns=$runs"
     }
     if (Compare-Object $before (Get-FileHash -LiteralPath $inputs).Hash) { throw 'Coverage inputs changed' }
     Get-FileHash -LiteralPath ($inputs + $traces.ToArray()) | Format-Table Hash, Path -AutoSize

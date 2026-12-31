@@ -187,6 +187,17 @@ public class SpectrogramTestDocuments extends DocumentsProvider {
                 return cursor;
             }
         }
+        // Some providers omit the display name for a combined query but report it on its own.
+        if (id.matches("Run[0-9]+SeparateName[.]aswf") && projection != null
+                && java.util.Arrays.asList(projection).contains(COLUMN_LAST_MODIFIED) && file(id).isFile()) {
+            MatrixCursor.RowBuilder row = cursor.newRow();
+            for (String column : projection) {
+                if (COLUMN_SIZE.equals(column)) row.add(file(id).length());
+                else if (COLUMN_LAST_MODIFIED.equals(column)) row.add(file(id).lastModified());
+                else row.add(null);
+            }
+            return cursor;
+        }
         // Some providers supply size and timestamp only while listing the directory.
         if (id.matches("Run[0-9]+(ListingOnly[.]txt|StreamPipeUnknown-[0-9_-]+[.]aswf)") && projection != null
                 && java.util.Arrays.asList(projection).contains(COLUMN_LAST_MODIFIED)) return cursor;

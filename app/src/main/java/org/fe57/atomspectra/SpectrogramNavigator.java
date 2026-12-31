@@ -123,9 +123,6 @@ final class SpectrogramNavigator {
         if (first == 0 && last == archive.total - 1) { fitRecording(); return; }
         cancel();
         plot.stopMotion();
-        SpectrogramUIViewState.instance.fitTime = false;
-        SpectrogramUIViewState.instance.autoScroll = false;
-        model.hold(plot.getSnapshot());
         fitSlice(first, last, Math.max(1, plot.linesPerScreen()), true);
     }
 
@@ -195,15 +192,20 @@ final class SpectrogramNavigator {
     }
 
     void detail(long row) {
+        detail(row, 0);
+    }
+
+    private void detail(long row, int interval) {
         if (archive == null || row < 0 || row >= archive.total) return;
         cancel();
         Snapshot s = plot.getSnapshot();
         if (s.stride() == 1 && s.atRow(row) != null && s.rowCount() == archive.total) {
+            applyInterval(1, interval);
             SpectrogramUIViewState.instance.setSbin(1, PrefHelper.getASSharedPreferences(activity));
             SpectrogramUIViewState.instance.fitTime = false;
             refresh.run();
             seek(row);
-        } else load(s, pageStart(row, 1), row, false, 1);
+        } else load(s, pageStart(row, 1), row, false, 1, null, 0, null, -1, interval);
     }
 
     void follow() {
@@ -224,14 +226,16 @@ final class SpectrogramNavigator {
     }
 
     private void seek(long row, long top) {
+        seek(row, top, 0);
+    }
+
+    private void seek(long row, long top, int interval) {
         if (archive == null || row < 0 || row >= archive.total) return;
         cancel();
         Snapshot s = plot.getSnapshot();
-        SpectrogramUIViewState.instance.fitTime = false;
+        if (interval == 0) holdViewport();
         int bin = SpectrogramUIViewState.instance.sbin;
         long start = pageStart(row, bin, false, top);
-        SpectrogramUIViewState.instance.autoScroll = false;
-        model.hold(s);
         long half = (long) plot.linesPerScreen() * bin / 2;
         plot.stopMotion();
         if (s.atRow(row) != null && (top < 0 || s.atRow(top) != null)
@@ -240,9 +244,10 @@ final class SpectrogramNavigator {
                 || s.stride() == bin && (top >= 0
                 ? top + (long) plot.linesPerScreen() * bin <= s.firstRow() + s.rowCount()
                 : row - half >= s.firstRow() && row + half < s.firstRow() + s.rowCount()))) {
+            applyInterval(bin, interval);
             if (top >= 0) plot.alignTop(s.atRow(top));
             else plot.centerOn(s.atRow(row));
-        } else load(s, start, row, false, bin, null, 0, null, top);
+        } else load(s, start, row, false, bin, null, 0, null, top, interval);
     }
 
     void openSlice(SpectrogramArchive source, long first, long last) {
@@ -287,17 +292,33 @@ final class SpectrogramNavigator {
 
         int bin = (int) Math.min(SpectrogramUIViewState.MAX_SBIN, (last - first) / lines + 1);
         SpectrogramUIViewState state = SpectrogramUIViewState.instance;
-        state.clearIntervalZoom();
+        int interval = 0;
         if (fillWindow) {
             // Include the groups containing both boundaries of the requested interval.
             long groups = last / bin - first / bin + 1;
-            state.intervalBin = bin;
-            state.intervalLines = (int) Math.min(lines + 1L, groups);
+            interval = (int) Math.min(lines + 1L, groups);
             center = Math.min(last, (first / bin + groups / 2) * bin);
         }
-        if (bin == 1 && plot.getSnapshot().stride() == 1 && state.sbin == 1) seek(center);
-        else if (bin == 1) detail(center);
-        else load(plot.getSnapshot(), pageStart(center, bin), center, false, bin);
+        if (bin == 1 && plot.getSnapshot().stride() == 1 && state.sbin == 1) seek(center, -1, interval);
+        else if (bin == 1) detail(center, interval);
+        else load(plot.getSnapshot(), pageStart(center, bin), center, false, bin, null, 0, null, -1, interval);
+    }
+
+    // Only the page that actually reaches the screen may change the manual pitch.
+    // A normal seek keeps the current interval. Opening a slice already reset it.
+    private void applyInterval(int bin, int interval) {
+        if (interval == 0) return;
+        SpectrogramUIViewState state = SpectrogramUIViewState.instance;
+        holdViewport();
+        state.clearIntervalZoom();
+        state.intervalBin = bin;
+        state.intervalLines = interval;
+    }
+
+    private void holdViewport() {
+        SpectrogramUIViewState.instance.fitTime = false;
+        SpectrogramUIViewState.instance.autoScroll = false;
+        model.hold(plot.getSnapshot());
     }
 
     void inspectPeak(long row) {
@@ -639,7 +660,9 @@ final class SpectrogramNavigator {
                         frame.raster = style.prepare(frame, token);
                         token.check();
                         activity.runOnUiThread(() -> {
-                            if (prefetch == token && plot.getSnapshot() == s) readyZoom = buffer;
+                            // Preparing the raster can itself exhaust the speculative read budget.
+                            if (prefetch == token && plot.getSnapshot() == s && SpectrogramMemory.profile() == 0)
+                                readyZoom = buffer;
                         });
                         break;
                     }
@@ -664,11 +687,11 @@ final class SpectrogramNavigator {
 
     private void load(Snapshot s, long requestedStart, long target, boolean followPan, int scale,
                       DetailBuffer buffer, int pinchBin, TimeAnchor point) {
-        load(s, requestedStart, target, followPan, scale, buffer, pinchBin, point, -1);
+        load(s, requestedStart, target, followPan, scale, buffer, pinchBin, point, -1, 0);
     }
 
     private void load(Snapshot s, long requestedStart, long target, boolean followPan, int scale,
-                      DetailBuffer buffer, int pinchBin, TimeAnchor point, long top) {
+                      DetailBuffer buffer, int pinchBin, TimeAnchor point, long top, int interval) {
         if (!followPan) direction = 0;
         boolean fromPinch = pinchBin > 0;
         boolean reuseLevel = fromPinch && pinchBin != scale;
@@ -698,7 +721,9 @@ final class SpectrogramNavigator {
                 if (pending == token) progress.setVisibility(View.VISIBLE);
             }, 350);
         }
-        if (point != null || !followPan && !fitPage && (fromPinch || scale != SpectrogramUIViewState.instance.sbin))
+        // A preview of earlier live rows would freeze the tail before the interval is loaded.
+        if (point != null || !followPan && !fitPage && (fromPinch || scale != SpectrogramUIViewState.instance.sbin
+                && (interval == 0 || !source.live)))
             plot.previewZoom(fromPinch ? pinchBin : scale, s.atRow(target), fromPinch || point != null, point);
         pinchRequest = fitPage && point != null || fromPinch && plot.canReplayZoomTouch(pinchBin);
         int lines = plot.linesPerScreen();
@@ -766,7 +791,7 @@ final class SpectrogramNavigator {
                             unconsumedPx = dragPixels;
                             load(s, pageStart(row, scale), row, true, scale);
                         } else load(s, reuseLevel ? 0 : pageStart(target, scale, fromPinch, top), target, false, scale,
-                                null, pinchBin, point, top);
+                                null, pinchBin, point, top, interval);
                         return;
                     }
                     long half = (long) plot.linesPerScreen() * scale / 2;
@@ -782,6 +807,7 @@ final class SpectrogramNavigator {
                         }
                     }
                     if (!model.moveWindow(page, source, start)) return;
+                    applyInterval(scale, interval);
                     SpectrogramUIViewState state = SpectrogramUIViewState.instance;
                     if (firstOverview && !state.autoRange && state.colorCeiling == initialCeiling
                             && state.colorFirst == s.firstRow() && state.colorLast == s.firstRow() + s.rowCount() - 1)
@@ -869,7 +895,7 @@ final class SpectrogramNavigator {
             Snapshot page = plot.getSnapshot();
             if (zoomPoint == null && archive != null && !archive.live && page != null && page.source == archive
                     && (fitting || pendingOverviewFit != null
-                    || SpectrogramUIViewState.instance.fitTime && page.rowCount() < archive.total)) {
+                    || pending == null && SpectrogramUIViewState.instance.fitTime && page.rowCount() < archive.total)) {
                 SpectrogramUIViewState.instance.fitTime = false;
                 cancel();
                 // A cancelled overview can no longer replace the oversized page.

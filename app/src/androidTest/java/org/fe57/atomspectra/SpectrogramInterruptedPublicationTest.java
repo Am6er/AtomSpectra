@@ -1647,4 +1647,194 @@ public class SpectrogramInterruptedPublicationTest {
             }
         } finally { forgetPreferences(accounts); }
     }
+
+    @Test public void materializeReturnsForDirectDocumentAndRejectsMissingReceiptOrMembership() throws Exception {
+        Set<String> accounts = Collections.synchronizedSet(new HashSet<>());
+        Context isolated = isolatedContext("materialize-" + UUID.randomUUID() + "-", accounts);
+        File dir = sandbox.newFolder("spectrograms"), direct = new File(dir, "Direct.aswf");
+        File unverified = new File(dir, "NoReceipt.aswf"), unretained = new File(dir, "NotRetained.aswf");
+        assertTrue(isolated.getSharedPreferences("aswf-direct", 0).edit()
+                .putString(direct.getName(), Uri.fromFile(direct).toString()).commit());
+        String proof = new JSONObject().put("uri", Uri.fromFile(new File(sandbox.getRoot(), "copy.aswf")).toString())
+                .put("size", 0).put("sha256", "").toString();
+        assertTrue(isolated.getSharedPreferences("published-aswf", 0).edit().putString(unretained.getName(), proof).commit());
+        try {
+            SpectrogramStorage.materialize(isolated, direct, new CancellationToken());
+            assertFalse(direct.exists());
+            for (File missing : new File[]{unverified, unretained}) {
+                IOException failure = assertThrows(IOException.class, () -> SpectrogramStorage.materialize(isolated, missing, new CancellationToken()));
+                assertEquals("Missing " + missing.getName(), failure.getMessage());
+                assertFalse(missing.exists());
+            }
+        } finally { forgetPreferences(accounts); }
+    }
+    @Test public void discardVerifiedDefersFinishingOrExportAndRejectsReplacedPrivateCopy() throws Exception {
+        Set<String> accounts = Collections.synchronizedSet(new HashSet<>());
+        Context isolated = isolatedContext("discard-verified-" + UUID.randomUUID() + "-", accounts);
+        try (ColdState cold = ColdState.reset()) {
+            File dir = sandbox.newFolder("spectrograms"), dest = sandbox.newFolder("dest");
+            SpectrogramStorage.interrupted(isolated);
+            assertTrue(PrefHelper.getASSharedPreferences(isolated).edit().putString(
+                    Constants.CONFIG.CONF_DIRECTORY_SELECTED, dest.getPath()).commit());
+            File finishing = new File(dir, "Finishing.aswf");
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(finishing.getPath(),
+                    nativeMetadata(UUID.randomUUID().toString()), 3, new long[]{0, 0, 0})) {
+                writer.write(new long[]{1, 2, 3}, 1000000); writer.complete();
+            }
+            byte[] raw = bytes(finishing);
+            File destination = new File(dest, finishing.getName());
+            write(destination, raw);
+            SpectrogramStorage.bind(isolated, finishing, Uri.fromFile(destination));
+            awaitPublicationCleanup(isolated, finishing, () -> {
+                synchronized (SpectrogramStorage.class) {
+                    SpectrogramStorage.publishLater(isolated, finishing, 1);
+                    try { SpectrogramStorage.discardVerified(finishing, "proof",
+                            android.system.Os.lstat(finishing.getPath())); }
+                    catch (Exception e) { throw new RuntimeException(e); }
+                }
+            });
+            assertTrue(SpectrogramStorage.hasReceipt(isolated, finishing));
+            assertArrayEquals(raw, bytes(finishing));
+            assertArrayEquals(raw, bytes(destination));
+            File changed = new File(dir, "changed.aswf"); String proof = "receipt";
+            SharedPreferences saved = isolated.getSharedPreferences("published-aswf", 0); byte[] original = {1, 2, 3}, fresh = {4, 5, 6};
+            write(changed, original); assertTrue(saved.edit().putString(changed.getName(), proof).commit());
+            android.system.StructStat snapshot = android.system.Os.lstat(changed.getPath());
+            SpectrogramStorage.beginExport();
+            try {
+                SpectrogramStorage.discardVerified(changed, proof, snapshot);
+                assertArrayEquals(original, bytes(changed));
+            } finally { SpectrogramStorage.endExport(); }
+            File replacement = new File(dir, "replacement.tmp");
+            write(replacement, fresh);
+            assertTrue(changed.delete());
+            assertTrue(replacement.renameTo(changed));
+            assertEquals("Private ASWF changed during verification", assertThrows(IOException.class,
+                    () -> SpectrogramStorage.discardVerified(changed, proof, snapshot)).getMessage());
+            assertArrayEquals(fresh, bytes(changed));
+            android.system.StructStat retimed = android.system.Os.lstat(changed.getPath());
+            assertTrue(changed.setLastModified(946684800000L));
+            if (android.os.Build.VERSION.SDK_INT >= 27)
+                assertEquals("Private ASWF changed during verification", assertThrows(IOException.class,
+                        () -> SpectrogramStorage.discardVerified(changed, proof, retimed)).getMessage());
+            android.system.StructStat grown = android.system.Os.lstat(changed.getPath());
+            try (FileOutputStream out = new FileOutputStream(changed, true)) { out.write(7); }
+            assertEquals("Private ASWF changed during verification", assertThrows(IOException.class,
+                    () -> SpectrogramStorage.discardVerified(changed, proof, grown)).getMessage());
+            // A procfs inode is on a different device, independent of external storage.
+            android.system.StructStat foreign = android.system.Os.lstat("/proc/self");
+            assertNotEquals(grown.st_dev, foreign.st_dev);
+            assertEquals("Private ASWF changed during verification", assertThrows(IOException.class,
+                    () -> SpectrogramStorage.discardVerified(changed, proof, foreign)).getMessage());
+            assertArrayEquals(new byte[]{4, 5, 6, 7}, bytes(changed));
+            assertEquals(proof, saved.getString(changed.getName(), null));
+        } finally { forgetPreferences(accounts); }
+    }
+
+    @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 27)
+    public void verifiedCopyCannotBeDiscardedAfterOnlyItsPermissionsChanged() throws Exception {
+        Set<String> accounts = Collections.synchronizedSet(new HashSet<>());
+        Context isolated = isolatedContext("ctime-" + UUID.randomUUID() + "-", accounts);
+        try (ColdState cold = ColdState.reset()) {
+            File directory = sandbox.newFolder("spectrograms");
+            SpectrogramStorage.interrupted(isolated);
+            File file = new File(directory, "permission-change.aswf");
+            byte[] original = {3, 5, 8};
+            write(file, original);
+            SharedPreferences saved = isolated.getSharedPreferences("published-aswf", 0);
+            String proof = "original receipt";
+            assertTrue(saved.edit().putString(file.getName(), proof).commit());
+            android.system.StructStat verified = android.system.Os.lstat(file.getPath());
+            // Only metadata changes. Wait for the filesystem clock tick, not a fixed delay.
+            long deadline = android.os.SystemClock.elapsedRealtime() + 2000;
+            android.system.StructStat current;
+            int mode = 0400;
+            do {
+                android.system.Os.chmod(file.getPath(), mode);
+                current = android.system.Os.lstat(file.getPath());
+                mode = mode == 0400 ? 0600 : 0400;
+            } while (verified.st_ctim.equals(current.st_ctim) && android.os.SystemClock.elapsedRealtime() < deadline);
+            assertEquals(verified.st_ino, current.st_ino);
+            assertEquals(verified.st_size, current.st_size);
+            assertEquals(verified.st_mtim, current.st_mtim);
+            assertNotEquals(verified.st_ctim, current.st_ctim);
+            IOException conflict = assertThrows(IOException.class,
+                    () -> SpectrogramStorage.discardVerified(file, proof, verified));
+            assertEquals("Private ASWF changed during verification", conflict.getMessage());
+            assertArrayEquals(original, bytes(file));
+            assertEquals(proof, saved.getString(file.getName(), null));
+        } finally {
+            forgetPreferences(accounts);
+        }
+    }
+
+    private static void awaitCleanup(java.util.concurrent.ExecutorService cleanup) throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        cleanup.execute(done::countDown);
+        assertTrue("Reclaim did not finish", done.await(20, TimeUnit.SECONDS));
+    }
+
+    @Test public void reclaimRacesKeepFailedCopiesAndSeeCurrentPublicationState() throws Exception {
+        String tag = Long.toString(System.nanoTime());
+        Set<String> accounts = Collections.synchronizedSet(new HashSet<>());
+        Context isolated = isolatedContext("reclaim-races-" + UUID.randomUUID() + "-", accounts);
+        DocumentFile folder = null, rejected = null, offline = null;
+        java.lang.reflect.Field cleanupField = SpectrogramStorage.class.getDeclaredField("cleanup");
+        java.lang.reflect.Field publisherField = SpectrogramStorage.class.getDeclaredField("publisher");
+        cleanupField.setAccessible(true); publisherField.setAccessible(true);
+        java.util.concurrent.ExecutorService cleanup = (java.util.concurrent.ExecutorService) cleanupField.get(null);
+        java.util.concurrent.ExecutorService publisher = (java.util.concurrent.ExecutorService) publisherField.get(null);
+        try (ColdState cold = ColdState.reset()) {
+            File source = SpectrogramStorage.newRecording(isolated, "ReclaimRace", 1700000000000L);
+            byte[] raw = {1, 2, 3}; write(source, raw);
+            SpectrogramCatalog.register(isolated, source, UUID.randomUUID().toString());
+            String name = source.getName(); File destination = new File(sandbox.getRoot(), "copy-" + name); write(destination, raw);
+            SharedPreferences saved = isolated.getSharedPreferences("published-aswf", 0), pending = isolated.getSharedPreferences("pending-aswf", 0);
+            String proof = new JSONObject().put("uri", Uri.fromFile(destination).toString()).put("size", raw.length)
+                    .put("sha256", Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(raw), Base64.NO_WRAP)).toString();
+            assertTrue(saved.edit().putString(name, proof).commit());
+            // A second release before reclaim starts must not enqueue another reclaim.
+            synchronized (SpectrogramStorage.class) { SpectrogramStorage.release(source); SpectrogramStorage.release(source); }
+            awaitCleanup(cleanup); assertFalse(source.exists()); assertArrayEquals(raw, bytes(destination));
+            // A receipt lost before reclaim starts keeps the private file.
+            write(source, raw);
+            synchronized (SpectrogramStorage.class) { SpectrogramStorage.release(source); assertTrue(saved.edit().remove(name).commit()); }
+            awaitCleanup(cleanup); assertTrue(source.isFile()); assertNull(saved.getString(name, null));
+            // A pending marker already present keeps the private file and its receipt.
+            assertTrue(saved.edit().putString(name, proof).commit()); assertTrue(pending.edit().putLong(name, 17).commit());
+            SpectrogramStorage.release(source); awaitCleanup(cleanup);
+            assertTrue(source.isFile()); assertEquals(17L, pending.getLong(name, 0)); assertEquals(proof, saved.getString(name, null));
+            assertTrue(pending.edit().remove(name).commit()); assertTrue(saved.edit().remove(name).commit());
+            folder = DocumentFile.fromTreeUri(app, SpectrogramTestDocuments.grant(app)); assertNotNull(folder);
+            rejected = folder.createFile("application/octet-stream", "Run" + tag + "NullHandle.aswf");
+            offline = folder.createFile("text/plain", "Run" + tag + "Offline.txt"); assertNotNull(rejected); assertNotNull(offline);
+            String rejectedProof = new JSONObject().put("uri", rejected.getUri().toString()).put("size", raw.length)
+                    .put("sha256", Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(raw), Base64.NO_WRAP)).toString();
+            assertTrue(saved.edit().putString(name, rejectedProof).commit());
+            // Hold the publisher so reclaim observes an absent pending marker while publication still finishes.
+            CountDownLatch held = new CountDownLatch(2), release = new CountDownLatch(1), failedAgain = new CountDownLatch(1);
+            for (int i = 0; i < 2; i++) publisher.execute(() -> {
+                held.countDown(); try { release.await(20, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } });
+            assertTrue(held.await(20, TimeUnit.SECONDS));
+            SharedPreferences.OnSharedPreferenceChangeListener watch = (prefs, key) -> {
+                if (name.equals(key) && Long.valueOf(-1).equals(prefs.getAll().get(key))) failedAgain.countDown();
+            };
+            pending.registerOnSharedPreferenceChangeListener(watch);
+            try {
+                synchronized (SpectrogramStorage.class) {
+                    SpectrogramStorage.release(source); SpectrogramStorage.publishLater(isolated, source, 1);
+                    assertTrue(pending.edit().remove(name).commit()); SpectrogramStorage.release(source);
+                }
+                awaitCleanup(cleanup);
+                assertTrue(source.isFile()); assertFalse(pending.contains(name)); assertEquals(rejectedProof, saved.getString(name, null));
+                release.countDown();
+                assertTrue("Final reclaim did not report provider failure", failedAgain.await(20, TimeUnit.SECONDS));
+                awaitCleanup(cleanup);
+                assertTrue(source.isFile()); assertEquals(-1L, pending.getLong(name, -1)); assertEquals(rejectedProof, saved.getString(name, null));
+            } finally { release.countDown(); pending.unregisterOnSharedPreferenceChangeListener(watch); }
+        } finally {
+            forgetPreferences(accounts);
+            for (DocumentFile document : new DocumentFile[]{rejected, offline}) if (document != null && document.exists()) document.delete();
+        }
+    }
 }

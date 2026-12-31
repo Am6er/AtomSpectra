@@ -196,9 +196,11 @@ final class SpectrogramStorage {
         if (recordings != null) {
             // A process may have exited after reserving a name but before creating the file.
             SharedPreferences.Editor stale = origins(c).edit();
-            for (String name : origins(c).getAll().keySet()) {
+            java.util.Map<String, ?> claims = origins(c).getAll();
+            for (String name : claims.keySet()) {
                 File target = new File(dir, name);
-                if (!target.exists() && !SpectrogramCatalog.retained(SpectrogramDirect.resolve(c, target))
+                if (claims.get(name) instanceof String) discardReservation(target, (String) claims.get(name));
+                if (!occupied(target) && !SpectrogramCatalog.retained(SpectrogramDirect.resolve(c, target))
                         && !pending(c).contains(name) && !saved(c).contains(name)
                         && !destinations(c).contains(name)) stale.remove(name);
             }
@@ -207,6 +209,14 @@ final class SpectrogramStorage {
                 String name = file.getName();
                 if (name.endsWith(".aswf.converting")) discard(file);
                 if (!name.endsWith(".aswf") || !file.isFile() || pending(c).contains(name)) continue;
+                // An interrupted conversion reservation names the staged inode, not
+                // any file which happened to occupy its destination in the meantime.
+                Object claim = claims.get(name);
+                if (claim instanceof String) {
+                    try {
+                        if (!((String) claim).endsWith("|" + conversionIdentity(file))) continue;
+                    } catch (IOException unavailable) { continue; }
+                }
                 if (SpectrogramCatalog.recoveryConflict(c, file)) continue;
                 if (receipt(c, file) != null) release(file);
                 else if (!saved(c).contains(name)) {
@@ -226,7 +236,9 @@ final class SpectrogramStorage {
     }
 
     static boolean nativeRecording(Context c, String name) {
-        return origins(c).getBoolean(name, name.startsWith("Spectrogram-") || name.startsWith("Recovered-"));
+        try {
+            return origins(c).getBoolean(name, name.startsWith("Spectrogram-") || name.startsWith("Recovered-"));
+        } catch (ClassCastException conversionReservation) { return false; }
     }
 
     static File conversionStage(Context c) throws IOException {
@@ -240,7 +252,7 @@ final class SpectrogramStorage {
     }
 
     static File newRecording(Context context, String title, long start) throws IOException {
-        return reserve(context, SpectrogramName.recording(title, start), true, Collections.emptySet());
+        return reserve(context, SpectrogramName.recording(title, start), null, Collections.emptySet(), false);
     }
 
     static SpectrogramDirect directRecording(Context c, String dir, String title, long start,
@@ -255,7 +267,7 @@ final class SpectrogramStorage {
         synchronized (SpectrogramStorage.class) {
             names.addAll(privateNames(c));
             name = SpectrogramName.available(SpectrogramName.recording(title, start), names);
-            reserveOrigin(c, name, true);
+            reserveOrigin(c, name, null);
         }
         try {
             return SpectrogramDirect.create(c, dir, name);
@@ -268,7 +280,7 @@ final class SpectrogramStorage {
 
     static synchronized File createRecoveryStage(Context c, File original) throws IOException {
         File target = reserve(c, SpectrogramName.recovery(original.getName(), original.lastModified()),
-                true, Collections.emptySet());
+                null, Collections.emptySet(), true);
         File staged = new File(target.getPath() + SpectrogramCatalog.STAGING);
         try {
             if (!staged.createNewFile()) throw new IOException("Recovery target already exists");
@@ -301,24 +313,30 @@ final class SpectrogramStorage {
         return names;
     }
 
-    private static synchronized File reserve(Context c, String requested, boolean recording,
-                                             Set<String> external) throws IOException {
+    private static synchronized File reserve(Context c, String requested, File conversion,
+                                             Set<String> external, boolean recovery) throws IOException {
         checkSpace(c);
         Set<String> used = privateNames(c);
         used.addAll(external);
         File folder = directory(c, "spectrograms");
         String name = SpectrogramName.available(requested, used);
-        // The SDK requires an absent target. Persist its origin before creating any bytes.
-        while (new File(folder, name).exists()) {
+        // Recovery must report a dangling link as a publication conflict. The catalog
+        // claims that exact name with O_EXCL. New recordings and conversions skip links.
+        File target = new File(folder, name);
+        while (recovery ? target.exists() : occupied(target)) {
             used.add(name);
             name = SpectrogramName.available(requested, used);
+            target = new File(folder, name);
         }
-        reserveOrigin(c, name, recording);
-        return new File(folder, name);
+        reserveOrigin(c, name, conversion);
+        return target;
     }
 
-    private static void reserveOrigin(Context c, String name, boolean recording) throws IOException {
-        if (!origins(c).edit().putBoolean(name, recording).commit()) {
+    private static void reserveOrigin(Context c, String name, File conversion) throws IOException {
+        SharedPreferences.Editor edit = origins(c).edit();
+        if (conversion == null) edit.putBoolean(name, true);
+        else edit.putString(name, conversion.getName() + "|" + conversionIdentity(conversion));
+        if (!edit.commit()) {
             origins(c).edit().remove(name).apply();
             throw new IOException("Cannot reserve ASWF file name");
         }
@@ -368,14 +386,14 @@ final class SpectrogramStorage {
         return doc == null ? 0 : doc.lastModified();
     }
 
-    static File newConversion(Context c, Uri uri, String raw, File local) throws IOException {
+    static File newConversion(Context c, Uri uri, String raw, File local, File stage) throws IOException {
         SpectrogramName name = SpectrogramName.parse(raw, 0);
         if (!name.dated || name.title.isEmpty()) {
             try (InputStream in = new FileInputStream(local)) {
                 name = SpectrogramName.parse(raw, modified(c, uri)).readHeader(in);
             }
         }
-        return reserve(c, name.output(), false, workingNames(c, workingDirectory(c)));
+        return reserve(c, name.output(), stage, workingNames(c, workingDirectory(c)), false);
     }
 
     static List<String> preview(Context c, List<Uri> uris, List<String> rawNames) throws IOException {
@@ -704,11 +722,21 @@ final class SpectrogramStorage {
     static synchronized void publishLater(Context c, File file, long expectedRows, SpectrogramPublication live) {
         // Register before queueing. A process exit during verification must leave a retryable file.
         if (!finishing.add(file)) return;
-        pending(c).edit().putLong(file.getName(), expectedRows).apply();
+        try {
+            pending(c).edit().putLong(file.getName(), expectedRows).apply();
+        } catch (RuntimeException error) {
+            // Close the live document and release the claim even if preferences are unavailable.
+            afterLive(live, () -> finished(file));
+            throw error;
+        }
         Runnable ready = () -> publisher.execute(() -> {
             try { publishActive(c, file, false); }
             finally { finished(file); }
         });
+        afterLive(live, ready);
+    }
+
+    private static void afterLive(SpectrogramPublication live, Runnable ready) {
         if (live == null) ready.run();
         else live.finish(ready);
     }
@@ -913,6 +941,56 @@ final class SpectrogramStorage {
         int message = status == Status.DAMAGED ? R.string.spg_damaged_copy
                 : status == Status.INTERRUPTED ? R.string.spg_interrupted_copy : R.string.spg_saved;
         ToastHelper.showToastAndLog(c, TAG, c.getString(message, target.getPath()));
+    }
+
+    // File.exists() follows symlinks. An unresolved link still blocks exclusive creation.
+    private static boolean occupied(File path) throws IOException {
+        try {
+            Os.lstat(path.getPath());
+            return true;
+        } catch (ErrnoException e) {
+            if (e.errno == android.system.OsConstants.ENOENT) return false;
+            throw new IOException("Cannot check ASWF destination", e);
+        }
+    }
+
+    private static String conversionIdentity(File file) throws IOException {
+        try {
+            StructStat stat = Os.lstat(file.getPath());
+            return stat.st_dev + ":" + stat.st_ino + ":" + stat.st_size + ":" + stat.st_mtime;
+        } catch (ErrnoException e) {
+            throw new IOException("Cannot identify conversion", e);
+        }
+    }
+
+    // A symlink to the unique reservation token claims the name without creating
+    // a readable empty ASWF. A crash before rename leaves an identifiable marker.
+    private static void discardReservation(File target, String token) {
+        try {
+            if (Os.readlink(target.getPath()).equals(token)) discard(target);
+        } catch (ErrnoException ignored) { /* Already removed or no longer a symlink. */ }
+    }
+
+    static synchronized void publishConversion(Context c, File stage, File destination) throws IOException {
+        String path = destination.getPath();
+        String token = origins(c).getString(destination.getName(), null);
+        try {
+            Os.symlink(token, path);
+            try {
+                Os.rename(stage.getPath(), path);
+            } catch (ErrnoException failure) {
+                discardReservation(destination, token);
+                throw failure;
+            }
+        } catch (ErrnoException | RuntimeException e) {
+            IOException failure = new IOException("Cannot publish conversion", e);
+            try {
+                if (!origins(c).edit().remove(destination.getName()).commit())
+                    failure.addSuppressed(new IOException("Cannot release conversion reservation"));
+            } catch (RuntimeException rollback) { failure.addSuppressed(rollback); }
+            throw failure;
+        }
+        origins(c).edit().putBoolean(destination.getName(), false).apply();
     }
 
     private static byte[] transfer(InputStream source, OutputStream out) throws IOException {

@@ -159,8 +159,8 @@ public class SpectrogramPublicationRetryTest {
             };
             assertEquals(Arrays.asList(stem + ".aswf", stem + " (2).aswf"),
                     SpectrogramStorage.preview(local, Arrays.asList(uri, uri), Arrays.asList(raw, raw)));
-            File first = SpectrogramStorage.newConversion(local, uri, raw, txt);
-            File second = SpectrogramStorage.newConversion(local, uri, raw, txt);
+            File first = SpectrogramStorage.newConversion(local, uri, raw, txt, txt);
+            File second = SpectrogramStorage.newConversion(local, uri, raw, txt, txt);
             File dir = new File(sandbox.getRoot(), "spectrograms");
             assertEquals(new File(dir, stem + ".aswf"), first);
             assertEquals(new File(dir, stem + " (2).aswf"), second);
@@ -168,6 +168,241 @@ public class SpectrogramPublicationRetryTest {
             assertFalse(SpectrogramStorage.hasReceipt(local, second));
             assertEquals(invalidTree, SpectrogramStorage.workingDirectory(local));
         } finally { sandbox.delete(); }
+    }
+
+    @Test public void failedRollbackDoesNotQueueForeignConversionAfterRestart() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        java.lang.reflect.Field initialized = SpectrogramStorage.class.getDeclaredField("initialized");
+        initialized.setAccessible(true);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        try {
+            Context local = new android.content.ContextWrapper(isolated) {
+                @Override public File getFilesDir() { return sandbox.getRoot(); }
+                @Override public Context getApplicationContext() { return app.getApplicationContext(); }
+            };
+            File original = sandbox.newFile(prefix + "river-2026-11-28_17-48-04.txt");
+            Uri uri = Uri.fromFile(original);
+            SharedPreferences origins = local.getSharedPreferences("aswf-native", 0);
+            SharedPreferences pending = local.getSharedPreferences("pending-aswf", 0);
+            File stage = SpectrogramStorage.conversionStage(local);
+            byte[] data = {3, 5, 7};
+            java.nio.file.Files.write(stage.toPath(), data);
+            File foreign = SpectrogramStorage.newConversion(local, uri, original.getName(), original, stage);
+            String persisted = origins.getString(foreign.getName(), null);
+            assertNotNull(persisted);
+            byte[] other = {8, 5, 2};
+            java.nio.file.Files.write(foreign.toPath(), other);
+            for (boolean throwing : new boolean[]{false, true}) {
+                Context fail = onCommit(local, "aswf-native", () -> {
+                    if (throwing) throw new IllegalStateException("Reservation write failed");
+                    return false;
+                });
+                java.io.IOException error = assertThrows(java.io.IOException.class, () ->
+                        SpectrogramStorage.publishConversion(fail, stage, foreign));
+                assertTrue(error.getCause() instanceof android.system.ErrnoException);
+                assertEquals(android.system.OsConstants.EEXIST, ((android.system.ErrnoException) error.getCause()).errno);
+                assertEquals(1, error.getSuppressed().length);
+                // Emulate reloading the last durable state after a failed commit.
+                assertTrue(origins.edit().putString(foreign.getName(), persisted).commit());
+                assertArrayEquals(data, java.nio.file.Files.readAllBytes(stage.toPath()));
+                assertArrayEquals(other, java.nio.file.Files.readAllBytes(foreign.toPath()));
+            }
+            File interrupted = SpectrogramStorage.newConversion(local, uri, original.getName(), original, stage);
+            String marker = origins.getString(interrupted.getName(), null);
+            assertNotNull(marker);
+            android.system.Os.symlink(marker, interrupted.getPath());
+            File contested = SpectrogramStorage.newConversion(local, uri, original.getName(), original, stage);
+            android.system.Os.symlink("different-reservation", contested.getPath());
+            File published = SpectrogramStorage.newConversion(local, uri, original.getName(), original, stage);
+            assertNotEquals(foreign, published);
+            android.system.Os.rename(stage.getPath(), published.getPath());
+            // Process death after rename but before consolidating the reservation.
+            synchronized (SpectrogramStorage.class) {
+                try {
+                    initialized.setBoolean(null, false);
+                    assertTrue(SpectrogramStorage.interrupted(local).isEmpty());
+                } finally { initialized.setBoolean(null, true); }
+            }
+            assertFalse(stage.exists());
+            assertFalse(origins.contains(interrupted.getName()));
+            android.system.ErrnoException missing = assertThrows(android.system.ErrnoException.class,
+                    () -> android.system.Os.lstat(interrupted.getPath()));
+            assertEquals(android.system.OsConstants.ENOENT, missing.errno);
+            assertEquals("different-reservation", android.system.Os.readlink(contested.getPath()));
+            assertFalse(pending.contains(foreign.getName()));
+            assertEquals(-1L, pending.getLong(published.getName(), 0));
+            assertArrayEquals(other, java.nio.file.Files.readAllBytes(foreign.toPath()));
+            assertArrayEquals(data, java.nio.file.Files.readAllBytes(published.toPath()));
+            // Once the first free name is reused, the dangling foreign link still
+            // occupies the next one even though File.exists() reports false.
+            File fresh = SpectrogramStorage.conversionStage(local);
+            java.nio.file.Files.write(fresh.toPath(), data);
+            File reused = SpectrogramStorage.newConversion(local, uri, original.getName(), original, fresh);
+            assertEquals(interrupted, reused);
+            SpectrogramStorage.publishConversion(local, fresh, reused);
+            File another = SpectrogramStorage.conversionStage(local);
+            java.nio.file.Files.write(another.toPath(), other);
+            File unique = SpectrogramStorage.newConversion(local, uri, original.getName(), original, another);
+            assertNotEquals(contested, unique);
+            SpectrogramStorage.publishConversion(local, another, unique);
+            assertArrayEquals(data, java.nio.file.Files.readAllBytes(reused.toPath()));
+            assertArrayEquals(other, java.nio.file.Files.readAllBytes(unique.toPath()));
+            assertEquals("different-reservation", android.system.Os.readlink(contested.getPath()));
+            assertThrows(java.io.IOException.class, () -> SpectrogramStorage.newConversion(
+                    local, uri, original.getName(), original, stage));
+        } finally { sandbox.delete(); }
+    }
+
+    @Test public void unsearchablePrivateDirectoryCannotReserveAnUncheckedRecordingName() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        try {
+            Context local = new android.content.ContextWrapper(isolated) {
+                @Override public File getFilesDir() { return sandbox.getRoot(); }
+                @Override public Context getApplicationContext() { return app.getApplicationContext(); }
+            };
+            File directory = sandbox.newFolder("spectrograms");
+            long started = 1700000000000L;
+            String name = SpectrogramName.recording(prefix, started);
+            File existing = new File(directory, name);
+            try (RandomAccessFile output = new RandomAccessFile(existing, "rw")) { output.writeInt(123456); }
+            SharedPreferences origins = local.getSharedPreferences("aswf-native", 0);
+            try {
+                android.system.Os.chmod(directory.getPath(), 0600);
+                java.io.IOException failed = assertThrows(java.io.IOException.class,
+                        () -> SpectrogramStorage.newRecording(local, prefix, started));
+                assertTrue(failed.getCause() instanceof android.system.ErrnoException);
+                assertEquals(android.system.OsConstants.EACCES,
+                        ((android.system.ErrnoException) failed.getCause()).errno);
+                assertTrue(origins.getAll().isEmpty());
+            } finally {
+                android.system.Os.chmod(directory.getPath(), 0700);
+            }
+            File reserved = SpectrogramStorage.newRecording(local, prefix, started);
+            assertNotEquals(existing, reserved);
+            assertFalse(origins.contains(existing.getName()));
+            assertTrue(origins.getBoolean(reserved.getName(), false));
+            try (RandomAccessFile input = new RandomAccessFile(existing, "r")) {
+                assertEquals(123456, input.readInt());
+                assertEquals(-1, input.read());
+            }
+        } finally {
+            sandbox.delete();
+        }
+    }
+
+    @Test public void newRecordingSkipsDanglingLinkWhileRecoveryKeepsConflictName() throws Exception {
+        SpectrogramStorage.interrupted(app);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        try {
+            Context local = new android.content.ContextWrapper(isolated) {
+                @Override public File getFilesDir() { return sandbox.getRoot(); }
+                @Override public Context getApplicationContext() { return app.getApplicationContext(); }
+            };
+            File directory = sandbox.newFolder("spectrograms");
+            long started = 1700000000000L;
+            File link = new File(directory, SpectrogramName.recording(prefix, started));
+            File original = sandbox.newFile(prefix + "source.aswf");
+            File recovery = new File(directory, SpectrogramName.recovery(original.getName(), original.lastModified()));
+            assertNotEquals(link, recovery);
+            SharedPreferences origins = local.getSharedPreferences("aswf-native", 0);
+            android.system.Os.symlink("missing-original", link.getPath());
+            android.system.Os.symlink("missing-recovery", recovery.getPath());
+            File fresh = SpectrogramStorage.newRecording(local, prefix, started);
+            assertNotEquals(link, fresh);
+            assertFalse(origins.contains(link.getName()));
+            assertTrue(origins.getBoolean(fresh.getName(), false));
+            File stage = SpectrogramStorage.createRecoveryStage(local, original);
+            assertEquals(recovery.getPath() + SpectrogramCatalog.STAGING, stage.getPath());
+            assertTrue(origins.getBoolean(recovery.getName(), false));
+            SpectrogramStorage.abandonRecovery(local, stage);
+            assertFalse(stage.exists());
+            assertFalse(origins.contains(recovery.getName()));
+            assertEquals("missing-original", android.system.Os.readlink(link.getPath()));
+            assertEquals("missing-recovery", android.system.Os.readlink(recovery.getPath()));
+        } finally {
+            sandbox.delete();
+        }
+    }
+
+    @Test public void conversionCollisionPreservesForeignBytesAndDropsReservation() throws Exception {
+        failConversionAtPublication(true);
+    }
+
+    @Test public void missingConversionStageReleasesTheReservedName() throws Exception {
+        failConversionAtPublication(false);
+    }
+
+    private void failConversionAtPublication(boolean collision) throws Exception {
+        SpectrogramStorage.interrupted(app);
+        org.junit.rules.TemporaryFolder sandbox = new org.junit.rules.TemporaryFolder(app.getCacheDir());
+        sandbox.create();
+        androidx.test.runner.MonitoringInstrumentation runner =
+                (androidx.test.runner.MonitoringInstrumentation) InstrumentationRegistry.getInstrumentation();
+        try {
+            String stem = prefix + "river-2026-11-28_17-48-04";
+            File txt = sandbox.newFile("Spectrogram-" + stem + ".txt");
+            byte[] original = ("FORMAT: 3\ncomment\n0\n0\n0\n0\nname\ndevice\n1\n5\n1\n0\n3\n0\n0\n0\n0\n0\n"
+                    + "1000\n0\n30\n1\n1\t2\t0\t0\t5\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(txt)) { out.write(original); }
+            File directory = sandbox.newFolder("spectrograms");
+            File dest = new File(directory, stem + ".aswf");
+            File witness = new File(sandbox.getRoot(), "witness.aswf");
+            try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.open(witness.getPath(), 3)) {
+                writer.write(new long[]{9, 3, 5}, 1500000);
+                writer.complete();
+            }
+            byte[] foreign = java.nio.file.Files.readAllBytes(witness.toPath());
+            SharedPreferences origins = isolated.getSharedPreferences("aswf-native", 0);
+            java.util.concurrent.atomic.AtomicBoolean injected = new java.util.concurrent.atomic.AtomicBoolean();
+            Context local = onCommit(isolated, "aswf-native", () -> {
+                if (!origins.contains(dest.getName()) || injected.get()) return true;
+                File[] stages = directory.listFiles((dir, name) -> name.endsWith(".aswf.converting"));
+                if (stages == null || stages.length != 1) return false;
+                if (collision) {
+                    if (!witness.renameTo(dest)) return false;
+                } else if (!stages[0].delete()) return false;
+                injected.set(true);
+                return true;
+            });
+            runner.interceptActivityUsing(new androidx.test.runner.intercepting.SingleActivityFactory<AtomSpectraSpectrogram>(
+                    AtomSpectraSpectrogram.class) {
+                @Override protected AtomSpectraSpectrogram create(android.content.Intent intent) {
+                    return new AtomSpectraSpectrogram() {
+                        @Override public File getFilesDir() { return sandbox.getRoot(); }
+                        @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                            return stores.contains(name) ? local.getSharedPreferences(name, mode)
+                                    : super.getSharedPreferences(name, mode);
+                        }
+                    };
+                }
+            });
+            java.util.concurrent.atomic.AtomicInteger accepted = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicInteger completed = new java.util.concurrent.atomic.AtomicInteger();
+            CountDownLatch done = new CountDownLatch(1);
+            try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                         androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> new SpectrogramLoader(a).open(Collections.singletonList(Uri.fromFile(txt)),
+                        accepted::incrementAndGet, () -> { completed.incrementAndGet(); done.countDown(); }));
+                assertTrue(done.await(15, TimeUnit.SECONDS));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertTrue("Conversion never reached the reservation", injected.get());
+                assertEquals(0, accepted.get());
+                assertEquals(1, completed.get());
+                assertArrayEquals(original, java.nio.file.Files.readAllBytes(txt.toPath()));
+                if (collision) assertArrayEquals(foreign, java.nio.file.Files.readAllBytes(dest.toPath()));
+                else assertFalse(dest.exists());
+                assertEquals(collision ? 1 : 0, directory.list().length);
+                assertFalse(isolated.getSharedPreferences("pending-aswf", 0).contains(dest.getName()));
+                assertFalse("Failed conversion left an origin for " + dest, origins.contains(dest.getName()));
+            }
+        } finally {
+            runner.useDefaultInterceptingActivityFactory();
+            sandbox.delete();
+        }
     }
 
     @Test public void closingDestinationFailureStillReleasesTheLockAndFinishesExactlyOnce() throws Exception {

@@ -37,6 +37,13 @@ public class SpectrogramRecordingRegressionTest {
     private final BlockingQueue<String> events = new LinkedBlockingQueue<>();
     private final BlockingQueue<Long> confirmations = new LinkedBlockingQueue<>();
     private final AtomicBoolean full = new AtomicBoolean();
+    private final List<File> ownedRecordings = new ArrayList<>();
+
+    private void awaitTestRecording() throws Exception {
+        await("opened");
+        ownedRecordings.add(data.archive().tail().file);
+    }
+
     private SpectrogramRecorder recorder;
     private volatile Exception failure;
     private static final long TIME = 1700000000000L;
@@ -52,13 +59,17 @@ public class SpectrogramRecordingRegressionTest {
     }
 
     private SpectrogramRecorder newRecorder(Context context) {
+        return newRecorder(context, file -> full.get() ? 0 : Long.MAX_VALUE / 2);
+    }
+
+    private SpectrogramRecorder newRecorder(Context context, SpectrogramRecorder.FreeSpace space) {
         return new SpectrogramRecorder(context, new SpectrogramRecorder.Listener() {
             public void opened() { events.add("opened"); }
             public void confirmed(long timeMillis) { confirmations.add(timeMillis); }
             public void updated() { events.add("updated"); }
             public void closed() { events.add("closed"); }
             public void failed(Exception e) { failure = e; events.add("failed"); }
-        }, file -> full.get() ? 0 : Long.MAX_VALUE / 2);
+        }, space);
     }
 
     private void await(String expected) throws Exception {
@@ -95,6 +106,7 @@ public class SpectrogramRecordingRegressionTest {
         } finally {
             data.clear();
             SpectrogramStorage.endExport();
+            SpectrogramTestRecordings.release(app, ownedRecordings);
         }
     }
 
@@ -582,6 +594,91 @@ public class SpectrogramRecordingRegressionTest {
         clock.setLong(recorder, SystemClock.elapsedRealtime() - millis);
     }
 
+    @Test public void temporaryFileGrowthDoesNotTurnIntoANegativeWriteRate() throws Exception {
+        stop();
+        java.util.concurrent.atomic.AtomicLong prefix = new java.util.concurrent.atomic.AtomicLong();
+        recorder = newRecorder(app, file -> {
+            // The space query happens between measuring length and writing the next row.
+            long length = prefix.getAndSet(0);
+            if (length != 0) {
+                try (java.io.RandomAccessFile handle = new java.io.RandomAccessFile(file, "rw")) {
+                    handle.setLength(length);
+                } catch (IOException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            return Long.MAX_VALUE / 2;
+        });
+        frame(sample(10, 20, 10, TIME));
+        awaitTestRecording();
+        File file = parts().get(0).file;
+        prefix.set(file.length());
+        try (java.io.RandomAccessFile handle = new java.io.RandomAccessFile(file, "rw")) {
+            handle.setLength(prefix.get() + 65536);
+        }
+        ageClock("lastSizeTime", 1500);
+        frame(sample(13, 25, 12, TIME + 2000));
+        await("updated");
+        java.lang.reflect.Field rate = SpectrogramRecorder.class.getDeclaredField("bytesPerSecond");
+        rate.setAccessible(true);
+        double initial = rate.getDouble(recorder);
+        assertTrue(initial > 0);
+        assertEquals(0, prefix.get());
+        ageClock("lastSizeTime", 1500);
+        frame(sample(17, 26, 14, TIME + 4000));
+        await("updated");
+        assertEquals(initial, rate.getDouble(recorder), 0);
+        stop();
+        assertNull(failure);
+        row(file, 0, new long[]{3, 5, 0, 0}, 2000000, TIME + 2000);
+        row(file, 1, new long[]{4, 1, 0, 0}, 2000000, TIME + 4000);
+    }
+
+    @Test public void automaticCheckpointConfirmsBoundaryOnceEvenWhenEarlySyncIsDue() throws Exception {
+        frame(sample(10, 20, 10, TIME));
+        awaitTestRecording();
+        File file = parts().get(0).file;
+        for (int i = 1; i <= 256; i++) {
+            if (i == 256) ageClock("lastSyncTime", 300001);
+            frame(sample(10 + i, 20 + 2 * i, 10 + 2 * i, TIME + i * 2000L));
+            await("updated");
+            if (i < 256) assertTrue(confirmations.isEmpty());
+        }
+        assertEquals(Long.valueOf(TIME + 512000), confirmations.poll());
+        try (aswf8.AswfReader reader = aswf8.AswfReader.openLive(file.getPath())) {
+            assertEquals(256, reader.confirmedRowCount());
+            assertFalse(reader.isComplete());
+        }
+        stop();
+        assertNull(failure);
+        assertTrue(confirmations.isEmpty());
+        row(file, 255, new long[]{1, 2, 0, 0}, 2000000, TIME + 512000);
+    }
+
+    @Test public void observedWriteRateStopsBeforeReserveIsExhausted() throws Exception {
+        stop();
+        long reserve = 8L * 1024 * 1024 + 8L * 4;
+        recorder = newRecorder(app, file -> full.get() ? reserve + 1 : Long.MAX_VALUE / 2);
+        frame(sample(10, 20, 10, TIME));
+        awaitTestRecording();
+        frame(sample(13, 25, 12, TIME + 2000));
+        await("updated");
+        File file = parts().get(0).file;
+        ageClock("lastSizeTime", 1500);
+        full.set(true);
+        frame(sample(17, 26, 14, TIME + 4000));
+        await("failed");
+        assertTrue(failure instanceof IOException);
+        stop();
+        assertEquals(Long.valueOf(TIME + 2000), confirmations.poll());
+        assertTrue(confirmations.isEmpty());
+        try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+            assertTrue(reader.isComplete());
+            assertEquals(1, reader.rowCount());
+        }
+        row(file, 0, new long[]{3, 5, 0, 0}, 2000000, TIME + 2000);
+    }
+
     @Test public void earlySyncConfirmsOnlyWrittenRowsAndDoesNotConfirmEveryFollowingFrame() throws Exception {
         android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
         String key = SpectrogramRecorder.EARLY_SYNC;
@@ -808,6 +905,11 @@ public class SpectrogramRecordingRegressionTest {
 
     private File identityRecording(int session, int initialSequence, double[] inline, boolean single,
                                    boolean complete) throws Exception {
+        return identityRecording(session, initialSequence, inline, single, complete, false);
+    }
+
+    private File identityRecording(int session, int initialSequence, double[] inline, boolean single,
+                                   boolean complete, boolean mergeRows) throws Exception {
         Spectrum template = sample(10, 20, 10, TIME);
         JSONArray calibration = new JSONArray();
         for (double value : template.getSpectrumCalibration().getCoeffArray()) calibration.put(value);
@@ -823,8 +925,10 @@ public class SpectrogramRecordingRegressionTest {
         File file = SpectrogramStorage.newRecording(app, "identity", TIME);
         try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(
                 file.getPath(), metadata, 4, new long[]{10, 20, 0, 0})) {
-            writer.write(aswf8.Spectrum.of((TIME + 2000) * 10000L, 2000000L, session, initialSequence,
-                    inline == null ? 0 : 255, new long[]{3, 5, 0, 0}, inline, null));
+            long duration = mergeRows ? 3000 : 2000;
+            long[] counts = mergeRows ? new long[]{4, 6, 0, 0} : new long[]{3, 5, 0, 0};
+            writer.write(aswf8.Spectrum.of((TIME + duration) * 10000L, duration * 1000L, session, initialSequence,
+                    inline == null ? 0 : 255, counts, inline, null));
             if (!single)
                 writer.write(aswf8.Spectrum.of((TIME + 3000) * 10000L, 1000000L, session, initialSequence + 1, 0,
                         new long[]{1, 1, 0, 0}, null, null));
@@ -942,9 +1046,17 @@ public class SpectrogramRecordingRegressionTest {
         replaceStageAtPublication(1, 7);
     }
 
+    @Test public void resumeRejectsExtraRowAfterCatalogCommitEvenWhenTotalsMatch() throws Exception {
+        replaceStageAtPublication(1, 0, true);
+    }
+
     private void replaceStageAtPublication(int session, int sequence) throws Exception {
+        replaceStageAtPublication(session, sequence, false);
+    }
+
+    private void replaceStageAtPublication(int session, int sequence, boolean split) throws Exception {
         stop();
-        File original = identityRecording(1, 0, null);
+        File original = identityRecording(1, 0, null, split, true, split);
         File alternate = identityRecording(session, sequence, null);
         String series = SpectrogramCatalog.id(app, original);
         byte[] before = Files.readAllBytes(original.toPath());
@@ -969,7 +1081,7 @@ public class SpectrogramRecordingRegressionTest {
             await("failed");
             stop();
             assertTrue(replaced.get());
-            assertEquals("Unexpected recording identity", failure.getMessage());
+            assertEquals(split ? "ASWF history changed" : "Unexpected recording identity", failure.getMessage());
             assertNull(data.archive());
             assertTrue(confirmations.isEmpty());
             assertArrayEquals(before, Files.readAllBytes(original.toPath()));
@@ -1171,6 +1283,95 @@ public class SpectrogramRecordingRegressionTest {
             assertTrue(reader.metadata().getJSONObject("original").getBoolean("gap_before"));
             assertArrayEquals(new double[]{14, 26, 0, 0}, reader.baseline(), 0);
         }
+    }
+
+    @Test public void failedBoundaryCallbackRejectsOldGenerationUntilReset() throws Exception {
+        stop();
+        AtomicBoolean failFirstClose = new AtomicBoolean(true);
+        IllegalStateException signal = new IllegalStateException("Test boundary callback");
+        BlockingQueue<Throwable> errors = new LinkedBlockingQueue<>();
+        recorder = new SpectrogramRecorder(app, new SpectrogramRecorder.Listener() {
+            public void opened() { events.add("opened"); }
+            public void updated() { events.add("updated"); }
+            public void confirmed(long timeMillis) { confirmations.add(timeMillis); }
+            public void failed(Exception e) { failure = e; events.add("failed"); }
+            public void closed() {
+                if (failFirstClose.compareAndSet(true, false)) {
+                    // Only the failing worker exits. Do not change the process exception handler.
+                    Thread thread = Thread.currentThread();
+                    Thread.UncaughtExceptionHandler original = thread.getUncaughtExceptionHandler();
+                    thread.setUncaughtExceptionHandler((t, e) -> {
+                        if (e == signal) errors.add(e);
+                        else original.uncaughtException(t, e);
+                    });
+                    throw signal;
+                }
+                events.add("closed");
+            }
+        });
+        frame(sample(1, 2, 1, TIME));
+        awaitTestRecording();
+        frame(sample(4, 6, 3, TIME + 2000));
+        await("updated");
+        recorder.boundary(false);
+        frame(sample(40, 60, 30, TIME + 5000));
+        assertSame(signal, errors.poll(10, TimeUnit.SECONDS));
+        // A clearing boundary is a FIFO barrier after the discarded frame.
+        recorder.boundary(true);
+        assertEquals("updated", events.poll(10, TimeUnit.SECONDS));
+        assertTrue(events.isEmpty());
+        assertNull(data.archive());
+        row(ownedRecordings.get(0), 0, new long[]{3, 4, 0, 0}, 2000000, TIME + 2000);
+
+        frame(sample(2, 3, 4, TIME + 8000));
+        awaitTestRecording();
+        frame(sample(7, 9, 6, TIME + 10000));
+        await("updated");
+        stop();
+        assertNull(failure);
+        assertEquals(2, ownedRecordings.size());
+        assertNotEquals(ownedRecordings.get(0), ownedRecordings.get(1));
+        row(ownedRecordings.get(1), 0, new long[]{5, 6, 0, 0}, 2000000, TIME + 10000);
+    }
+
+    @Test public void resumeRejectsExactSnapshotOfSupersededPart() throws Exception {
+        frame(sample(10, 20, 10, TIME));
+        awaitTestRecording();
+        Spectrum firstSnapshot = sample(13, 25, 12, TIME + 2000);
+        frame(firstSnapshot);
+        await("updated");
+        stop();
+        File first = parts().get(0).file;
+
+        recorder = newRecorder();
+        recorder.requestResume(first);
+        frame(sample(100, 100, 30, TIME + 20000));
+        awaitTestRecording();
+        frame(sample(104, 107, 32, TIME + 22000));
+        await("updated");
+        stop();
+        assertNull(failure);
+        File tail = parts().get(1).file;
+        List<File> series = java.util.Arrays.asList(first, tail);
+        assertEquals(series, SpectrogramCatalog.lastSeries(app, tail));
+        assertTrue(SpectrogramCatalog.lastSeries(app, first).isEmpty());
+        assertTrue(SpectrogramRecovery.matches(first, "test-detector", firstSnapshot));
+        byte[] before = java.nio.file.Files.readAllBytes(first.toPath());
+        byte[] last = java.nio.file.Files.readAllBytes(tail.toPath());
+        SpectrogramArchive visible = data.archive();
+
+        recorder = newRecorder();
+        recorder.requestResume(first);
+        frame(firstSnapshot);
+        await("failed");
+        stop();
+        assertEquals(app.getString(R.string.spg_resume_unavailable), failure.getMessage());
+        assertSame(visible, data.archive());
+        assertEquals(2, visible.total);
+        assertEquals(series, SpectrogramCatalog.lastSeries(app, tail));
+        assertFalse(SpectrogramCatalog.alreadyRecovered(app, first));
+        assertArrayEquals(before, java.nio.file.Files.readAllBytes(first.toPath()));
+        assertArrayEquals(last, java.nio.file.Files.readAllBytes(tail.toPath()));
     }
 
     @Test public void resumeAfterMissingEarlierPartKeepsCatalogAndRetriesWithAllRows() throws Exception {
@@ -1555,6 +1756,40 @@ public class SpectrogramRecordingRegressionTest {
         row(file, 0, new long[]{4, 7, 0, 0}, 1000000, TIME + 1000);
     }
 
+    @Test public void suspensionFlushFailureRejectsQueuedResumeAndKeepsBothRecordings() throws Exception {
+        File original = identityRecording(1, 0, null);
+        ownedRecordings.add(original);
+        String series = SpectrogramCatalog.id(app, original);
+        byte[] before = Files.readAllBytes(original.toPath());
+        frame(sample(1, 2, 1, TIME));
+        awaitTestRecording();
+        File first = data.archive().tail().file;
+        frame(sample(2, 4, 2, TIME + 1000));
+        recorder.suspended();
+        // Queue the resume before the worker gets the final flush error for the first file.
+        recorder.requestResume(original);
+        full.set(true);
+        frame(sample(14, 26, 13, TIME + 3000));
+        await("failed");
+        assertTrue(failure instanceof IOException);
+        assertFalse(recorder.acceptingFrames());
+        full.set(false);
+        frame(sample(20, 32, 15, TIME + 5000));
+        recorder.boundary(false);
+        stop();
+        assertFalse("Failed generation reopened the recorder: " + events, events.contains("opened"));
+        assertTrue("Unexpected callbacks: " + events, events.isEmpty());
+        assertEquals(java.util.Collections.singletonList(original), SpectrogramCatalog.files(app, series));
+        assertEquals(first, data.archive().tail().file);
+        assertArrayEquals(before, Files.readAllBytes(original.toPath()));
+        try (aswf8.AswfReader a = aswf8.AswfReader.open(first.getPath());
+             aswf8.AswfReader b = aswf8.AswfReader.open(original.getPath())) {
+            assertEquals(0, a.rowCount());
+            assertEquals(2, b.rowCount());
+            assertArrayEquals(new long[]{1, 1, 0, 0}, b.readRow(1).counts);
+        }
+    }
+
     @Test public void suspensionBeforeFirstFrameAndDeviceSwitchKeepBothPhysicalTailsDistinct() throws Exception {
         recorder.suspended();
         frame(sample(10, 20, 10, TIME));
@@ -1596,5 +1831,79 @@ public class SpectrogramRecordingRegressionTest {
         assertNull(failure);
         assertEquals(1, parts().size());
         row(parts().get(0).file, 0, new long[]{3, 1, 0, 0}, 2000000, 2000);
+    }
+
+    @Test public void clearWithoutFramesAndPausedClearLeaveNoJoinedTail() throws Exception {
+        recorder.boundary(true);
+        await("updated");
+        assertNull(data.archive());
+        assertNull(failure);
+        frame(sample(10, 20, 10, TIME));
+        awaitTestRecording();
+        frame(sample(13, 25, 12, TIME + 2000));
+        await("updated");
+        File original = parts().get(0).file;
+        recorder.boundary(true, true);
+        await("closed");
+        await("updated");
+        assertNull(data.archive());
+        assertTrue(events.isEmpty());
+        frame(sample(20, 30, 20, TIME + 10000));
+        awaitTestRecording();
+        frame(sample(24, 37, 22, TIME + 12000));
+        await("updated");
+        stop();
+        assertNull(failure);
+        assertEquals(1, parts().size());
+        File fresh = parts().get(0).file;
+        assertNotEquals(original, fresh);
+        row(original, 0, new long[]{3, 5, 0, 0}, 2000000, TIME + 2000);
+        row(fresh, 0, new long[]{4, 7, 0, 0}, 2000000, TIME + 12000);
+    }
+
+    @Test public void resumeWithoutFrameBeforePauseAndEmptyResumeIdentityAreRejected() throws Exception {
+        frame(sample(10, 20, 10, TIME));
+        awaitTestRecording();
+        frame(sample(13, 25, 12, TIME + 2000));
+        await("updated");
+        stop();
+        File original = parts().get(0).file;
+        byte[] originalBytes = Files.readAllBytes(original.toPath());
+        File orphan = new File(app.getCacheDir(), "orphan-" + java.util.UUID.randomUUID() + ".aswf");
+        Files.copy(original.toPath(), orphan.toPath());
+        byte[] orphanBytes = Files.readAllBytes(orphan.toPath());
+        try {
+            recorder = newRecorder();
+            recorder.requestResume(orphan);
+            recorder.boundary(false, true);
+            frame(sample(20, 30, 20, TIME + 10000));
+            awaitTestRecording();
+            assertEquals(1, parts().size());
+            assertNotEquals(orphan, parts().get(0).file);
+            row(orphan, 0, new long[]{3, 5, 0, 0}, 2000000, TIME + 2000);
+            stop();
+            assertNull(failure);
+            assertArrayEquals(orphanBytes, Files.readAllBytes(orphan.toPath()));
+            failure = null; events.clear();
+            recorder = newRecorder();
+            recorder.requestResume(orphan);
+            frame(sample(10, 20, 10, TIME));
+            await("failed");
+            assertTrue(failure instanceof IOException); assertEquals(app.getString(R.string.spg_resume_unavailable), failure.getMessage());
+            stop();
+            assertArrayEquals(orphanBytes, Files.readAllBytes(orphan.toPath()));
+            failure = null; events.clear();
+            recorder = newRecorder();
+            recorder.requestResume(original);
+            recorder.frame(sample(10, 20, 10, TIME), null, 2, false,
+                    null, 0, null, SensitivityProfile.NANO8);
+            await("failed");
+            assertTrue(failure instanceof IOException); assertEquals(app.getString(R.string.spg_resume_unavailable), failure.getMessage());
+            stop();
+            assertArrayEquals(originalBytes, Files.readAllBytes(original.toPath()));
+        } finally {
+            if (recorder != null) stop();
+            Files.deleteIfExists(orphan.toPath());
+        }
     }
 }

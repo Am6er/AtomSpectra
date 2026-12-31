@@ -54,12 +54,55 @@ try {
 foreach ($metric in 'LINE','BRANCH') {
     $item = $actual | Where-Object Metric -eq $metric
     $raw = $fixture.report.SelectSingleNode("counter[@type='$metric']")
-    $removed = if ($metric -eq 'LINE') { 19 } else { 237 }
+    $removed = if ($metric -eq 'LINE') { 19 } else { 273 }
     if ($item.Covered -ne [int]$raw.covered -or $item.Excluded -ne $removed -or
         $item.Remaining -ne [int]$raw.missed - $removed -or
         $item.Reachable -ne $item.Covered + $item.Remaining -or
         $item.Percent -ne [Math]::Round(100d * $item.Covered / $item.Reachable, 3)) {
         throw "Unexpected $metric normalization"
+    }
+}
+
+$copy = $fixture.Clone()
+$confirmation = $copy.SelectSingleNode("//sourcefile[@name='SpectrogramRecorder.java']/line[@nr='601']")
+$confirmation.mb = '0'
+$confirmation.cb = '2'
+Assert-RejectedReport 'Review branch proof for */SpectrogramRecorder.java#601' {
+    Measure-SpectrogramReport 'Partial confirmation after append' $copy
+}
+
+foreach ($case in @('SpectrogramPicker.java',324), @('SpectrogramPicker.java',467),
+        @('SpectrogramPicker.java',686), @('SpectrogramPicker.java',696), @('SpectrogramLoader.java',299),
+        @('SpectrogramSearchDialog.java',397), @('SpectrogramSearchDialog.java',440),
+        @('AtomSpectraSpectrogram.java',664), @('AtomSpectraSpectrogram.java',1035),
+        @('AtomSpectraSpectrogram.java',1420), @('AtomSpectraSpectrogram.java',1619),
+        @('AtomSpectraSpectrogram.java',1633), @('AtomSpectraSpectrogram.java',1849),
+        @('SpectrogramNavigator.java',81), @('SpectrogramNavigator.java',284),
+        @('SpectrogramNavigator.java',928), @('SpectrogramNavigator.java',946),
+        @('SpectrogramNavigator.java',969), @('AtomSpectraSpectrogramView.java',3408),
+        @('SpectrogramRecorder.java',650), @('SpectrogramRecorder.java',678),
+        @('AtomSpectraSpectrogramView.java',1514), @('SpectrogramNavigator.java',824), @('SpectrogramNavigator.java',914),
+        @('AtomSpectraSpectrogramView.java',524), @('AtomSpectraSpectrogramView.java',997)) {
+    $file, $nr = $case
+    $copy = $fixture.Clone()
+    $node = $copy.SelectSingleNode("//sourcefile[@name='$file']/line[@nr='$nr']")
+    $missed = if (($file -eq 'AtomSpectraSpectrogram.java' -and $nr -in 664,1633) -or
+            ($file -eq 'SpectrogramRecorder.java' -and $nr -eq 678) -or
+            ($file -eq 'SpectrogramNavigator.java' -and $nr -in 81,914)) { 1 } else { 0 }
+    $node.cb = [string]([int]$node.mb + [int]$node.cb - $missed)
+    $node.mb = [string]$missed
+    Assert-RejectedReport "Review branch proof for */$file#$nr" {
+        Measure-SpectrogramReport 'Unexpected dialog lifecycle outcome' $copy
+    }
+}
+
+foreach ($nr in 673,900,1041,1265,1408,2485) {
+    $copy = $fixture.Clone()
+    $node = $copy.SelectSingleNode("//sourcefile[@name='AtomSpectraSpectrogramView.java']/line[@nr='$nr']")
+    $node.cb = [string]([int]$node.mb + [int]$node.cb)
+    $node.mb = '0'
+    Assert-RejectedReport "Review branch proof for */AtomSpectraSpectrogramView.java#$nr" {
+        Measure-SpectrogramReport 'Unexpected gesture or zoom outcome' $copy
     }
 }
 
@@ -84,11 +127,20 @@ if ($guardGap.Count -ne 1 -or $guardGap[0].MissedBranches -ne 1 -or $guardGap[0]
     throw 'Inventory lost a reachable outcome or included a proven exclusion'
 }
 
+# A successful inventory still has a header, and no placeholder data row.
+$emptyTable = @(ConvertTo-SpectrogramGapTable @())
+$partialTable = @(ConvertTo-SpectrogramGapTable $gaps)
+if ($emptyTable.Count -ne 1 -or $emptyTable[0] -cne $partialTable[0] -or
+        $partialTable.Count -ne 1 + $gaps.Count -or
+        @($emptyTable | ConvertFrom-Csv -Delimiter "`t").Count -ne 0) {
+    throw 'Empty and partial gap tables must share the same schema'
+}
+
 $guard.mb = '0'
 $guard.cb = '2'
 Assert-RejectedReport 'Review branch proof' { Measure-SpectrogramReport 'Now covered' $copy }
 $copy = $fixture.Clone()
-$copy.SelectSingleNode("//sourcefile[@name='AtomSpectraSpectrogramView.java']/line[@nr='3620']").ci = '1'
+$copy.SelectSingleNode("//sourcefile[@name='AtomSpectraSpectrogramView.java']/line[@nr='3631']").ci = '1'
 Assert-RejectedReport 'Review line proof' { Measure-SpectrogramReport 'Now called' $copy }
 $copy = $fixture.Clone()
 $copy.SelectSingleNode('//class').name = 'different/Class'

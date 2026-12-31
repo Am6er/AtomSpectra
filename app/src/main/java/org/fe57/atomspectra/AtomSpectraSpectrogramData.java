@@ -593,6 +593,13 @@ public class AtomSpectraSpectrogramData {
         }
     }
 
+    // A recorder notification may still be queued when the user opens a menu.
+    boolean canCloseCompleted(Snapshot shown) {
+        synchronized (spectrogramSync) {
+            return shown != null && hasCompletedSegments() && archive == shown.source && archive.tail() == shown.tail;
+        }
+    }
+
     // Rebase the current file atomically. In-flight exports keep their original, immutable offsets.
     boolean closeCompleted(SpectrogramArchive expected, SpectrogramArchive.Part tail) {
         synchronized (spectrogramSync) {
@@ -757,6 +764,7 @@ public class AtomSpectraSpectrogramData {
 
         private Snapshot(Snapshot page, long first, long total, SpectrogramArchive source) {
             this.source = source;
+            tail = source.tail();
             this.first = first;
             columns = page.columns;
             segments = page.segments;
@@ -766,6 +774,8 @@ public class AtomSpectraSpectrogramData {
         }
 
         final SpectrogramArchive source;
+        // A new part can start before its first row. The total alone cannot identify it.
+        final SpectrogramArchive.Part tail;
         private final long first, total;
         private final int columns;
 
@@ -781,6 +791,7 @@ public class AtomSpectraSpectrogramData {
 
         private Snapshot(List<SegmentData> segments, List<Integer> selectionShifts, long first, long total, SpectrogramArchive source) {
             this.source = source;
+            tail = source == null ? null : source.tail();
             this.first = first;
             this.total = total;
             int max = 0;
@@ -1122,7 +1133,7 @@ public class AtomSpectraSpectrogramData {
     public Snapshot takeSnapshot() {
         synchronized (spectrogramSync) {
             if (held != null) {
-                if (held.total != archive.total) held = new Snapshot(held, archive.total);
+                if (held.total != archive.total || held.tail != archive.tail()) held = new Snapshot(held, archive.total);
                 return held;
             }
             if (cached != null) {

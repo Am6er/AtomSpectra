@@ -136,7 +136,8 @@ final class SpectrogramDirect implements Closeable {
     private int readers;
     private boolean closed;
     private boolean inputClosed, outputClosed;
-    private long expectedSize;
+    // A failed first length check must never validate an empty file.
+    private long expectedSize = -1;
     private final StructStat identity;
 
     private SpectrogramDirect(File file, Uri uri, String id, ParcelFileDescriptor fd, boolean create) throws IOException {
@@ -220,7 +221,14 @@ final class SpectrogramDirect implements Closeable {
         }
     }
 
-    void wrote() throws IOException { expectedSize = output.getChannel().size(); }
+    void wrote() throws IOException {
+        java.nio.channels.FileChannel channel = output.getChannel();
+        long length = channel.size();
+        // Another descriptor can truncate the file without moving our cursor.
+        // On resume the cursor may still precede a valid, existing trailer.
+        if (length < Math.max(1L, channel.position())) throw new IOException("ASWF length changed");
+        expectedSize = length;
+    }
 
     void checkUnchanged() throws IOException {
         checkPath();

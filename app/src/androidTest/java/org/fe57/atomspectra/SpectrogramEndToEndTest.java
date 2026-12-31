@@ -379,6 +379,26 @@ public class SpectrogramEndToEndTest {
         try {
             button(R.id.pickerOpen);
             waitOnWorker("SAF provider blocked in openDocument", () -> gate.length() == 1);
+            if (!close && !cancel) {
+                Uri requested = folder.findFile(prefix + "Delayed.aswf").getUri();
+                java.lang.reflect.Field picker = AtomSpectraSpectrogram.class.getDeclaredField("picker");
+                java.lang.reflect.Field loader = AtomSpectraSpectrogram.class.getDeclaredField("loader");
+                java.lang.reflect.Field callback = SpectrogramPicker.class.getDeclaredField("callback");
+                picker.setAccessible(true);
+                loader.setAccessible(true);
+                callback.setAccessible(true);
+                screen.onActivity(a -> {
+                    try {
+                        Object owner = picker.get(a), pendingCopy = loader.get(a);
+                        assertNotNull(pendingCopy);
+                        assertTrue(a.findViewById(R.id.spgOpen).performClick());
+                        assertSame(owner, picker.get(a));
+                        // Replay the original picker result while the first copy is still blocked.
+                        ((SpectrogramPicker.Callback) callback.get(owner)).open(java.util.Collections.singletonList(requested));
+                        assertSame(pendingCopy, loader.get(a));
+                    } catch (IllegalAccessException error) { throw new AssertionError(error); }
+                });
+            }
             java.util.Set<File> added = stagingFiles();
             added.removeAll(before);
             assertEquals(1, added.size());
@@ -670,6 +690,47 @@ public class SpectrogramEndToEndTest {
         assertNotNull(folder.findFile(prefix + "Second.aswf"));
     }
 
+    @Test public void fullIntervalResolvedWhileStoppedAppliesOnReturn() throws Exception {
+        open("First");
+        button(R.id.spgLocation);
+        input("10:00:10", "10:00:30");
+        label(android.R.string.ok);
+        waitFor("partial window", () -> activity.hasWindowFocus()
+                && state.intervalLines == 20 && !state.fitTime);
+        AtomSpectraSpectrogramData.Snapshot page = plot().getSnapshot();
+        assertEquals(ROWS, page.rowCount());
+        assertEquals(1, page.stride());
+        button(R.id.spgLocation);
+        input("10:00:00", "10:02:00");
+        java.lang.reflect.Field field = SpectrogramIntervals.class.getDeclaredField("worker");
+        field.setAccessible(true);
+        java.util.concurrent.ExecutorService worker =
+                (java.util.concurrent.ExecutorService) field.get(activity.intervals);
+        CountDownLatch release = new CountDownLatch(1);
+        java.util.concurrent.Future<?> gate = worker.submit(() -> {
+            assertTrue(release.await(20, TimeUnit.SECONDS));
+            return null;
+        });
+        try {
+            label(android.R.string.ok);
+            screen.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
+            assertFalse(state.fitTime);
+        } finally {
+            release.countDown();
+        }
+        gate.get(5, TimeUnit.SECONDS);
+        worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        test.waitForIdleSync();
+        assertTrue("The whole file was requested before leaving", state.fitTime);
+        assertEquals(0, state.intervalLines);
+        screen.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+        waitFor("whole file on return", () -> activity.hasWindowFocus()
+                && plot().getSnapshot().source == page.source
+                && page.globalRow(plot().getVisibleStartRow()) == 0
+                && page.globalRow(plot().getVisibleEndRow()) == ROWS - 1);
+    }
+
+
     @Test public void timeWindowAcrossCalibrationChangeDropsOldEnergyRequest() throws Exception {
         writeRecording("EnergyGrid", 0, ROWS, i -> 0L, i -> i < 60 ? SCALE : new double[]{0, 3});
         open("EnergyGrid");
@@ -869,6 +930,32 @@ public class SpectrogramEndToEndTest {
                 text.replace(0, text.length(), i == 0 ? low : high);
             }
         });
+    }
+
+    @Test public void energyNoteReportsOnlyTheDisplayedUpperBoundChangingAfterChannelRounding() throws Exception {
+        writeRecording("EnergyUpper", 0, ROWS, i -> 0L, i -> new double[]{0, 1});
+        open("EnergyUpper");
+        button(R.id.spgMore);
+        label(R.string.smenu_energy);
+        input("0", "33.5");
+        label(android.R.string.ok);
+        waitFor("rounded upper channel", () -> activity.hasWindowFocus()
+                && state.energyRequest != null && state.energyRequest.high == 33.5
+                && plot().visibleEnergyMin() == 0 && plot().visibleEnergyMax() >= 34);
+        button(R.id.spgMore);
+        label(R.string.smenu_energy);
+        fields(2, edits -> {
+            assertEquals("0", edits.get(0).getText().toString());
+            assertEquals("33.5", edits.get(1).getText().toString());
+            java.text.DecimalFormat format = new java.text.DecimalFormat("0.##");
+            String actual = activity.getString(R.string.energy_actual, format.format(0),
+                    format.format(plot().visibleEnergyMax()));
+            assertTrue(actual, window().stream().anyMatch(v -> v instanceof TextView
+                    && actual.contentEquals(((TextView) v).getText())));
+        });
+        label(android.R.string.cancel);
+        waitFor("unchanged energy interval", () -> activity.hasWindowFocus()
+                && state.energyRequest.low == 0 && state.energyRequest.high == 33.5);
     }
 
     @Test public void roundedEnergyFieldsKeepUntouchedBoundsExact() throws Exception {
@@ -1467,6 +1554,47 @@ public class SpectrogramEndToEndTest {
                 && state.previewVisible && activity.hasWindowFocus());
     }
 
+    @Test public void backClearsTheProbeThenCancelsAnInProgressSliceWithoutClosingTheRecording() throws Exception {
+        open("First");
+        SpectrogramArchive archive = data.archive();
+        waitFor("rows available for probe", () -> plot().probeY(32) > 0 && activity.hasWindowFocus());
+        screen.onActivity(a -> {
+            float x = plot().getWidth() * .45f;
+            gesture(plot(), x, x, plot().probeY(32), false);
+        });
+        waitFor("probe visible", () -> activity.findViewById(R.id.probeBar).isShown() && plot().rates().inspecting());
+        test.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+        waitFor("back removes only the probe", () -> !plot().rates().inspecting()
+                && !activity.findViewById(R.id.probeBar).isShown() && activity.hasWindowFocus());
+        assertSame(archive, data.archive());
+        button(R.id.spgSelect);
+        waitFor("select rows", () -> plot().sliceArmed() && plot().probeY(32) > 0);
+        screen.onActivity(a -> {
+            long down = SystemClock.uptimeMillis();
+            float x = plot().getWidth() * .45f;
+            int index = 0;
+            for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}) {
+                MotionEvent event = MotionEvent.obtain(down, down + 16 * index++, action, x,
+                        plot().probeY(action == MotionEvent.ACTION_DOWN ? 20 : 32), 0);
+                try { plot().dispatchTouchEvent(event); } finally { event.recycle(); }
+                if (action == MotionEvent.ACTION_MOVE) {
+                    assertTrue(plot().drawingSlice());
+                    assertFalse(plot().sliceArmed());
+                    a.onBackPressed();
+                    assertFalse(a.isFinishing());
+                    assertFalse(plot().drawingSlice());
+                }
+            }
+        });
+        waitFor("release leaves selection empty", () -> !plot().drawingSlice() && !plot().sliceArmed()
+                && !state.fgSelected && activity.hasWindowFocus());
+        assertSame(archive, data.archive());
+        button(R.id.spgSelect);
+        waitFor("can select again", () -> plot().sliceArmed());
+        drawRows(20, 32, false);
+        waitFor("next selection keeps both endpoints", () -> plot().sliceFirst() == 20 && plot().sliceLast() == 32);
+    }
+
     @Test public void drawnSliceComparesToFixedBackgroundAndSurvivesRotation() throws Exception {
         open("First");
         select(true, "10:00:02", "10:00:07", 2, 6);
@@ -2063,6 +2191,33 @@ public class SpectrogramEndToEndTest {
             assertEquals(10, reader.readRow(0).counts[10]);
         }
     }
+
+    @Test public void reopeningAfterPeakSearchIgnoresTheOldResultAndUsesNewRows() throws Exception {
+        open("First");
+        rowsCommand(R.string.spg_view_all);
+        waitFor("first peak", () -> plot().visiblePeak() == ROWS - 1);
+        button(R.id.spgSearch);
+        AtomicReference<View> stale = new AtomicReference<>();
+        use("first peak action", v -> v.getId() == R.id.searchPeakRate, stale::set);
+        test.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+        waitFor("search closed", () -> activity.hasWindowFocus() && !stale.get().isAttachedToWindow());
+        writeRecording("Short", 10, 12);
+        open("Short", 12);
+        SpectrogramArchive current = data.archive();
+        waitFor("second peak", () -> plot().visiblePeak() == 11);
+        test.runOnMainSync(() -> assertTrue(stale.get().performClick()));
+        test.waitForIdleSync();
+        test.runOnMainSync(() -> {
+            assertSame(current, plot().getSnapshot().source);
+            assertFalse(state.fgSelected);
+            assertEquals(11, plot().visiblePeak());
+        });
+        button(R.id.spgSearch);
+        button(R.id.searchPeakRate);
+        waitFor("new selection", () -> plot().sliceFirst() == 11 && plot().sliceLast() == 11);
+        assertSame(current, data.archive());
+    }
+
 
     @Test public void visiblePeakCanBeRetriedAfterReadFailureAndReportsTheOriginalRow() throws Exception {
         open("First");
@@ -3692,6 +3847,88 @@ public class SpectrogramEndToEndTest {
         }
     }
 
+    @Test public void evictingPinchPivotFromLiveTailKeepsScaleAndRemainingRows() throws Exception {
+        File file = new File(app.getCacheDir(), prefix + "EvictedPinch.aswf");
+        SpectrogramMemory.trim();
+        int pivotRow = 136;
+        // The low-memory profile retains at most 512 rows; cross that boundary.
+        int endRow = 512 + pivotRow + 12;
+        try (aswf8.AswfWriter.WriterSession writer = aswf8.AswfWriter.createLive(file.getPath(), 1024)) {
+            for (int i = 0; i < 299; i++) writeLiveRow(writer, i);
+            writer.syncCheckpoint();
+            SpectrogramArchive archive = new SpectrogramArchive();
+            archive.live = true;
+            archive.append(new SpectrogramArchive.Part(file, "pinch", 1024, 299));
+            data.replace(archive.window(0, 299, new CancellationToken(), ignored -> {}), archive, 0);
+            AtomSpectraSpectrogramData.notifyUpdated(app);
+            waitFor("live partial group", () -> plot().getSnapshot().source == archive);
+            resizeToNativeLines(100);
+            rowsCommand(R.string.spg_custom);
+            fields(1, edits -> edits.get(0).setText("3"));
+            label(android.R.string.ok);
+            waitFor("partial three-row group", () -> state.sbin == 3 && plot().probeY(298) > 0);
+            Runnable[] release = new Runnable[1];
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView view = plot();
+                float y = view.probeY(pivotRow);
+                assertTrue(y > 0);
+                float focus = y / view.getHeight();
+                release[0] = SpectrogramZoomTest.startPinch(view, false, true, .045f, .29f,
+                        focus, focus, () -> {});
+                assertEquals(y, SpectrogramZoomTest.projectedY(view, pivotRow), view.linePixels());
+            });
+            for (int row = 299; row < endRow; row++) {
+                long[] next = writeLiveRow(writer, row);
+                data.addDelta(next, 1, start + (row + 1) * 1000L, SCALE, RowTelemetry.EMPTY,
+                        start + row * 1000L);
+            }
+            writer.syncCheckpoint();
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramView view = plot();
+                a.publishPage(-1, 0);
+                AtomSpectraSpectrogramData.Snapshot page = view.getSnapshot();
+                assertSame(archive, page.source);
+                assertNull(page.atRow(pivotRow));
+                assertTrue(view.probeY(pivotRow) < 0);
+                release[0].run();
+                page = view.getSnapshot();
+                assertSame(archive, page.source);
+                assertEquals(3, state.sbin);
+                assertEquals(1, page.stride());
+                assertTrue(page.firstRow() > pivotRow);
+                assertNull(page.atRow(pivotRow));
+                assertTrue(view.probeY(pivotRow) < 0);
+                int retained = page.rowCount();
+                assertEquals(page.firstRow(), endRow - retained);
+                AtomSpectraSpectrogramData.SegmentData segment = page.getSegments().get(0);
+                assertEquals(page.firstRow() + 1, segment.getSpectrogram().get(0)[1], 0);
+                assertEquals(endRow, segment.getSpectrogram().get(retained - 1)[1], 0);
+                long shownFirst = page.globalRow(view.getVisibleStartRow());
+                long shownLast = page.globalRow(view.getVisibleEndRow());
+                assertTrue(shownFirst >= page.firstRow() && shownLast < endRow);
+                assertTrue(view.probeY(shownFirst) >= 0);
+                assertTrue(view.probeY(shownLast) >= 0);
+            });
+            waitFor("scale retained after old pinch release", () -> state.sbin == 3
+                    && plot().getSnapshot().totalRows() == endRow && plot().probeY(pivotRow) < 0);
+            writer.complete();
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(file.getPath())) {
+                assertEquals(endRow, reader.rowCount());
+                long[] expected = new long[1024];
+                Arrays.fill(expected, endRow);
+                expected[0] = 3;
+                expected[1023] = 777;
+                assertArrayEquals(expected, reader.readRow(endRow - 1).counts);
+            }
+        } finally {
+            screen.close();
+            screen = null;
+            data.clear();
+            SpectrogramMemory.reset();
+            if (file.exists()) assertTrue(file.delete());
+        }
+    }
+
     @Test public void confirmingCloseAfterRotationCannotClearAReplacementArchive() throws Exception {
         checkReplacementBeforeAction(OldAction.CLOSE);
     }
@@ -3704,6 +3941,74 @@ public class SpectrogramEndToEndTest {
         checkReplacementBeforeAction(OldAction.PINCH);
     }
 
+    @Test public void releasingAPinchOverUnloadedRowsCannotZoomTheNextRecording() throws Exception {
+        checkReplacementBeforeAction(OldAction.UNLOADED_PINCH);
+    }
+
+    @Test public void standaloneWindowExportsOriginalRowsAndRejectsAnObsoleteNameDialog() throws Exception {
+        File local = new File(app.getCacheDir(), prefix + "Window.aswf");
+        DocumentFile original = folder.findFile(prefix + "First.aswf");
+        assertNotNull(original);
+        SpectrogramArchive source = new SpectrogramArchive();
+        try {
+            try (java.io.InputStream input = app.getContentResolver().openInputStream(original.getUri())) {
+                assertNotNull(input);
+                java.nio.file.Files.copy(input, local.toPath());
+            }
+            CancellationToken token = new CancellationToken();
+            source.append(new SpectrogramArchive.Part(local, 8, token));
+            AtomSpectraSpectrogramData window = source.window(5, 10, token, ignored -> {});
+            data.clear();
+            data.replace(window, null, 0);
+            state.setPreviewVisible(true, prefs);
+            recreate();
+            screen.onActivity(a -> {
+                AtomSpectraSpectrogramData.Snapshot page = plot().getSnapshot();
+                assertNull(page.source);
+                assertEquals(10, page.rowCount());
+                assertEquals("", page.firstSuffix());
+                state.selectRegion(false);
+                state.fgLeftBound = page.atRow(1);
+                state.fgRightBound = page.atRow(4);
+                a.publishPage(-1, 0);
+            });
+            String name = prefix + "Standalone";
+            button(R.id.buttonExportSpectrum);
+            fields(1, edits -> {
+                String proposed = edits.get(0).getText().toString();
+                assertTrue(proposed, proposed.contains(activity.getString(R.string.spg_slice)));
+                edits.get(0).setText(name);
+            });
+            label(R.string.spg_save);
+            waitOnWorker("saved window", () -> {
+                DocumentFile file = folder.findFile(name + ".txt");
+                return file != null && file.length() > 0;
+            });
+            waitFor("window export complete", () -> activity.hasWindowFocus()
+                    && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+            assertFile(name, 6, 10);
+
+            button(R.id.buttonExportSpectrum);
+            fields(1, edits -> edits.get(0).setText(name + "Stale"));
+            String previous = data.getRecordingId();
+            data.clear();
+            assertNotEquals(previous, data.getRecordingId());
+            assertNull(data.archive());
+            label(R.string.spg_save);
+            fields(1, edits -> assertEquals(name + "Stale", edits.get(0).getText().toString()));
+            recreate();
+            waitFor("stale name dialog not restored", () -> activity.hasWindowFocus()
+                    && plot().getSnapshot().rowCount() == 0);
+            assertNull(folder.findFile(name + "Stale.txt"));
+            assertFile(name, 6, 10);
+        } finally {
+            data.clear();
+            source.lifetime.cancel();
+            source.clearLevels();
+            if (local.exists()) assertTrue(local.delete());
+        }
+    }
+
     @Test public void savingFromAnObsoleteDialogCannotExportThePreviousArchive() throws Exception {
         checkReplacementBeforeAction(OldAction.SAVE);
     }
@@ -3712,7 +4017,7 @@ public class SpectrogramEndToEndTest {
         checkReplacementBeforeAction(OldAction.PROBE);
     }
 
-    private enum OldAction { CLOSE, SEARCH, PINCH, SAVE, PROBE }
+    private enum OldAction { CLOSE, SEARCH, PINCH, UNLOADED_PINCH, SAVE, PROBE }
 
     private void checkReplacementBeforeAction(OldAction oldAction) throws Exception {
         prefs.edit().putBoolean("spg_group_bursts", true).putInt("spg_burst_gap_seconds", 120).apply();
@@ -3756,11 +4061,32 @@ public class SpectrogramEndToEndTest {
             SpectrogramArchive replacement = new SpectrogramArchive();
             replacement.append(new SpectrogramArchive.Part(file, 8, token));
             AtomSpectraSpectrogramData loaded = replacement.window(0, 12, token, ignored -> {});
-            if (oldAction == OldAction.PINCH) {
+            if (oldAction == OldAction.PINCH || oldAction == OldAction.UNLOADED_PINCH) {
+                SpectrogramArchive previous = data.archive();
+                java.lang.reflect.Field navigator = AtomSpectraSpectrogram.class.getDeclaredField("navigator");
+                navigator.setAccessible(true);
+                java.lang.reflect.Field job = SpectrogramNavigator.class.getDeclaredField("channelJob");
+                job.setAccessible(true);
+                int[] initialGroup = new int[1];
+                AtomSpectraSpectrogramData partial = oldAction == OldAction.UNLOADED_PINCH
+                        ? previous.window(0, 4, token, ignored -> {}) : null;
                 screen.onActivity(a -> {
-                    float y = plot().probeY(55);
-                    assertTrue(y > 0);
-                    float focus = y / plot().getHeight();
+                    float focus;
+                    if (partial != null) {
+                        // A partial window is visible while the rest of the file is loading.
+                        assertTrue(data.moveWindow(partial, previous, 0));
+                        state.fitTime = false;
+                        state.clearIntervalZoom();
+                        a.publishPage(0, 0);
+                        focus = .45f;
+                        assertEquals(4, plot().getSnapshot().rowCount());
+                        assertTrue(plot().getSnapshot().totalRows() > 4);
+                        assertNull(plot().rowAt(focus * plot().getHeight()));
+                    } else {
+                        float y = plot().probeY(55);
+                        assertTrue(y > 0);
+                        focus = y / plot().getHeight();
+                    }
                     Runnable finish = SpectrogramZoomTest.startPinch(plot(), true, true, .07f, .29f,
                             focus, focus, () -> {});
                     plot().draw(new Canvas());
@@ -3768,12 +4094,22 @@ public class SpectrogramEndToEndTest {
                     a.publishPage(0, 0);
                     assertSame(replacement, plot().getSnapshot().source);
                     int orientation = a.getResources().getConfiguration().orientation;
-                    int group = state.getCbin(orientation);
+                    int group = initialGroup[0] = state.getCbin(orientation);
                     boolean fit = state.fitChannels;
+                    assertTrue(fit);
                     finish.run();
                     assertEquals(group, state.getCbin(orientation));
                     assertEquals(fit, state.fitChannels);
+                    try {
+                        assertNull("Gesture from previous file scheduled a channel change", job.get(navigator.get(a)));
+                    } catch (IllegalAccessException e) { throw new AssertionError(e); }
                     assertFalse(plot().snappingChannels());
+                });
+                awaitNavigationFrame(navigationWorker());
+                screen.onActivity(a -> {
+                    assertSame(replacement, plot().getSnapshot().source);
+                    assertTrue(state.fitChannels);
+                    assertEquals(initialGroup[0], state.getCbin(a.getResources().getConfiguration().orientation));
                 });
             } else if (oldAction == OldAction.PROBE) {
                 screen.onActivity(a -> {
@@ -4369,6 +4705,37 @@ public class SpectrogramEndToEndTest {
         assertEquals(ROWS, data.archive().total);
     }
 
+    @Test public void previewToggleDistinguishesVisibleAndHiddenBackgroundWithoutSignal() throws Exception {
+        open("First");
+        select(true, "10:00:05", "10:00:15", 5, 14);
+        waitFor("background only", () -> state.previewVisible && state.bgSelected && !state.fgSelected);
+        button(R.id.buttonPreviewToggle);
+        waitFor("collapsed background", () -> !state.previewVisible && state.backgroundVisible);
+        button(R.id.buttonPreviewToggle);
+        waitFor("reopened background", () -> activity.hasWindowFocus() && state.previewVisible
+                && !state.fgSelected && plot().regionEdge(true, true) == 5 && plot().regionEdge(true, false) == 14);
+        button(R.id.buttonPreviewToggle);
+        waitFor("collapsed again", () -> !state.previewVisible);
+        button(R.id.spgMore);
+        label(R.string.smenu_background);
+        waitFor("background retained but hidden", () -> state.bgSelected && !state.backgroundVisible);
+        test.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+        waitFor("back to plot", () -> activity.hasWindowFocus());
+        button(R.id.buttonPreviewToggle);
+        input("10:00:20", "10:00:30");
+        label(R.string.water_apply);
+        waitFor("new signal instead of hidden background", () -> state.previewVisible
+                && state.fgSelected && state.bgSelected && !state.backgroundVisible
+                && plot().regionEdge(false, true) == 20 && plot().regionEdge(false, false) == 29);
+        button(R.id.spgMore);
+        label(R.string.smenu_background);
+        waitFor("same background restored", () -> state.backgroundVisible
+                && plot().regionEdge(true, true) == 5 && plot().regionEdge(true, false) == 14);
+        test.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+        waitFor("signal retained", () -> activity.hasWindowFocus()
+                && plot().regionEdge(false, true) == 20 && plot().regionEdge(false, false) == 29);
+    }
+
     @Test public void quickRecordingIntervalAndBackgroundToggleSurviveRecreation() throws Exception {
         open("First");
         select(true, "10:00:05", "10:00:15", 5, 14);
@@ -4401,13 +4768,21 @@ public class SpectrogramEndToEndTest {
         exportSingleExpandedSelection(false);
     }
 
+    private void saveFromExpandedComparison() {
+        // The inline button has the same accessibility label until the dialog owns focus.
+        waitFor("expanded comparison owns focus", () -> !activity.hasWindowFocus()
+                && window().stream().anyMatch(v -> v.getId() == R.id.spvBars));
+        use("save expanded interval", v -> v.getId() != R.id.buttonExportSpectrum
+                && activity.getString(R.string.spg_save_title)
+                .contentEquals(String.valueOf(v.getContentDescription())) && v.isEnabled(), this::click);
+    }
+
     private void exportSingleExpandedSelection(boolean background) throws Exception {
         open("First");
         select(background, "10:00:05", "10:00:15", 5, 14);
         button(R.id.spvExpand);
         String name = prefix + (background ? "ReferenceAlone" : "SignalAlone");
-        use("save expanded interval", v -> activity.getString(R.string.spg_save_title)
-                .contentEquals(String.valueOf(v.getContentDescription())) && v.isEnabled(), this::click);
+        saveFromExpandedComparison();
         fields(1, edits -> {
             assertFalse(window().stream().anyMatch(v -> v instanceof CheckBox));
             edits.get(0).setText(name);
@@ -4418,6 +4793,8 @@ public class SpectrogramEndToEndTest {
             return saved != null && saved.length() > 0;
         });
         waitFor("export finished", () -> activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        waitFor("return to expanded comparison", () -> !activity.hasWindowFocus()
+                && window().stream().anyMatch(v -> v.getId() == R.id.spvBars));
         assertFile(name, 5, 15);
         assertNull(folder.findFile(name + "-bg.txt"));
         assertEquals(background, state.bgSelected);
@@ -6015,6 +6392,36 @@ public class SpectrogramEndToEndTest {
         inspectCurve(SpectrogramComparison.Mode.DIFFERENCE, 25.5);
     }
 
+    @Test public void fullScreenBackgroundOnlyExportAfterRotationWritesOneVerifiedRange() throws Exception {
+        open("First");
+        select(true, "10:00:05", "10:00:15", 5, 14);
+        button(R.id.spvExpand);
+        rotate();
+        use("background interval survived rotation", v -> v.getId() == R.id.spgSelect
+                && String.valueOf(v.getContentDescription()).startsWith(activity.getString(R.string.event_bg)),
+                v -> assertTrue(((TextView) v).getText().toString().contains("10:00")));
+        saveFromExpandedComparison();
+        String name = prefix + "OnlyCompared";
+        fields(1, edits -> {
+            assertFalse(edits.get(0).getText().toString().isEmpty());
+            assertFalse(window().stream().anyMatch(v -> v instanceof android.widget.CheckBox
+                    && activity.getString(R.string.spg_save_background).contentEquals(((TextView) v).getText())));
+            edits.get(0).setText(name);
+        });
+        label(R.string.spg_save);
+        waitOnWorker("background-only export", () -> {
+            DocumentFile output = folder.findFile(name + ".txt");
+            return output != null && output.length() > 0;
+        });
+        waitFor("export complete", () -> activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        assertFile(name, 5, 15);
+        assertNull(folder.findFile(name + "-bg.txt"));
+        assertTrue(state.bgSelected);
+        assertFalse(state.fgSelected);
+        assertEquals(5, plot().regionEdge(true, true));
+        assertEquals(14, plot().regionEdge(true, false));
+    }
+
     @Test public void fullScreenComparisonReopensPeriodEditorAndExportsUpdatedRange() throws Exception {
         open("First");
         select(true, "10:00:05", "10:00:15", 5, 14);
@@ -6034,8 +6441,7 @@ public class SpectrogramEndToEndTest {
             assertTrue(v.getContentDescription().toString().startsWith(activity.getString(R.string.event_sliced)));
         });
         rotate();
-        use("confirmed comparison", v -> activity.getString(R.string.spg_save_title)
-                .contentEquals(String.valueOf(v.getContentDescription())), this::click);
+        saveFromExpandedComparison();
         fields(1, edits -> edits.get(0).setText(prefix + "Compared"));
         label(R.string.spg_save);
         waitOnWorker("paired export", () -> folder.findFile(prefix + "Compared-bg.txt") != null
@@ -7013,6 +7419,362 @@ public class SpectrogramEndToEndTest {
         waitFor("settings focused", () -> window().stream().anyMatch(v -> v.getId() == R.id.spgMemory));
         button(R.id.spgSettingsUp);
         waitFor("view retained", () -> activity.hasWindowFocus() && plot().getSnapshot().totalRows() == ROWS);
+    }
+
+    @Test public void closingOlderViewerCannotDismissActiveExportOrStealCancel() throws Exception {
+        open("First");
+        select(false, "10:00:10", "10:00:30", 10, 29);
+        AtomSpectraSpectrogram previous = activity;
+        SpectrogramArchive archive = data.archive();
+        String name = prefix + "SecondViewer";
+        Instrumentation.ActivityMonitor monitor =
+                test.addMonitor(AtomSpectraSpectrogram.class.getName(), null, false);
+        try {
+            test.runOnMainSync(() -> previous.startActivity(new Intent(previous, AtomSpectraSpectrogram.class)));
+            activity = (AtomSpectraSpectrogram) monitor.waitForActivityWithTimeout(5000);
+            assertNotNull(activity);
+            assertNotSame(previous, activity);
+            waitFor("previous viewer stopped", () -> activity.hasWindowFocus()
+                    && androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                    .getLifecycleStageOf(previous) == androidx.test.runner.lifecycle.Stage.STOPPED);
+            assertSame(archive, data.archive());
+            archive.progress = 50;
+            button(R.id.buttonExportSpectrum);
+            fields(1, edits -> edits.get(0).setText(name));
+            label(R.string.spg_save);
+            String title = activity.getString(R.string.spectrogram_spectrum_exporting_dialog_title);
+            waitFor("second viewer started export", () -> window().stream().anyMatch(v ->
+                    v instanceof TextView && title.contentEquals(((TextView) v).getText())));
+            test.runOnMainSync(previous::finish);
+            waitFor("old viewer destroyed", previous::isDestroyed);
+            test.waitForIdleSync();
+            test.runOnMainSync(() -> assertTrue("Active export lost its progress dialog",
+                    window().stream().anyMatch(v -> v instanceof TextView
+                            && title.contentEquals(((TextView) v).getText()))));
+            label(R.string.dialog_cancel_button);
+            waitFor("export cancelled", () -> activity.hasWindowFocus()
+                    && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+            assertNull(folder.findFile(name + ".txt"));
+            assertSame(archive, data.archive());
+        } finally {
+            test.removeMonitor(monitor);
+            synchronized (archive) {
+                archive.progress = -1;
+                archive.notifyAll();
+            }
+            if (activity != null && activity != previous) {
+                waitFor("export worker finished", () -> activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+                test.runOnMainSync(activity::finish);
+                waitFor("second viewer destroyed", activity::isDestroyed);
+            }
+            activity = previous;
+        }
+    }
+
+
+    @Test public void exportDraftSurvivesRotationDuringAnotherViewersSave() throws Exception {
+        checkExportDraft(0);
+    }
+
+    @Test public void newMenuReplacesPendingDraftWhenAnotherViewersSaveIsCancelled() throws Exception {
+        checkExportDraft(R.id.spgMore);
+    }
+
+    @Test public void searchReplacesPendingDraftAfterExportCancellation() throws Exception {
+        checkExportDraft(R.id.spgSearch);
+    }
+
+    @Test public void fullComparisonReplacesPendingDraftAfterExportCancellation() throws Exception {
+        checkExportDraft(R.id.spvExpand);
+    }
+
+    private void checkExportDraft(int nextControl) throws Exception {
+        open("First");
+        select(false, "10:00:10", "10:00:30", 10, 29);
+        AtomSpectraSpectrogram first = activity;
+        SpectrogramArchive archive = data.archive();
+        String draft = prefix + "Draft", other = prefix + "Other";
+        String title = first.getString(R.string.spectrogram_spectrum_exporting_dialog_title);
+        button(R.id.buttonExportSpectrum);
+        fields(1, edits -> edits.get(0).setText(draft));
+        Instrumentation.ActivityMonitor monitor =
+                test.addMonitor(AtomSpectraSpectrogram.class.getName(), null, false);
+        try {
+            test.runOnMainSync(() -> first.startActivity(new Intent(first, AtomSpectraSpectrogram.class)));
+            activity = (AtomSpectraSpectrogram) monitor.waitForActivityWithTimeout(5000);
+            assertNotNull(activity);
+            assertNotSame(first, activity);
+            waitFor("second viewer ready", () -> activity.hasWindowFocus()
+                    && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+            button(R.id.buttonExportSpectrum);
+            fields(1, edits -> edits.get(0).setText(other));
+            archive.progress = 50;
+            label(R.string.spg_save);
+            use("other export", v -> v instanceof TextView
+                    && title.contentEquals(((TextView) v).getText()), v -> {});
+            test.runOnMainSync(activity::finish);
+            waitFor("second viewer closed", activity::isDestroyed);
+            activity = first;
+            use("first viewer regained progress", v -> v instanceof TextView
+                    && title.contentEquals(((TextView) v).getText()), v -> {});
+            test.removeMonitor(monitor);
+            monitor = null;
+            for (int i = 0; i < 2; i++) {
+                rotate();
+                use("progress after rotation", v -> v instanceof TextView
+                        && title.contentEquals(((TextView) v).getText()), v -> {});
+                test.waitForIdleSync();
+                assertNull(folder.findFile(draft + ".txt"));
+            }
+            if (nextControl != 0) {
+                use("cancel before opening controls", v -> v.getId() == android.R.id.button1, v -> {
+                    click(v);
+                    View next = activity.findViewById(nextControl);
+                    next.post(next::performClick);
+                });
+                waitForExportCompletion();
+                test.waitForIdleSync();
+                waitFor("new controls remain on top", () -> window().stream().anyMatch(v -> {
+                    if (nextControl == R.id.spgSearch) return v.getId() == R.id.searchPeakRate;
+                    if (nextControl == R.id.spvExpand) return v.getId() == R.id.spvBars;
+                    return v instanceof TextView
+                            && activity.getString(R.string.smenu_gaps).contentEquals(((TextView) v).getText());
+                }));
+                assertNull(folder.findFile(other + ".txt"));
+                assertNull(folder.findFile(draft + ".txt"));
+                return;
+            }
+            screen.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
+        } finally {
+            if (monitor != null) test.removeMonitor(monitor);
+            if (activity != null && activity != first && !activity.isDestroyed() && !first.isDestroyed())
+                test.runOnMainSync(activity::finish);
+            synchronized (archive) {
+                archive.progress = -1;
+                archive.notifyAll();
+            }
+        }
+        waitForExportCompletion();
+        test.waitForIdleSync();
+        screen.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+        fields(1, edits -> assertEquals(draft, edits.get(0).getText().toString()));
+        assertFile(other, 10, 30);
+        assertNull(folder.findFile(draft + ".txt"));
+        label(R.string.spg_save);
+        waitFor("explicit draft export", () -> activity.hasWindowFocus()
+                && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        assertFile(draft, 10, 30);
+    }
+
+    private void waitForExportCompletion() throws Exception {
+        java.lang.reflect.Field exporting =
+                AtomSpectraSpectrogram.class.getDeclaredField("isExportingSpectrum");
+        exporting.setAccessible(true);
+        waitFor("export completion", () -> {
+            try { return !exporting.getBoolean(null); }
+            catch (IllegalAccessException e) { throw new AssertionError(e); }
+        });
+    }
+
+
+    @Test public void exportFinishesAfterTheLastViewerIsDestroyed() throws Exception {
+        open("First");
+        select(false, "10:00:10", "10:00:30", 10, 29);
+        SpectrogramArchive archive = data.archive();
+        String name = prefix + "AfterClose";
+        String title = activity.getString(R.string.spectrogram_spectrum_exporting_dialog_title);
+        AtomicReference<View> progress = new AtomicReference<>();
+        archive.progress = 50;
+        try {
+            button(R.id.buttonExportSpectrum);
+            fields(1, edits -> edits.get(0).setText(name));
+            label(R.string.spg_save);
+            use("pending export", v -> v instanceof TextView
+                    && title.contentEquals(((TextView) v).getText()), v -> progress.set(v.getRootView()));
+            screen.close();
+            screen = null;
+            assertTrue(activity.isDestroyed());
+            assertFalse(progress.get().isAttachedToWindow());
+            assertNull(folder.findFile(name + ".txt"));
+        } finally {
+            synchronized (archive) {
+                archive.progress = -1;
+                archive.notifyAll();
+            }
+        }
+        waitForExportCompletion();
+        assertFile(name, 10, 30);
+        assertFalse(progress.get().isAttachedToWindow());
+    }
+
+
+    @Test public void exportMovesToSecondViewerAndLateCancelCannotAbortNextSave() throws Exception {
+        open("First");
+        select(false, "10:00:10", "10:00:30", 10, 29);
+        AtomSpectraSpectrogram previous = activity;
+        SpectrogramArchive archive = data.archive();
+        String cancelled = prefix + "Transfer", saved = prefix + "Retry";
+        String title = activity.getString(R.string.spectrogram_spectrum_exporting_dialog_title);
+        AtomicReference<View> staleCancel = new AtomicReference<>();
+        Instrumentation.ActivityMonitor monitor =
+                test.addMonitor(AtomSpectraSpectrogram.class.getName(), null, false);
+        archive.progress = 50;
+        try {
+            button(R.id.buttonExportSpectrum);
+            fields(1, edits -> edits.get(0).setText(cancelled));
+            label(R.string.spg_save);
+            AtomicReference<View> firstWindow = new AtomicReference<>();
+            use("first viewer started export", v -> v instanceof TextView
+                    && title.contentEquals(((TextView) v).getText()), v -> firstWindow.set(v.getRootView()));
+            test.runOnMainSync(() -> previous.startActivity(new Intent(previous, AtomSpectraSpectrogram.class)));
+            activity = (AtomSpectraSpectrogram) monitor.waitForActivityWithTimeout(5000);
+            assertNotNull(activity);
+            assertNotSame(previous, activity);
+            waitFor("progress belongs to second viewer", () -> window().stream().anyMatch(v ->
+                    v instanceof TextView && title.contentEquals(((TextView) v).getText())
+                            && v.getRootView() != firstWindow.get() && !firstWindow.get().isAttachedToWindow()));
+            use("cancel from new viewer", v -> v.getId() == android.R.id.button1, v -> {
+                staleCancel.set(v);
+                click(v);
+            });
+            waitFor("second viewer restored", () -> activity.hasWindowFocus()
+                    && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+            assertNull(folder.findFile(cancelled + ".txt"));
+            test.runOnMainSync(activity::finish);
+            waitFor("second viewer closed", activity::isDestroyed);
+            activity = previous;
+            waitFor("first viewer restored", () -> activity.hasWindowFocus()
+                    && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+            button(R.id.buttonExportSpectrum);
+            fields(1, edits -> edits.get(0).setText(saved));
+            label(R.string.spg_save);
+            waitFor("second export", () -> window().stream().anyMatch(v ->
+                    v instanceof TextView && title.contentEquals(((TextView) v).getText())));
+            test.runOnMainSync(() -> assertTrue(staleCancel.get().performClick()));
+            test.waitForIdleSync();
+        } finally {
+            test.removeMonitor(monitor);
+            synchronized (archive) {
+                archive.progress = -1;
+                archive.notifyAll();
+            }
+            if (activity != null && activity != previous) {
+                test.runOnMainSync(activity::finish);
+                waitFor("second viewer destroyed", activity::isDestroyed);
+            }
+            activity = previous;
+        }
+        waitFor("retry saved", () -> activity.hasWindowFocus()
+                && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        assertFile(saved, 10, 30);
+        assertNull(folder.findFile(cancelled + ".txt"));
+    }
+
+
+    @Test public void delayedExportIgnoresRepeatedSaveAndOpenAcrossStopAndResume() throws Exception {
+        open("First");
+        select(false, "10:00:10", "10:00:30", 10, 29);
+        SpectrogramArchive archive = data.archive();
+        String name = prefix + "OnlyOnce";
+        SpectrogramCompareDialog.State comparison = new SpectrogramCompareDialog.State(archive, null,
+                new SpectrogramEventFrame.Interval(10, 29, 0, 0), null, SpectrogramComparison.Mode.SLICE);
+        archive.progress = 50;
+        try {
+            button(R.id.buttonExportSpectrum);
+            fields(1, edits -> edits.get(0).setText(name));
+            use("start and replay save", v -> v instanceof TextView
+                    && activity.getString(R.string.spg_save).contentEquals(((TextView) v).getText()), v -> {
+                click(v);
+                assertFalse(activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+                // Deliver obsolete clicks in the same main-thread turn as the first save.
+                assertTrue(v.performClick());
+                assertTrue(activity.findViewById(R.id.buttonExportSpectrum).performClick());
+                assertTrue(activity.findViewById(R.id.spgOpen).performClick());
+                activity.saveComparison(comparison, true);
+            });
+            String title = activity.getString(R.string.spectrogram_spectrum_exporting_dialog_title);
+            waitFor("only the progress dialog is active", () -> window().stream().anyMatch(v ->
+                    v instanceof TextView && title.contentEquals(((TextView) v).getText())));
+            screen.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
+            screen.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+            waitFor("export retains the active dialog on resume", () -> window().stream().anyMatch(v ->
+                    v instanceof TextView && title.contentEquals(((TextView) v).getText())));
+            assertNull(folder.findFile(name + ".txt"));
+            assertSame(archive, data.archive());
+        } finally {
+            synchronized (archive) {
+                archive.progress = -1;
+                archive.notifyAll();
+            }
+        }
+        waitFor("exactly one save dismissed the progress dialog", () -> activity.hasWindowFocus()
+                && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        assertFile(name, 10, 30);
+        assertEquals(1, Arrays.stream(folder.listFiles()).filter(f ->
+                f.getName() != null && f.getName().startsWith(name)).count());
+        assertSame(archive, data.archive());
+        assertEquals(10, plot().sliceFirst());
+        assertEquals(29, plot().sliceLast());
+    }
+
+    @Test public void uncheckingBackgroundInExportDialogKeepsBothSelectionsButWritesOnlySignal() throws Exception {
+        open("First");
+        select(true, "10:00:04", "10:00:15", 4, 14);
+        select(false, "10:00:21", "10:00:40", 21, 39);
+        String name = prefix + "NoReference";
+        button(R.id.buttonExportSpectrum);
+        fields(1, edits -> edits.get(0).setText(name));
+        use("exclude reference", v -> v instanceof CheckBox
+                && activity.getString(R.string.spg_save_background).contentEquals(((TextView) v).getText()), v -> {
+            assertTrue(((CheckBox) v).isChecked());
+            click(v);
+            assertFalse(((CheckBox) v).isChecked());
+        });
+        label(R.string.spg_save);
+        waitFor("export complete", () -> activity.hasWindowFocus()
+                && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        assertFile(name, 21, 40);
+        assertNull(folder.findFile(name + "-bg.txt"));
+        assertEquals(4, plot().regionEdge(true, true));
+        assertEquals(14, plot().regionEdge(true, false));
+        assertEquals(21, plot().sliceFirst());
+        assertEquals(39, plot().sliceLast());
+    }
+
+    @Test public void exportFinishesWhileViewerIsStoppedAndResumesWithoutStaleProgress() throws Exception {
+        open("First");
+        select(false, "10:00:02", "10:01:02", 2, 61);
+        SpectrogramArchive archive = data.archive();
+        String name = prefix + "StoppedSave";
+        archive.progress = 50;
+        try {
+            button(R.id.buttonExportSpectrum);
+            fields(1, edits -> edits.get(0).setText(name));
+            label(R.string.spg_save);
+            String title = activity.getString(R.string.spectrogram_spectrum_exporting_dialog_title);
+            waitFor("verification blocked", () -> window().stream().anyMatch(v ->
+                    v instanceof TextView && title.contentEquals(((TextView) v).getText())));
+            screen.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
+            assertNull(folder.findFile(name + ".txt"));
+        } finally {
+            synchronized (archive) {
+                archive.progress = -1;
+                archive.notifyAll();
+            }
+        }
+        try {
+            waitOnWorker("stopped activity still saves its captured interval", () -> {
+                DocumentFile file = folder.findFile(name + ".txt");
+                return file != null && file.length() > 0;
+            });
+        } finally {
+            screen.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+        }
+        waitFor("no stale progress after returning", () -> activity.hasWindowFocus()
+                && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        assertFile(name, 2, 62);
+        assertEquals(2, plot().sliceFirst());
+        assertEquals(61, plot().sliceLast());
     }
 
     @Test public void exportWaitsForVerificationAndCancelRestoresButtonAfterRotation() throws Exception {
@@ -9014,5 +9776,128 @@ public class SpectrogramEndToEndTest {
                 && AtomSpectraSpectrogramView.SCALE_SQRT.equals(state.scale)
                 && AtomSpectraSpectrogramView.SCALE_SQRT.equals(prefs.getString(CONF_SPG_SCALE, null)));
         assertRenderedRowColor("defensive fallback after recreation", 50, palette.get(), AtomSpectraSpectrogramView.SCALE_SQRT);
+    }
+
+
+    @Test public void queuedExportClickDuringPendingPreviewIsIgnoredUntilExactSumFinishes() throws Exception {
+        open("First");
+        option(R.id.action_spectrogram_spectrum_bin);
+        fields(1, edits -> edits.get(0).setText("3"));
+        label(android.R.string.ok);
+        waitFor("grouped page", () -> plot().getSnapshot().stride() == 3 && activity.hasWindowFocus());
+        java.lang.reflect.Field field = AtomSpectraSpectrogram.class.getDeclaredField("rangePreview");
+        field.setAccessible(true);
+        SpectrogramSelectionPreview preview = (SpectrogramSelectionPreview) field.get(activity);
+        CountDownLatch release = new CountDownLatch(1);
+        java.util.concurrent.Future<?> gate = preview.worker.submit(() -> {
+            assertTrue(release.await(30, TimeUnit.SECONDS));
+            return null;
+        });
+        try {
+            submitInterval(false, "10:00:40", "10:00:50");
+            waitFor("pending exact sum", () -> state.fgSelected && state.previewVisible
+                    && plot().sliceFirst() == 40 && plot().sliceLast() == 49
+                    && preview.loading() && activity.hasWindowFocus()
+                    && !activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+            screen.onActivity(a -> {
+                View export = a.findViewById(R.id.buttonExportSpectrum);
+                assertTrue(preview.loading());
+                assertFalse(export.isEnabled());
+                assertTrue(export.performClick());
+            });
+            test.waitForIdleSync();
+            screen.onActivity(a -> {
+                assertTrue("save dialog opened while preview was loading", a.hasWindowFocus());
+                assertFalse("save dialog opened while preview was loading",
+                        window().stream().anyMatch(v -> v instanceof EditText));
+            });
+        } finally {
+            release.countDown();
+        }
+        gate.get(5, TimeUnit.SECONDS);
+        waitFor("exact preview ready", () -> !preview.loading() && activity.hasWindowFocus()
+                && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        String name = prefix + "AfterPreview";
+        button(R.id.buttonExportSpectrum);
+        fields(1, edits -> edits.get(0).setText(name));
+        label(R.string.spg_save);
+        waitFor("selection saved after preview", () -> activity.hasWindowFocus()
+                && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        assertFile(name, 40, 50);
+    }
+
+
+    @Test public void incompatiblePairLeavesBackgroundUncheckedAndSavesSignal() throws Exception {
+        writeRecording("IncompatiblePair", 0, ROWS, i -> 0L,
+                i -> i < 20 ? new double[]{0, 2} : SCALE);
+        open("IncompatiblePair");
+        select(false, "10:00:30", "10:01:00", 30, 59);
+        select(true, "10:00:02", "10:00:07", 2, 6);
+        waitFor("incompatible selections cannot combine", () -> {
+            AtomSpectraSpectrogramPreviewView preview =
+                    activity.findViewById(R.id.viewSpectrogramPreview);
+            return preview.isShown() && preview.getHeight() > 0 && !preview.canCombine()
+                    && state.fgSelected && state.bgSelected && state.backgroundVisible;
+        });
+        String name = prefix + "SignalOnlyIncompatible";
+        button(R.id.buttonExportSpectrum);
+        fields(1, edits -> edits.get(0).setText(name));
+        use("unchecked background export", v -> v instanceof CheckBox
+                && activity.getString(R.string.spg_save_background)
+                        .contentEquals(((TextView) v).getText()), v -> {
+            assertFalse(((CheckBox) v).isChecked());
+        });
+        label(R.string.spg_save);
+        waitFor("signal export complete", () -> activity.hasWindowFocus()
+                && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        assertFile(name, 30, 60);
+        assertNull(folder.findFile(name + "-bg.txt"));
+        assertEquals(30, plot().regionEdge(false, true));
+        assertEquals(59, plot().regionEdge(false, false));
+        assertEquals(2, plot().regionEdge(true, true));
+        assertEquals(6, plot().regionEdge(true, false));
+    }
+
+    @Test public void incompatiblePairExportsBothSeparateSpectraWhenBackgroundRechecked() throws Exception {
+        writeRecording("SeparateGrids", 0, ROWS, i -> 0L,
+                i -> i < 20 ? new double[]{0, 2} : SCALE);
+        open("SeparateGrids");
+        select(false, "10:00:30", "10:01:00", 30, 59);
+        select(true, "10:00:02", "10:00:07", 2, 6);
+        waitFor("differing grids cannot combine", () -> {
+            AtomSpectraSpectrogramPreviewView preview =
+                    activity.findViewById(R.id.viewSpectrogramPreview);
+            return preview.isShown() && preview.getHeight() > 0 && !preview.canCombine()
+                    && state.fgSelected && state.bgSelected && state.backgroundVisible;
+        });
+        String name = prefix + "SeparateGridPair";
+        button(R.id.buttonExportSpectrum);
+        fields(1, edits -> edits.get(0).setText(name));
+        use("explicit background opt-in", v -> v instanceof CheckBox
+                && activity.getString(R.string.spg_save_background)
+                        .contentEquals(((TextView) v).getText()), v -> {
+            assertFalse(((CheckBox) v).isChecked());
+            click(v);
+            assertTrue(((CheckBox) v).isChecked());
+        });
+        label(R.string.spg_save);
+        waitFor("pair export complete", () -> activity.hasWindowFocus()
+                && activity.findViewById(R.id.buttonExportSpectrum).isEnabled());
+        assertFile(name, 30, 60);
+        DocumentFile background = folder.findFile(name + "-bg.txt");
+        assertNotNull(background);
+        SpectrumFileAS reader = new SpectrumFileAS();
+        reader.loadSpectrum(background.getUri(), app);
+        assertEquals(1, reader.spectrumCount());
+        Spectrum bg = reader.getSpectrum(0);
+        long[] expected = new long[1024];
+        Arrays.fill(expected, 25L);
+        expected[0] = 15;
+        expected[1023] = 3885;
+        assertArrayEquals(expected, bg.getDataArray());
+        assertArrayEquals(new double[]{0, 2}, bg.getSpectrumCalibration().getCoeffArray(), 0);
+        assertEquals(5, bg.getSpectrumTime(), 1.e-9);
+        assertEquals(start + 7000L, bg.getSpectrumDate());
+        assertEquals(name + "-bg", bg.getSuffix());
     }
 }

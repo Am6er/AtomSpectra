@@ -27,45 +27,46 @@ $hashes = @{
     'org/fe57/atomspectra/SpectrogramColors.java' = '51AA613FFDCBCE4BA887878B10F628F90D765A193B035E6506D9B6D411985ADA'
     'org/fe57/atomspectra/SpectrogramSheet.java' = 'EFDDAA48B7D037D42581D627378272C5E86089B39C12B880299FD819564FE978'
     'org/fe57/atomspectra/SpectrogramIntervals.java' = '61EC33DA5A696ACECE3BDFF036F7FFE1D6578C13759C974397E80A68D59AA4B1'
-    'org/fe57/atomspectra/SpectrogramLoader.java' = 'A60C3C3D28233011DC161B1B9FD9818ED03BA262E8C466A7BA6A97CBF0D5FAAE'
-    'org/fe57/atomspectra/SpectrogramPicker.java' = 'EACD385222B1132BECC38F86D350B5051AFA1FADDE3FF9F2A015EDCB329DE37E'
+    'org/fe57/atomspectra/SpectrogramLoader.java' = '65EDF0159C05AFDA0FA1B588B00DD404EC7E1111941F735B24C5226BE4121048'
+    'org/fe57/atomspectra/SpectrogramPicker.java' = 'A9957955180F131ACF663662D04F03BB1EA570FC3E2161B754985CC7A9944D93'
     'org/fe57/atomspectra/SpectrogramDisplay.java' = '5F7B280A48F89A89AEC0C2B0627AD67F022B9319E574A4C70DAA6246C75D90AC'
     'org/fe57/atomspectra/SpectrogramSlice.java' = '3CE1899BC686BE53FFAA2EF01E70AA8CA26B78CBCFC420484152184A02052343'
     'org/fe57/atomspectra/SpectrogramCatalog.java' = '8CBAE74355CBC928C2F48923CA8B611CD994964CE54DC2B564486B1D3A8BB2B3'
     'org/fe57/atomspectra/AtomSpectraSpectrogramPreviewView.java' = '91D77B615DAD2E3977FADA5EC6533BA868359E70BF6CCB87A327B99063AAA563'
     'org/fe57/atomspectra/SpectrogramProbe.java' = '7B47E809AF00AAA1AC8CECF9DB37DB40419B736A283E379001ABCE630262098A'
-    'org/fe57/atomspectra/AtomSpectraSpectrogram.java' = 'EB2FBF0C62F136B74F555E9838F899CD85E6CFED51C7D1BBFC27317AA43947B8'
+    'org/fe57/atomspectra/AtomSpectraSpectrogram.java' = '6349BDFA51D8F55D16DFBF5AF32F4BAF4E777E4779B2E8C9B468652C0A9DDB7D'
     'org/fe57/atomspectra/SpectrogramUIViewState.java' = '48CC1888968A7128548418884D0AD0EA8E3D4E8C16F92A131D13D3DC3C3ACB43'
-    'org/fe57/atomspectra/SpectrogramDirect.java' = '8BF69CBBC448F17817BB93FB7F328FB52CFE54DB85A18F3D85B6F330E4D5EC23'
-    'org/fe57/atomspectra/SpectrogramStorage.java' = '2F4176FE18F59D40A92214C89DEB6C6DE7B0067553ED265803C9AAD67759DAAA'
+    'org/fe57/atomspectra/SpectrogramDirect.java' = 'BF6588BDFF163D3247B6D3A47643BF0FC1F7D613C60F755F928E7BCF4E64F261'
+    'org/fe57/atomspectra/SpectrogramStorage.java' = 'D4E51063ED6EC15EBB9BE7A5B028608A988AD8384A4000BF4958775AD821A7C4'
     'aswf/AswfReader.java' = 'F9004A049CB1986F7EBE2FBF530CB16B93A3D12FA8DFB72109F63407104003FD'
     'aswf8/AswfReader.java' = '884AE3725D264A4ECC74271D67C8293158F3E6E6D47EBF34D07681DB14F893D9'
-    'org/fe57/atomspectra/SpectrogramNavigator.java' = 'A0A00960DC5676BEDEDB5ABF109FB8FA0EE2BCC1E49E1890316DE8FCB2F07859'
+    'org/fe57/atomspectra/SpectrogramNavigator.java' = '76E07AD1C4078281597B2A4B5733B89BFAD60CC74720634839221EF98A08D344'
     'org/fe57/atomspectra/SpectrogramBins.java' = 'B11F822965B86C0E3A8E69F0651C53C7E2FD3B8AE3612F77B04107EB594FDBA7'
     'org/fe57/atomspectra/AtomTxtConverter.java' = 'C9CBB2362E7FF45099C6C30098A9871F118003032C2BF389AA3F4BD2743711A7'
-    'org/fe57/atomspectra/AtomSpectraSpectrogramData.java' = 'C93276B41D2CEEA5F3396E03125CF819B71814DCB6AE6F57C78085A272828A8E'
+    'org/fe57/atomspectra/AtomSpectraSpectrogramData.java' = '60904D5F7BF55F01E9C06CAE0172E37C65F50C16747856B8CED6FF622FE1F53B'
     'org/fe57/atomspectra/SpectrogramRaster.java' = 'BD247D7921922CC11EA8B372880237698769DBBD6B280C48C17F3F56E920887E'
     'org/fe57/atomspectra/SpectrogramFrame.java' = '5BEF04A83E342B4656CAB6728838EA2CACA9F68ADA8C9B0F8469FB187A1DB757'
     'org/fe57/atomspectra/SpectrogramArchive.java' = 'EE0609216A372861ED7C9E067B516C6A255465D822C962894C97A87DE9DE07E5'
     'org/fe57/atomspectra/SpectrogramReader.java' = '09C52B4FE7E1AB51B4C79E54BD5A3D6308B7C9999AB31CD3E04DB0CE9EA80760'
     'org/fe57/atomspectra/SpectrogramBand.java' = '7A8210D883271D9E8D25082921ADAEAA67BF4A1E109E0AC3F2C18ECEB5796FD1'
     'org/fe57/atomspectra/SpectrogramBandDialog.java' = 'C59487A2291BBA74D1D7812C0FB9727445BDFC12AC87BFB15F8C6733510CC67C'
-    'org/fe57/atomspectra/SpectrogramDialogs.java' = 'C3AD091717274991BFD8840AB373A8C6247F70A3BDB563A36D06FE0BC637C60A'
+    'org/fe57/atomspectra/SpectrogramDialogs.java' = '0BE8087B73DCD87949D48AE7EDFDAA237266941D2D44A22FC7B55421037D58AB'
     'org/fe57/atomspectra/SpectrogramRatePlot.java' = '263757DAC3424DD062C72B9F43E9D30F20137A17ACF305513CDE5B0847CEF1B4'
     'org/fe57/atomspectra/AtomSpectraSpectrogramSettings.java' = '262EE37DBDA1549461F225E4264C47846DDE33CD258799DD3CADFA9F46A8FE4A'
     'org/fe57/atomspectra/SpectrogramRecovery.java' = '220751948CF6E7D7C784E9EAFCB88E61AB4C00EF57C6EAF2338A77BE68954643'
-    'org/fe57/atomspectra/SpectrogramRecorder.java' = '8929CFF5D170D5A61519F523077D85EA605C4B7BCD020851714E22AAC65EBC36'
+    'org/fe57/atomspectra/SpectrogramRecorder.java' = '6DB1EAF88708E83915A9CAEE45985E9C6771EBB336CBAA87E6F2F60B753E3F85'
     'aswf/AswfWriter.java' = 'C1535B94676827598C71B4C0DC45D38CB0B176CE0BB951BCFE3690D00D5F0AB4'
     'aswf8/AswfWriter.java' = '5949E6357C7AECC5BB0C9E3990AA99F9FE65D26FB918066E8032276C8B707FA5'
     'aswf/WriterState.java' = 'B42F231AA39F26D021FD3CAF432DF679195AC5B050BE8D8B118FF3F210346C81'
     'aswf8/WriterState.java' = 'D035D41AEAB05F010645867E1EF5781FE7FA205DEEC52524B65CF97B2A0B0BA1'
     'aswf/Codec.java' = 'CA385F09CAA4B30317167D955EC1B689A0C15DC7AE125F6C68D034311976CFCC'
     'aswf8/Codec.java' = 'E9C7B8F9C4493E6CA371E07ABFD3C43CFAE3D672483EE779B67C08251FD434A7'
-    'org/fe57/atomspectra/AtomSpectraSpectrogramView.java' = '68AEA30D667152D920E796F167EA0CE7A218CDC1C5FB6E5F7048626AF1FD2D1C'
+    'org/fe57/atomspectra/AtomSpectraSpectrogramView.java' = 'F001D927BA5BCA96C3A803816067B4CF9CEC6BBB4EB6ABA31406BE7E859C1DCC'
 }
 
 # These dependencies are part of the shared application, outside the spectrogram XML.
 $supportHashes = @{
+    'org/fe57/atomspectra/AtomSpectraService.java' = 'E3131078873AA887C7BE5653286C3EDA7EA8C04613C91D2D4C979BFF5B6BE9B6'
     'org/fe57/atomspectra/Spectrum.java' = 'CD151270880B3F82D893625C938C5386934ADB8E44DF9979820438F4DE059710'
     'org/fe57/atomspectra/Calibration.java' = '9CBAF2CF0F866A2EE08E04625C20A56588CB97504E8FFBE0FDA9B75F9F0C7E55'
 }
@@ -84,13 +85,14 @@ $rules = @{
     'SpectrogramLevels.java' = @{ 196 = @(2,1) }
     'SpectrogramMetadataCache.java' = @{ 245 = @(4,2) }
     'SpectrogramCompareDialog.java' = @{ 171 = @(2,1); 178 = @(2,1) }
-    'SpectrogramSearchDialog.java' = @{ 187 = @(4,1); 431 = @(4,1); 440 = @(8,1); 497 = @(4,1); 628 = @(6,1); 653 = @(2,1) }
+    'SpectrogramSearchDialog.java' = @{ 187 = @(4,1); 397 = @(2,1); 431 = @(4,1); 440 = @(8,2); 497 = @(4,1); 628 = @(6,1); 653 = @(2,1) }
     'SpectrogramSelectionPreview.java' = @{ 127 = @(8,1) }
     'SpectrogramColors.java' = @{
         83 = @(4,1); 90 = @(10,4); 92 = @(2,1); 156 = @(4,1); 619 = @(2,1)
     }
     'SpectrogramRecorder.java' = @{
-        350 = @(4,1); 553 = @(4,2); 558 = @(2,1); 612 = @(6,1); 613 = @(8,2)
+        350 = @(4,1); 554 = @(4,2); 559 = @(2,1); 601 = @(2,1); 619 = @(6,1); 620 = @(8,2)
+        650 = @(4,1); 678 = @(4,2)
     }
     'SpectrogramIntervals.java' = @{ 209 = @(6,1); 272 = @(2,1); 383 = @(8,1); 398 = @(4,1) }
     'SpectrogramBandDialog.java' = @{ 147 = @(4,1) }
@@ -99,10 +101,10 @@ $rules = @{
     'AtomSpectraSpectrogramSettings.java' = @{ 146 = @(2,1); 167 = @(2,1) }
     'SpectrogramDisplay.java' = @{ 175 = @(8,1); 198 = @(4,1) }
     'SpectrogramLoader.java' = @{
-        102 = @(4,1); 106 = @(6,2); 267 = @(4,2); 282 = @(4,1); 323 = @(4,1); 324 = @(2,1)
+        112 = @(4,1); 116 = @(6,2); 277 = @(4,2); 292 = @(4,1); 299 = @(6,1); 333 = @(4,1); 334 = @(2,1)
     }
     'SpectrogramPicker.java' = @{
-        389 = @(8,1); 524 = @(8,1); 678 = @(2,1); 841 = @(2,1); 866 = @(8,1); 873 = @(4,1); 895 = @(6,1)
+        324 = @(6,2); 389 = @(8,1); 467 = @(6,1); 524 = @(8,1); 686 = @(2,1); 695 = @(2,1); 696 = @(2,1); 861 = @(2,1); 893 = @(8,1); 900 = @(4,1); 922 = @(6,1)
     }
     'AswfWriter.java' = @{
         343 = @(4,1); 369 = @(2,1); 376 = @(2,1)
@@ -117,16 +119,18 @@ $rules = @{
     }
     'AtomTxtConverter.java' = @{ 304 = @(4,1) }
     'AtomSpectraSpectrogram.java' = @{
-        153 = @(2,1); 214 = @(4,1); 225 = @(2,1); 267 = @(6,1); 318 = @(4,1); 327 = @(4,1)
-        337 = @(2,1); 338 = @(0,0)
-        340 = @(4,1); 341 = @(6,1); 407 = @(4,1); 439 = @(4,1); 456 = @(6,1); 475 = @(4,1)
-        1200 = @(4,2); 1282 = @(6,1); 1342 = @(4,1); 1343 = @(2,1); 1442 = @(2,1)
-        1494 = @(2,1); 1515 = @(2,1); 1579 = @(4,1); 1580 = @(6,1); 1733 = @(2,1); 1757 = @(2,1)
+        168 = @(2,1); 229 = @(4,1); 240 = @(2,1); 285 = @(6,1); 337 = @(4,1); 346 = @(4,1)
+        356 = @(2,1); 357 = @(0,0)
+        359 = @(4,1); 360 = @(6,1); 426 = @(4,1); 466 = @(4,1); 483 = @(6,1); 502 = @(4,1)
+        664 = @(6,2); 1035 = @(6,1); 1242 = @(4,2); 1324 = @(6,1); 1384 = @(4,1); 1385 = @(2,1)
+        1420 = @(6,1); 1484 = @(2,1); 1619 = @(8,1); 1633 = @(8,2); 1849 = @(4,1)
+        1536 = @(2,1); 1557 = @(2,1); 1621 = @(4,1); 1622 = @(6,1)
+        1808 = @(2,1)
     }
     'SpectrogramRecovery.java' = @{ 83 = @(2,1); 110 = @(4,1); 113 = @(6,1) }
     'SpectrogramStorage.java' = @{
-        111 = @(6,1); 351 = @(2,1); 361 = @(2,1); 368 = @(2,1); 449 = @(2,1)
-        524 = @(4,1); 525 = @(2,1); 724 = @(2,1); 727 = @(6,1); 773 = @(2,1); 808 = @(10,4)
+        111 = @(6,1); 369 = @(2,1); 379 = @(2,1); 386 = @(2,1); 467 = @(2,1)
+        542 = @(4,1); 543 = @(2,1); 752 = @(2,1); 755 = @(6,1); 801 = @(2,1); 836 = @(10,4)
     }
     'SpectrogramProbe.java' = @{ 117 = @(4,1) }
     'AtomSpectraSpectrogramPreviewView.java' = @{
@@ -134,22 +138,24 @@ $rules = @{
     }
     'AtomSpectraSpectrogramData.java' = @{ 217 = @(0,0); 238 = @(2,1) }
     'SpectrogramNavigator.java' = @{
-        81 = @(12,1); 584 = @(10,4); 590 = @(8,1); 716 = @(10,3); 888 = @(6,1)
-        840 = @(2,1); 841 = @(0,0); 842 = @(0,0); 843 = @(0,0)
+        81 = @(12,2); 284 = @(6,1); 605 = @(10,4); 611 = @(8,1); 741 = @(10,3); 824 = @(6,1); 914 = @(6,2)
+        928 = @(2,1); 946 = @(6,1); 969 = @(2,1)
+        866 = @(2,1); 867 = @(0,0); 868 = @(0,0); 869 = @(0,0)
     }
     'AtomSpectraSpectrogramView.java' = @{
-        782 = @(8,1); 838 = @(4,1); 1247 = @(10,1); 1393 = @(8,1); 1696 = @(14,2)
-        493 = @(4,1); 535 = @(10,2); 609 = @(2,1); 848 = @(6,1); 915 = @(2,1); 1050 = @(2,1)
-        1249 = @(6,1); 1283 = @(10,2); 1287 = @(6,1); 1295 = @(6,1); 1379 = @(12,1); 1508 = @(6,1); 1515 = @(4,1)
+        673 = @(4,1); 782 = @(8,1); 838 = @(4,1); 900 = @(4,1); 997 = @(2,1); 1041 = @(10,1)
+        1247 = @(10,1); 1265 = @(14,1); 1393 = @(8,1); 1408 = @(4,1); 1696 = @(14,2)
+        493 = @(4,1); 524 = @(8,1); 535 = @(10,2); 609 = @(2,1); 848 = @(6,1); 915 = @(2,1); 1050 = @(2,1)
+        1249 = @(6,1); 1283 = @(10,2); 1287 = @(6,1); 1295 = @(6,1); 1379 = @(12,1); 1508 = @(6,1); 1514 = @(4,1); 1515 = @(4,1)
         1733 = @(5,1); 1743 = @(0,0); 1761 = @(5,1); 1780 = @(4,1); 1812 = @(2,1); 1813 = @(0,0)
         1837 = @(10,2); 1840 = @(4,1); 1905 = @(4,1); 1906 = @(2,1); 1907 = @(0,0); 1908 = @(0,0)
-        2910 = @(4,1); 3439 = @(4,1); 3676 = @(6,1)
+        2916 = @(4,1); 3408 = @(2,1); 3450 = @(4,1); 3687 = @(6,1)
         1946 = @(2,1); 1961 = @(0,0); 1962 = @(0,0)
-        2404 = @(6,1); 2435 = @(4,1); 2453 = @(2,1); 2454 = @(0,0); 2465 = @(8,2); 2516 = @(6,1)
-        2633 = @(4,1); 2680 = @(6,1); 2688 = @(6,1); 2889 = @(4,1)
-        3060 = @(4,2); 3061 = @(0,0); 3062 = @(0,0); 3097 = @(18,4)
-        3249 = @(6,2); 3266 = @(2,1); 3391 = @(6,2); 3491 = @(6,2); 3510 = @(2,1); 3511 = @(0,0); 3624 = @(8,1)
-        3558 = @(4,1); 3589 = @(2,1); 3620 = @(0,0); 3753 = @(2,1); 3754 = @(0,0)
+        2410 = @(6,1); 2441 = @(4,1); 2459 = @(2,1); 2460 = @(0,0); 2471 = @(8,2); 2485 = @(4,1); 2522 = @(6,1)
+        2639 = @(4,1); 2686 = @(6,1); 2694 = @(6,1); 2895 = @(4,1)
+        3066 = @(4,2); 3067 = @(0,0); 3068 = @(0,0); 3106 = @(18,4)
+        3260 = @(6,2); 3277 = @(2,1); 3402 = @(6,2); 3502 = @(6,2); 3521 = @(2,1); 3522 = @(0,0); 3635 = @(8,1)
+        3569 = @(4,1); 3600 = @(2,1); 3631 = @(0,0); 3764 = @(2,1); 3765 = @(0,0)
     }
 }
 
@@ -162,7 +168,7 @@ function Measure-SpectrogramReport([string]$Name, [xml]$Xml) {
     # Include nested classes without executable instructions in the identity check.
     $classes = [string[]]$report.package.class.name
     [array]::Sort($classes, [StringComparer]::Ordinal)
-    if ((Get-SpectrogramDigest ($classes -join "`n")) -ne 'C3C15EA89EBCC91F348E864DD1E6CAB26E102E6B716BAF9E996D7CCF42AEDCB3') {
+    if ((Get-SpectrogramDigest ($classes -join "`n")) -ne '26E27F216BCA4139310E21E098B3844A60DCEFC3EFF976D4B3917BCE4CE2A3E3') {
         throw "Unexpected spectrogram class set in $Name"
     }
 
@@ -241,6 +247,15 @@ function Get-SpectrogramGaps([xml]$Xml) {
     }
 }
 
+function ConvertTo-SpectrogramGapTable([object[]]$Rows) {
+    if (!$Rows.Count) {
+        # Preserve the schema even when the last reachable branch has been covered.
+        "source`tline`tmissedLine`tmissedBranches`tcoveredBranches"
+        return
+    }
+    $Rows | ConvertTo-Csv -Delimiter "`t" -UseQuotes AsNeeded
+}
+
 function Get-SpectrogramSourceDirectories([string]$Source, [string[]]$Scopes) {
     if (!$Source.StartsWith('aswf8/')) { return 'app/src/main/java' }
     if ('Full' -in $Scopes -or 'MultiApi' -in $Scopes) { 'app/build/generated/source/aswf8' }
@@ -312,7 +327,7 @@ if ($GapsPath) {
         [int]($gaps | Measure-Object MissedBranches -Sum).Sum -ne ($results | Where-Object Metric -eq BRANCH).Remaining) {
         throw 'Gaps inventory does not match normalized totals'
     }
-    $gaps | Export-Csv -LiteralPath $GapsPath -Delimiter "`t" -UseQuotes AsNeeded
+    ConvertTo-SpectrogramGapTable $gaps | Set-Content -LiteralPath $GapsPath -Encoding utf8
 }
 $results
 if ($RequireComplete) { Assert-SpectrogramComplete $results }

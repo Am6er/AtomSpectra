@@ -37,7 +37,17 @@ final class SpectrogramLoader {
     private boolean running;
     private long lastUpdate;
 
-    SpectrogramLoader(Activity activity) { this.activity = activity; }
+    interface WindowBudget { int rows(); }
+    private final WindowBudget budget;
+
+    SpectrogramLoader(Activity activity) {
+        this(activity, AtomSpectraSpectrogramData::windowLimit);
+    }
+
+    SpectrogramLoader(Activity activity, WindowBudget budget) {
+        this.activity = activity;
+        this.budget = budget;
+    }
 
     void openLocal(List<File> files, Runnable success, Runnable done) {
         lease = new SpectrogramStorage.ReadLease(files);
@@ -94,8 +104,8 @@ final class SpectrogramLoader {
                         @Override public void verifying(long rows, long total) { importProgress(true, rows, total); }
                     });
                     token.check();
-                    File dest = SpectrogramStorage.newConversion(activity, uri, rawName, local);
-                    if (dest.exists() || !temporary.renameTo(dest)) throw new IOException("Cannot publish conversion");
+                    File dest = SpectrogramStorage.newConversion(activity, uri, rawName, local, temporary);
+                    SpectrogramStorage.publishConversion(activity, temporary, dest);
                     staged.remove(temporary);
                     converted.add(dest);
                     staged.add(dest);
@@ -141,7 +151,7 @@ final class SpectrogramLoader {
 
     private void display(boolean ordered) throws IOException {
         archive.arrange(ordered);
-        int limit = AtomSpectraSpectrogramData.windowLimit();
+        int limit = budget.rows();
         if (limit < 1) throw new IOException(activity.getString(R.string.spg_heap));
         android.util.DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
         limit = Math.min(limit, SpectrogramMemory.window(metrics.widthPixels, metrics.heightPixels, 1));

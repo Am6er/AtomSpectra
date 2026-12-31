@@ -1,4 +1,4 @@
-// Optional report over the completed suite and supplemental Android 8.0/7.1/5.1 checks.
+// Optional report over the completed suite and supplemental legacy, density and storage checks.
 // Keep the normal verification tasks and their input sets unchanged.
 import org.gradle.testing.jacoco.tasks.JacocoReport
 
@@ -8,6 +8,12 @@ gradle.projectsEvaluated {
     def apis = [26]
     if (app.hasProperty('includeApi25')) apis << 25
     if (app.hasProperty('includeApi22')) apis << 22
+    if (app.hasProperty('includeApi36Density')) apis << 36
+    if (app.hasProperty('api36StorageRuns')) {
+        int rounds = app.property('api36StorageRuns').toInteger()
+        assert rounds > 0
+        (1..rounds).each { round -> apis << "36-storage${round}" }
+    }
     def extra = apis.collect { api ->
         app.layout.buildDirectory.file("reports/jacoco/legacy-input/api${api}.ec").get().asFile
     }

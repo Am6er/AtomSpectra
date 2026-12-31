@@ -197,7 +197,7 @@ final class SpectrogramPicker {
         try {
             cancelQuery();
             choosing = true;
-            if (dialog != null) dialog.hide();
+            dialog.hide();
             activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                             | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION), TREE_REQUEST);
@@ -455,9 +455,9 @@ final class SpectrogramPicker {
         finishedReading = false;
         enumerating = true;
         loading.setVisibility(View.VISIBLE);
-        // A provider notification can occupy a proposed TXT destination without
-        // changing the checked documents. Native selections have no derived names.
-        if (!keepPosition || force || hasTextSelection()) updateSelection();
+        // A provider may replace a selected file with a directory under the same ID.
+        // Do not open the old URI until this listing has been checked.
+        updateSelection();
     }
 
     private void observe(Uri uri) {
@@ -592,6 +592,18 @@ final class SpectrogramPicker {
         applyPending.run();
     };
 
+    // Android can dispatch queued clicks after the picker is hidden for SAF or closed.
+    private boolean acceptsInput() {
+        // Through Android 9, Dialog.isShowing() stays true after hide().
+        return dialog != null && !choosing && dialog.isShowing();
+    }
+
+    private View.OnClickListener pickerAction(Runnable action) {
+        return v -> {
+            if (acceptsInput()) action.run();
+        };
+    }
+
     @android.annotation.SuppressLint("ClickableViewAccessibility") // Observe gestures only. ListView handles clicks.
     private void ensureDialog() {
         if (dialog != null) return;
@@ -601,12 +613,12 @@ final class SpectrogramPicker {
         dialog.setContentView(R.layout.spectrogram_picker);
         location = dialog.findViewById(R.id.pickerLocation);
         loading = dialog.findViewById(R.id.pickerLoading);
-        dialog.findViewById(R.id.pickerRefresh).setOnClickListener(v -> display(true, true));
+        dialog.findViewById(R.id.pickerRefresh).setOnClickListener(pickerAction(() -> display(true, true)));
         sortButton = dialog.findViewById(R.id.pickerSort);
-        sortButton.setOnClickListener(v -> sortMenu());
+        sortButton.setOnClickListener(pickerAction(this::sortMenu));
         search = dialog.findViewById(R.id.pickerSearch);
         View clear = dialog.findViewById(R.id.pickerClear);
-        clear.setOnClickListener(v -> search.setText(""));
+        clear.setOnClickListener(pickerAction(() -> search.setText("")));
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -621,7 +633,12 @@ final class SpectrogramPicker {
         list = dialog.findViewById(R.id.pickerList);
         rows = new Rows();
         list.setAdapter(rows);
-        list.setOnItemClickListener((parent, view, position, id) -> choose((Entry) view.getTag()));
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            if (!acceptsInput()) return;
+            Entry entry = (Entry) view.getTag();
+            // The parent row belongs to the folder where the gesture began.
+            if (entry != null || path.equals(view.getTag(R.id.pickerList))) choose(entry);
+        });
         list.setOnTouchListener((v, event) -> {
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
@@ -648,11 +665,11 @@ final class SpectrogramPicker {
         preview = dialog.findViewById(R.id.pickerPreview);
         previewCaption = dialog.findViewById(R.id.pickerCaption);
         previewName = dialog.findViewById(R.id.pickerName);
-        preview.setOnClickListener(v -> showPreview());
-        dialog.findViewById(R.id.pickerCancel).setOnClickListener(v -> cancel());
-        dialog.findViewById(R.id.pickerFolder).setOnClickListener(v -> chooseTree());
+        preview.setOnClickListener(pickerAction(this::showPreview));
+        dialog.findViewById(R.id.pickerCancel).setOnClickListener(pickerAction(this::cancel));
+        dialog.findViewById(R.id.pickerFolder).setOnClickListener(pickerAction(this::chooseTree));
         open = dialog.findViewById(R.id.pickerOpen);
-        open.setOnClickListener(v -> open());
+        open.setOnClickListener(pickerAction(this::open));
         View header = dialog.findViewById(R.id.pickerHeader);
         dialog.findViewById(R.id.pickerContainer).addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
             // Keep at least one selectable row above the keyboard in landscape.
@@ -679,7 +696,8 @@ final class SpectrogramPicker {
         String value = path.isEmpty() ? "" : path.get(path.size() - 1);
         if (value.isEmpty()) value = activity.getString(R.string.spg_ui_device);
         else {
-            int slash = Math.max(value.lastIndexOf('/'), value.lastIndexOf(':'));
+            int slash = value.lastIndexOf('/');
+            if (slash < 0) slash = value.lastIndexOf(':');
             if (slash >= 0 && slash < value.length() - 1) value = value.substring(slash + 1);
         }
         location.setText(value);
@@ -692,6 +710,7 @@ final class SpectrogramPicker {
                 activity.getString(R.string.spg_ui_name_asc), activity.getString(R.string.spg_ui_name_desc)};
         sortDialog = new AlertDialog.Builder(dialog.getContext()).setTitle(R.string.spg_ui_sort)
                 .setSingleChoiceItems(options, sort, (d, which) -> {
+                    if (!acceptsInput() || d != sortDialog || !sortDialog.isShowing()) return;
                     sort = which;
                     d.dismiss();
                     updateHeader();
@@ -758,9 +777,9 @@ final class SpectrogramPicker {
 
     private void choose(Entry e) {
         // A row may remain on screen until a gesture ends after a refresh.
-        if (e != null && !e.directory) {
+        if (e != null) {
             for (Entry current : entries) if (current.key.equals(e.key)) {
-                if (!current.listed()) return;
+                if (current.directory != e.directory || !current.listed()) return;
                 e = current;
                 break;
             }
@@ -790,6 +809,7 @@ final class SpectrogramPicker {
             View row = convert == null ? dialog.getLayoutInflater().inflate(
                     R.layout.spectrogram_picker_row, parent, false) : convert;
             row.setTag(e);
+            row.setTag(R.id.pickerList, e == null ? new ArrayList<>(path) : null);
             TextView name = row.findViewById(R.id.pickerTitle);
             TextView meta = row.findViewById(R.id.pickerDate);
             CheckBox check = row.findViewById(R.id.pickerChecked);
@@ -819,10 +839,10 @@ final class SpectrogramPicker {
         boolean renamed = false;
         for (Entry entry : entries) {
             Selection item = selected.get(entry.key);
-            if (item != null && entry.resolved && !entry.listed()) {
+            if (item != null && entry.resolved && (entry.directory || !entry.listed())) {
                 selected.remove(entry.key);
                 renamed = true;
-            } else if (item != null && !entry.directory && !entry.name.equals(item.name)) {
+            } else if (item != null && !entry.name.equals(item.name)) {
                 // Keep the original tree grant and insertion order across provider renames.
                 selected.put(entry.key, new Selection(item.uri, entry.name));
                 renamed = true;
@@ -849,6 +869,13 @@ final class SpectrogramPicker {
         preview.setEnabled(false);
         int request = ++previewGeneration;
         if (previewTask != null) previewTask.cancel(true);
+        if (details != null && details.isShowing()) {
+            if (n == 0) details.dismiss();
+            else {
+                details.setTitle(activity.getString(R.string.spg_ui_selected, n));
+                details.setMessage(selectionDetails());
+            }
+        }
         if (n == 0) return;
         previewCaption.setText(n == 1 ? activity.getString(R.string.spg_ui_filename)
                 : activity.getString(R.string.spg_ui_selected, n));
@@ -928,7 +955,7 @@ final class SpectrogramPicker {
         if (selected.isEmpty()) return true;
         if (enumerating && hasTextSelection()) return false;
         for (Entry entry : entries)
-            if (selected.containsKey(entry.key) && !entry.listed()) return false;
+            if (selected.containsKey(entry.key) && (enumerating || !entry.listed())) return false;
         return true;
     }
 }

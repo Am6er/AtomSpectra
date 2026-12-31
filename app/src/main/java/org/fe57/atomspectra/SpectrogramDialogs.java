@@ -77,6 +77,8 @@ final class SpectrogramDialogs {
         }
     }
 
+    // A competing export may postpone restoration through more than one rotation.
+    State pending;
     private Dialog current;
     private SpectrogramArchive archive;
     private Reopen reopen;
@@ -84,6 +86,9 @@ final class SpectrogramDialogs {
 
     // Pass unbound method references or lambdas capturing only immutable arguments.
     void track(Dialog dialog, Reopen action, View... inputs) {
+        // Opening another form supersedes an older draft, even if cancellation
+        // of a competing export has not yet reached the UI.
+        pending = null;
         if (current != null && current != dialog && current.isShowing()) current.dismiss();
         current = dialog;
         archive = AtomSpectraSpectrogramData.instance.archive();

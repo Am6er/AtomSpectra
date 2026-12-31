@@ -61,7 +61,15 @@ public class SpectrogramWriteFailureTest {
         failFinalization(true);
     }
 
+    @Test public void failedCloseOnDeviceSwitchCannotOpenTheNextRecording() throws Exception {
+        failFinalization(false, true);
+    }
+
     private void failFinalization(boolean rejectFrame) throws Exception {
+        failFinalization(rejectFrame, false);
+    }
+
+    private void failFinalization(boolean rejectFrame, boolean switchDevice) throws Exception {
         data.clear();
         beginExport();
         CountDownLatch opened = new CountDownLatch(1), updated = new CountDownLatch(1), failed = new CountDownLatch(1);
@@ -93,8 +101,18 @@ public class SpectrogramWriteFailureTest {
         if (rejectFrame) {
             frame.setSpectrum(new long[]{-1, 25, 0, 0});
             recorder.frame(frame, "A", 2, false, null, 0, null, SensitivityProfile.NANO8);
+        } else if (switchDevice) {
+            recorder.frame(frame, "B", 2, false, null, 0, null, SensitivityProfile.NANO8);
         } else recorder.boundary(false);
         assertTrue(failed.await(10, TimeUnit.SECONDS));
+        if (switchDevice) {
+            CountDownLatch drained = new CountDownLatch(1);
+            recorder.shutdown(drained::countDown);
+            shutdownRequested = true;
+            assertTrue(drained.await(10, TimeUnit.SECONDS));
+            assertEquals(file, data.archive().tail().file);
+            assertEquals(1, data.archive().total);
+        }
         Throwable error = problem.get();
         if (rejectFrame) {
             assertEquals("Negative device count", error.getMessage());
@@ -230,22 +248,51 @@ public class SpectrogramWriteFailureTest {
         }
     }
 
-    private enum Stored { NONE, EXACT, SESSION, SEQUENCE, TIME, DURATION, COUNTS }
+    private enum Stored { NONE, EXACT, SESSION, SEQUENCE, TIME, DURATION, COUNTS, SHORT_TAIL, REPLACED }
+
+    @Test public void partialSuffixAfterExactRowCannotConfirmAnUncertainWrite() throws Exception {
+        runFailure(Stored.SHORT_TAIL);
+    }
+
+    @Test public void ambiguousReplacementCannotConfirmAnUncertainWrite() throws Exception {
+        runFailure(Stored.REPLACED);
+    }
 
     private void runFailure(Stored stored) throws Exception {
         data.clear();
         beginExport();
         CountDownLatch opened = new CountDownLatch(1), failed = new CountDownLatch(1);
         AtomicInteger writes = new AtomicInteger(), failures = new AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<Exception> cause = new java.util.concurrent.atomic.AtomicReference<>();
         recorder = new SpectrogramRecorder(app, new SpectrogramRecorder.Listener() {
             public void opened() { opened.countDown(); }
             public void updated() {}
             public void closed() {}
-            public void failed(Exception e) { failures.incrementAndGet(); failed.countDown(); }
+            public void failed(Exception e) { cause.set(e); failures.incrementAndGet(); failed.countDown(); }
         }, file -> Long.MAX_VALUE / 2, (writer, row) -> {
             writes.incrementAndGet();
             if (stored == Stored.EXACT) writer.write(row);
-            else if (stored != Stored.NONE) {
+            else if (stored == Stored.SHORT_TAIL) {
+                writer.write(row);
+                try (FileOutputStream tail = new FileOutputStream(file, true)) {
+                    tail.write('S');
+                }
+            } else if (stored == Stored.REPLACED) {
+                // Simulate another writer replacing the path before the error handler reopens it.
+                File other = new File(file.getParentFile(), "replacement-" + UUID.randomUUID() + ".aswf");
+                try {
+                    try (aswf8.AswfWriter.WriterSession replacement =
+                                 aswf8.AswfWriter.createAppendOnly(other.getPath(), 4)) {
+                        replacement.write(row);
+                    }
+                    try (FileOutputStream tail = new FileOutputStream(other, true)) {
+                        tail.write(new byte[]{-1, -1, -1, -1});
+                    }
+                    if (!other.renameTo(file)) throw new IOException("Cannot replace test recording");
+                } finally {
+                    if (other.exists()) assertTrue(other.delete());
+                }
+            } else if (stored != Stored.NONE) {
                 long[] counts = row.counts.clone();
                 if (stored == Stored.COUNTS) counts[1]++;
                 writer.write(aswf8.Spectrum.of(row.endTicks + (stored == Stored.TIME ? 10000 : 0),
@@ -267,12 +314,16 @@ public class SpectrogramWriteFailureTest {
         assertFalse(recorder.acceptingFrames());
         assertEquals(1, writes.get());
         assertEquals(1, failures.get());
+        assertEquals("Simulated uncertain write", cause.get().getMessage());
         assertTrue(file.isFile());
         assertFalse(SpectrogramStorage.hasReceipt(app, file));
         assertTrue(app.getSharedPreferences("pending-aswf", 0).contains(file.getName()));
         try (aswf8.AswfReader reader = aswf8.AswfReader.openLive(file.getPath())) {
             assertFalse(reader.isComplete());
             assertEquals(stored == Stored.NONE ? 0 : 1, reader.rowCount());
+            assertEquals(stored == Stored.REPLACED, reader.ambiguousTail());
+            if (stored == Stored.SHORT_TAIL) assertEquals(1, reader.incompleteTailBytes());
+            if (stored == Stored.REPLACED) assertEquals(4, reader.incompleteTailBytes());
             assertTrue(data.archive().incomplete);
             assertEquals(stored == Stored.EXACT ? 1 : 0, data.archive().total);
             if (stored != Stored.NONE) {
@@ -284,6 +335,97 @@ public class SpectrogramWriteFailureTest {
                 assertEquals(stored == Stored.SEQUENCE ? 1 : 0, row.sequence);
             }
         }
+    }
+
+    @Test public void brokenRecoveryQueuePreservesWriteErrorAndClosesRecorderExactlyOnce() throws Exception {
+        brokenQueue(true, false);
+    }
+
+    @Test public void brokenPublicationQueueReportsFailureAndKeepsCompletedRecording() throws Exception {
+        brokenQueue(false, false);
+    }
+
+    @Test public void recurringPreferenceFailureCannotSuppressItselfOnClose() throws Exception {
+        brokenQueue(true, true);
+    }
+
+    private void brokenQueue(boolean failWrite, boolean sameFailure) throws Exception {
+        data.clear();
+        beginExport();
+        SpectrogramStorage.conversionStage(app); // initialize storage with the application context
+        AtomicBoolean rejectQueue = new AtomicBoolean();
+        IllegalStateException registryError = new IllegalStateException("Recovery preferences unavailable");
+        IOException writeError = new IOException("Uncertain row");
+        Context context = new android.app.Application() {
+            { attachBaseContext(app); }
+            @Override public Context getApplicationContext() { return this; }
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                if ("pending-aswf".equals(name) && rejectQueue.compareAndSet(true, false)) throw registryError;
+                return super.getSharedPreferences(name, mode);
+            }
+        };
+        CountDownLatch opened = new CountDownLatch(1), done = new CountDownLatch(1);
+        AtomicInteger closed = new AtomicInteger(), failures = new AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<Throwable> escaped = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<Exception> cause = new java.util.concurrent.atomic.AtomicReference<>();
+        recorder = new SpectrogramRecorder(context, new SpectrogramRecorder.Listener() {
+            public void opened() { opened.countDown(); }
+            public void updated() {}
+            public void closed() { closed.incrementAndGet(); }
+            public void failed(Exception e) { cause.set(e); failures.incrementAndGet(); done.countDown(); }
+        }, target -> Long.MAX_VALUE / 2, (writer, row) -> {
+            // Observe an uncaught error only on this recorder's dedicated worker.
+            Thread.currentThread().setUncaughtExceptionHandler((thread, error) -> {
+                escaped.set(error);
+                done.countDown();
+            });
+            rejectQueue.set(true);
+            if (sameFailure) throw registryError;
+            if (failWrite) throw writeError;
+            writer.write(row);
+        });
+        Spectrum first = new Spectrum(4).setSpectrum(new long[]{10, 20, 0, 0})
+                .setSpectrumTime(10).setSpectrumDate(1700000000000L).setDeviceInfo("detector");
+        Spectrum second = new Spectrum(4).setSpectrum(new long[]{13, 25, 0, 0})
+                .setSpectrumTime(12).setSpectrumDate(1700000002000L).setDeviceInfo("detector");
+        recorder.frame(first, "A", 2, false, null, 0, null, SensitivityProfile.NANO8);
+        if (!opened.await(5, TimeUnit.SECONDS)) throw new AssertionError("Failed to open", cause.get());
+        file = data.archive().tail().file;
+        recorder.frame(second, "A", 2, false, null, 0, null, SensitivityProfile.NANO8);
+        if (!failWrite) recorder.boundary(false);
+        assertTrue(done.await(10, TimeUnit.SECONDS));
+        if (failWrite) assertFalse(recorder.acceptingFrames());
+        shutdownRequested = true;
+        CountDownLatch stopped = new CountDownLatch(1);
+        recorder.shutdown(stopped::countDown);
+        assertTrue(stopped.await(10, TimeUnit.SECONDS));
+        assertNull("Recovery error escaped the recorder", escaped.get());
+        if (sameFailure) {
+            assertSame(registryError, cause.get());
+            assertEquals(0, registryError.getSuppressed().length);
+        } else if (failWrite) {
+            assertSame(writeError, cause.get());
+            assertTrue(java.util.Arrays.asList(cause.get().getSuppressed()).contains(registryError));
+        } else {
+            assertSame(registryError, cause.get());
+        }
+        assertEquals(1, failures.get());
+        assertEquals(1, closed.get());
+        assertEquals(failWrite, data.archive().incomplete);
+        assertTrue(file.isFile());
+        try (aswf8.AswfReader reader = aswf8.AswfReader.openLive(file.getPath())) {
+            assertEquals(!failWrite, reader.isComplete());
+            assertEquals(failWrite ? 0 : 1, reader.rowCount());
+            if (!failWrite) assertArrayEquals(new long[]{3, 5, 0, 0}, reader.readRow(0).counts);
+        }
+        // Re-register the orphan as startup would. A leaked live claim hides it from recovery.
+        SpectrogramStorage.retainInterrupted(app, file, null);
+        long deadline = android.os.SystemClock.elapsedRealtime() + 5000;
+        while (!SpectrogramStorage.interrupted(app).contains(file)
+                && android.os.SystemClock.elapsedRealtime() < deadline) {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        }
+        assertTrue(SpectrogramStorage.interrupted(app).contains(file));
     }
 
     @Test public void failureBeforeWriteRetainsInterruptedFile() throws Exception { runFailure(Stored.NONE); }

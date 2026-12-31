@@ -39,26 +39,27 @@ public class SpectrogramDeviceTest {
     @org.junit.After public void releaseTestRecordings() throws Exception {
         if (created.isEmpty()) return;
         data.clear();
-        java.lang.reflect.Field field = SpectrogramStorage.class.getDeclaredField("finishing");
-        field.setAccessible(true);
-        long limit = android.os.SystemClock.uptimeMillis() + 10000;
-        while (true) {
-            synchronized (SpectrogramStorage.class) {
-                if (Collections.disjoint(created, (java.util.Set<?>) field.get(null))) break;
+        SpectrogramTestRecordings.release(app, created);
+    }
+
+    @Test public void emptyPublicationRetryFinishesBeforeAnyRecordingIsOpened() throws Exception {
+        android.content.SharedPreferences queue = app.getSharedPreferences("retry-empty-test", Context.MODE_PRIVATE);
+        Context isolated = new android.content.ContextWrapper(app) {
+            @Override public Context getApplicationContext() { return this; }
+            @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+                return "pending-aswf".equals(name) ? queue : super.getSharedPreferences(name, mode);
             }
-            assertTrue("Publication still running", android.os.SystemClock.uptimeMillis() < limit);
-            Thread.sleep(20);
-        }
-        for (File file : created) {
-            assertEquals(new File(app.getFilesDir(), "spectrograms"), file.getParentFile());
-            String id = SpectrogramCatalog.id(app, file);
-            if (id != null && created.containsAll(SpectrogramCatalog.files(app, id)))
-                assertTrue(app.getSharedPreferences("aswf-series", 0).edit().remove(id).commit());
-            for (String store : new String[]{"pending-aswf", "aswf-native", "published-aswf", "live-aswf-documents"})
-                assertTrue(app.getSharedPreferences(store, 0).edit().remove(file.getName()).commit());
-            SpectrogramStorage.discard(file);
-            assertFalse(file.exists());
-        }
+        };
+        assertTrue(queue.getAll().isEmpty());
+        String recording = data.getRecordingId();
+        CountDownLatch finished = new CountDownLatch(1);
+        // A second callback joins the retry or follows it after the first queue was drained.
+        SpectrogramStorage.retry(isolated);
+        SpectrogramStorage.retry(isolated, finished::countDown);
+        assertTrue("Retry did not complete", finished.await(5, TimeUnit.SECONDS));
+        assertFalse(SpectrogramStorage.retrying());
+        assertTrue(queue.getAll().isEmpty());
+        assertEquals(recording, data.getRecordingId());
     }
 
     @Test public void openPickerShowsDeviceFilesWithoutAConfiguredFolder() throws Exception {
@@ -853,6 +854,18 @@ public class SpectrogramDeviceTest {
     }
 
     @Test public void cancelledLegacyImportNeverPublishesItsStagedConversion() throws Exception {
+        unfinishedLegacyImport(false, false);
+    }
+
+    @Test public void cancelAfterConversionBeforeUiDeliveryDiscardsPrivateCopy() throws Exception {
+        unfinishedLegacyImport(true, false);
+    }
+
+    @Test public void zeroWindowBudgetAfterConversionReleasesPrivateCopyWithoutReplacingModel() throws Exception {
+        unfinishedLegacyImport(true, true);
+    }
+
+    private void unfinishedLegacyImport(boolean waitForConversion, boolean noMemory) throws Exception {
         File txt = File.createTempFile("cancelledImport", ".txt", app.getCacheDir());
         File spectrograms = new File(app.getFilesDir(), "spectrograms");
         String content = "FORMAT: 3\ncomment\n0\n0\n0\n0\nname\ndevice\n1\n5\n1\n0\n3\n0\n0\n0\n0\n0\n"
@@ -872,19 +885,39 @@ public class SpectrogramDeviceTest {
             java.util.concurrent.atomic.AtomicInteger completions = new java.util.concurrent.atomic.AtomicInteger();
             try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
                 screen.onActivity(a -> {
-                    SpectrogramLoader loader = new SpectrogramLoader(a);
+                    SpectrogramLoader loader = noMemory ? new SpectrogramLoader(a, () -> 0) : new SpectrogramLoader(a);
                     loader.open(Collections.singletonList(Uri.fromFile(txt)), () -> {
                         successes.incrementAndGet();
                         if (data.archive() != null)
                             for (SpectrogramArchive.Part part : data.archive().snapshot()) created.add(part.file);
                     }, () -> { completions.incrementAndGet(); done.countDown(); });
-                    // Same UI turn as the request: publication is posted to this thread and must observe the cancellation.
-                    loader.cancel();
+                    try {
+                        if (waitForConversion) {
+                            // Keep the UI queue closed until the worker has posted the converted page.
+                            for (Thread worker : Thread.getAllStackTraces().keySet()) {
+                                if (!"ASWF-load".equals(worker.getName())) continue;
+                                worker.join(2000);
+                                assertFalse("Conversion worker did not finish", worker.isAlive());
+                            }
+                            java.util.Set<String> added = snapshotNames(spectrograms);
+                            added.removeAll(before);
+                            assertEquals(1, added.size());
+                            File staged = new File(spectrograms, added.iterator().next());
+                            assertTrue(staged.getName().endsWith(".aswf"));
+                            assertEquals(8, SpectrogramReader.version(staged));
+                            assertEquals(1, done.getCount());
+                            assertNull(data.archive());
+                        }
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    } finally {
+                        if (!noMemory) loader.cancel();
+                    }
                 });
                 assertTrue(done.await(15, TimeUnit.SECONDS));
                 InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-                assertEquals("Cancelled import must not report success", 0, successes.get());
-                assertEquals("Cancellation must finish the loader exactly once", 1, completions.get());
+                assertEquals("Unfinished import must not report success", 0, successes.get());
+                assertEquals("Failed or cancelled import must finish exactly once", 1, completions.get());
                 assertEquals(previous, data.getRecordingId());
                 assertNull(data.archive());
                 assertEquals(0, data.rowCount());
@@ -1499,6 +1532,61 @@ public class SpectrogramDeviceTest {
                 releaseTestRecordings();
                 created.clear();
             } finally { assertTrue(txt.delete()); }
+        }
+    }
+
+    @Test public void deferredTxtConversionPublishesOnceOnRestoredScreen() throws Exception {
+        File txt = File.createTempFile("deferredImport", ".txt", app.getCacheDir());
+        String content = "FORMAT: 3\ncomment\n0\n0\n0\n0\nname\ndevice\n1\n5\n1\n0\n3\n0\n0\n0\n0\n0\n"
+                + "1000\n0\n30\n1\n1\t2\t0\t0\t5\n"
+                + "2000\n0\n30\n1\n2\t3\t0\t0\t5\n";
+        byte[] originalBytes = content.getBytes(StandardCharsets.UTF_8);
+        try (FileOutputStream stream = new FileOutputStream(txt)) { stream.write(originalBytes); }
+        data.clear();
+        AtomicReference<SpectrogramLoader> loader = new AtomicReference<>();
+        java.lang.reflect.Field deferred = SpectrogramLoader.class.getDeclaredField("deferred");
+        deferred.setAccessible(true);
+        try {
+            try (ActivityScenario<AtomSpectraSpectrogram> screen = ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> {
+                    loader.set(new SpectrogramLoader(a));
+                    loader.get().open(Collections.singletonList(Uri.fromFile(txt)), () -> {}, () -> {});
+                    loader.get().detach();
+                });
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+                AtomicReference<Runnable> result = new AtomicReference<>();
+                while (result.get() == null) {
+                    assertTrue("Conversion did not finish while the host was detached", System.nanoTime() < deadline);
+                    screen.onActivity(a -> {
+                        try { result.set((Runnable) deferred.get(loader.get())); }
+                        catch (IllegalAccessException e) { throw new AssertionError(e); }
+                    });
+                }
+                screen.recreate();
+                AtomicInteger accepted = new AtomicInteger(), completed = new AtomicInteger();
+                screen.onActivity(a -> loader.get().attach(a, accepted::incrementAndGet, completed::incrementAndGet));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertEquals("Success must be delivered once after restoration", 1, accepted.get());
+                assertEquals("Completion must be delivered once after restoration", 1, completed.get());
+                SpectrogramArchive.Part part = data.archive().tail();
+                File converted = part.file;
+                created.add(converted);
+                assertTrue(part.complete);
+                assertEquals(2, data.rowCount());
+                assertEquals(txt.getName(), part.displayName);
+                assertEquals(8, SpectrogramReader.version(converted));
+                try (aswf8.AswfReader reader = aswf8.AswfReader.open(converted.getPath())) {
+                    assertTrue(reader.isComplete());
+                    assertEquals(2, reader.rowCount());
+                    assertArrayEquals(new double[]{0, 0, 0, 0, 0}, reader.baseline(), 0);
+                    assertEquals("name", reader.metadata().getJSONObject("original").getJSONArray("lines").getString(6));
+                }
+                assertTrue(converted.isFile());
+                assertArrayEquals(originalBytes, java.nio.file.Files.readAllBytes(txt.toPath()));
+            }
+        } finally {
+            data.clear();
+            assertTrue(txt.delete());
         }
     }
 }

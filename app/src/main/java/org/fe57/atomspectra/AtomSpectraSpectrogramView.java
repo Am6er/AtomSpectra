@@ -1488,13 +1488,13 @@ public class AtomSpectraSpectrogramView extends View {
                 return true;
             }
         }
-        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_DOWN && pinchFactor != 1) {
+        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_DOWN && (pinchFactor != 1 || pinching)) {
             if (!pinching && stateChangedListener != null) stateChangedListener.onStopPan();
             endPinch();
         }
-        // A third contact can replace either finger. A collapsed plot can miss
-        // the two-finger release below. Discard either gesture until the next DOWN.
-        if (pinching && (event.getPointerCount() > 2 || !drawableWindow)) {
+        // A third contact can replace either finger. A collapsed plot or a page preview
+        // can consume the two-finger release. Discard the gesture until the next DOWN.
+        if (pinching && (event.getPointerCount() > 2 || !drawableWindow || previewLine != 0)) {
             endPinch();
             ignoreGestureTail = true;
             return true;
@@ -2002,8 +2002,14 @@ public class AtomSpectraSpectrogramView extends View {
         int formerLines = selectionLines;
         // A held page gets a new total on each append, but keeps the same immutable rows.
         boolean pageChanged = snapshot.getSegments() != segmentsData;
-        if (reset) zoomFade.clear();
-        else if (regroup) zoomFade.commit();
+        if (reset) {
+            zoomFade.clear();
+            // The fingers can be over unloaded rows, with no row anchor to invalidate.
+            if (pinching) {
+                endPinch();
+                ignoreGestureTail = true;
+            }
+        } else if (regroup) zoomFade.commit();
         else if (pageChanged && !pinching) zoomFade.clear();
         if (reset || regroup || pageChanged && snapshot.source == null
                 || displayFrame != null && displayFrame.projection != viewState.projection) ratePlot.clearPoint();
@@ -2107,7 +2113,7 @@ public class AtomSpectraSpectrogramView extends View {
         // A live append can evict the first row or complete the group under
         // the fingers. Reproject the original source position on the new grid.
         if (pinching && pinchStart != null && !sameGrid) {
-            SelectionBound pivot = reset ? null : snapshot.atRow(pinchStart.row);
+            SelectionBound pivot = snapshot.atRow(pinchStart.row);
             if (pivot == null) endPinch();
             else pinchIndex = indexOfPoint(pivot, pinchStart);
         }
@@ -3075,7 +3081,10 @@ public class AtomSpectraSpectrogramView extends View {
         if (!pinchX && (pinchFactor != 1 || projectedCenter >= 0 || pinching && pinchAxisLocked)) {
             float h = projectedCenter < 0 && resizingRows() ? rowPitch()
                     : oldHeight*pinchFactor;
-            projectedOffset = Math.round(timeOffset(h));
+            // Returning to the original pitch and position must preserve a fractional
+            // interval offset. A pan or a newly appended row can still move the anchor.
+            int offset = Math.round(timeOffset(h));
+            if (offset != Math.round(projectedOffset) || h != oldHeight) projectedOffset = offset;
             displayLineHeight = h;
         }
         int from = Math.max(0, (int) timeIndex(projectedOffset));
@@ -3170,7 +3179,9 @@ public class AtomSpectraSpectrogramView extends View {
         placeSliceLabels();
         drawTimeAxis(canvas, from, to-1, plotHeight);
         drawPauses(canvas, from, to);
-        drawFooter(canvas, Math.round(start), Math.max(1, Math.round(visible)), Math.round(rendered));
+        // At the right edge a fraction of the last group can round past the spectrum.
+        int axisStart = Math.min(Math.round(start), (snapshot.channelCount() - 1) / channelBinning);
+        drawFooter(canvas, axisStart, Math.max(1, Math.round(visible)), Math.round(rendered));
         if (overlays) {
             drawRegionHandles(canvas);
             ratePlot.drawProbe(canvas);
