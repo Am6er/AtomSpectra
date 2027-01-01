@@ -16,6 +16,8 @@ import org.json.JSONObject;
 /** Serializes frame writes and session boundaries on one worker. */
 final class SpectrogramRecorder {
     interface Listener {
+        default void starting() {}
+        default void firstInterval(int seconds) {}
         void opened();
         void updated();
         void closed();
@@ -216,6 +218,7 @@ final class SpectrogramRecorder {
             }
             try {
                 if (ticket != workerGeneration || failed) return;
+                if (base == null) listener.starting();
                 if (merged) ToastHelper.showToastAndLog(context, LogTag.SERVICE,
                         context.getString(R.string.spg_merged_frames));
                 process(current);
@@ -514,7 +517,9 @@ final class SpectrogramRecorder {
             if (baseline == next) return;
         }
         latest = frame;
-        if (next.getSpectrumTime() - base.getSpectrumTime() >= frame.interval) append(frame);
+        double elapsed = next.getSpectrumTime() - base.getSpectrumTime();
+        if (elapsed >= frame.interval) append(frame);
+        else if (sequence == 0) listener.firstInterval((int) elapsed);
     }
 
     private void startPublication() {

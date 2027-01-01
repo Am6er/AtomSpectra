@@ -4,11 +4,17 @@
     <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
         <org.fe57.atomspectra.AtomSpectraSpectrogramView android:id="@+id/viewSpectrogram"
             android:layout_width="match_parent" android:layout_height="match_parent" android:background="#05080C" />
-        <TextView android:id="@+id/recordHint" android:layout_width="wrap_content"
-            android:layout_height="wrap_content" android:layout_gravity="center" android:layout_margin="22dp"
-            android:background="#20272A" android:padding="14dp" android:textSize="15sp"
-            android:textColor="#68E0EA" android:gravity="center" android:focusable="true"
-            android:visibility="gone" />
+        <LinearLayout android:id="@+id/recordPanel" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_gravity="center" android:layout_margin="6dp"
+            android:orientation="vertical" android:background="#ED20272A" android:visibility="gone">
+            <TextView android:id="@+id/recordHint" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:padding="10dp" android:textSize="15sp"
+                android:textColor="#68E0EA" android:gravity="center" android:focusable="true"
+                android:visibility="gone" />
+            <ProgressBar android:id="@+id/firstRowProgress" style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent" android:layout_height="8dp"
+                android:progressTint="#68E0EA" android:visibility="gone" />
+        </LinearLayout>
         <View android:id="@+id/recordInterval" android:layout_width="44dp" android:layout_height="34dp"
             android:layout_gravity="bottom|start" android:visibility="gone" android:focusable="true"
             android:background="?android:attr/selectableItemBackground" />

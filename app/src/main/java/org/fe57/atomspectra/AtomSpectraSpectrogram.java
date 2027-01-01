@@ -1041,8 +1041,33 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
         View footer = findViewById(R.id.recordInterval);
         String label = failed ? getString(R.string.delta_error)
                 : SpectrogramIntervalSetting.label(this, interval, active);
-        hint.setVisibility(live && empty ? View.VISIBLE : View.GONE);
-        if (live && empty) hint.setText(getString(R.string.delta_caption, label, getString(R.string.delta_edit)));
+        SpectrogramArchive.Part tail = source == null ? null : source.tail();
+        boolean collecting = live && interval > 0 && !failed && AtomSpectraService.isRecording()
+                && !AtomSpectraService.isRecordingSuspended
+                && AtomSpectraService.deviceState() == AtomSpectraService.DeviceState.RECORDING;
+        boolean waiting = collecting && active && tail != null && tail.count == 0;
+        View panel = findViewById(R.id.recordPanel);
+        int visibility = (live && empty) || waiting ? View.VISIBLE : View.GONE;
+        panel.setVisibility(visibility);
+        hint.setVisibility(visibility);
+        android.widget.ProgressBar progress = findViewById(R.id.firstRowProgress);
+        progress.setVisibility(waiting ? View.VISIBLE : View.GONE);
+        if (visibility == View.VISIBLE) {
+            android.widget.FrameLayout.LayoutParams params = (android.widget.FrameLayout.LayoutParams) panel.getLayoutParams();
+            int gravity = empty ? android.view.Gravity.CENTER : android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
+            if (params.gravity != gravity) {
+                params.gravity = gravity;
+                panel.setLayoutParams(params);
+            }
+            if (waiting) {
+                int elapsed = Math.min(interval, AtomSpectraService.firstIntervalSeconds);
+                progress.setMax(interval);
+                progress.setProgress(elapsed);
+                hint.setText(empty ? getString(R.string.spg_first_progress, interval - elapsed, elapsed, interval)
+                        : getString(R.string.spg_first_compact, interval - elapsed));
+            } else if (collecting) hint.setText(R.string.spg_first_start);
+            else hint.setText(getString(R.string.delta_caption, label, getString(R.string.delta_edit)));
+        }
         footer.setVisibility(live && !empty ? View.VISIBLE : View.GONE);
         footer.setContentDescription(label + " · " + getString(R.string.delta_edit));
     }
@@ -1479,7 +1504,10 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
             if (!Objects.equals(recording, state.recordingId))
                 resetRecording(recording, AtomSpectraSpectrogramData.instance.archive());
             AtomSpectraSpectrogramData.Snapshot snapshot = navigator.displayPage(scrollToBottom);
-            if (snapshot == null) return;
+            if (snapshot == null) {
+                updateRecordingState();
+                return;
+            }
             navigator.bind(snapshot);
             if (snapshot.stride() > 1 && snapshot.stride() != state.sbin) {
                 state.setSbin(snapshot.stride(), sharedPreferences);

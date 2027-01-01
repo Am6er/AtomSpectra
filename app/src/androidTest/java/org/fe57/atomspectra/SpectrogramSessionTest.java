@@ -38,8 +38,10 @@ public class SpectrogramSessionTest {
     private String serial = "0000";
 
     private static class Session extends AtomSpectraService {
+        volatile String notification = "";
         Session(Context app) { attachBaseContext(app); }
         @Override public void sendBroadcast(Intent ignored) {}
+        @Override void refreshServiceNotification() { notification = serviceNotificationText(); }
     }
 
     private Field field(String name) throws Exception {
@@ -897,6 +899,187 @@ public class SpectrogramSessionTest {
             else prefs.edit().putInt(binKey, previous).apply();
             if (first != null && first.exists()) assertTrue(first.delete());
             if (tail.exists()) assertTrue(tail.delete());
+        }
+    }
+
+    private void drainRecording() {
+        long end = android.os.SystemClock.elapsedRealtime() + 10000;
+        while (SpectrogramRecorder.hasPendingWork() && android.os.SystemClock.elapsedRealtime() < end)
+            android.os.SystemClock.sleep(10);
+        assertFalse(SpectrogramRecorder.hasPendingWork());
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+    }
+
+    @Test public void groupedImportStaysReadableWhileRawRecordingGrows() throws Exception {
+        File file = offlineRowsFile(1, 2, 3, 4, 5, 6);
+        AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
+        try {
+            SpectrogramArchive archive = offlineArchive(file);
+            data.replace(SpectrogramBins.window(archive, 0, 6, 3, new CancellationToken(), ignored -> {}), archive, 0);
+            startFrames();
+            finishFrames();
+            assertEquals(7, archive.total);
+            assertEquals(3, data.takeSnapshot().stride());
+            assertEquals(6, data.takeSnapshot().rowCount());
+            data.followTail();
+            assertEquals(6, data.takeSnapshot().firstRow());
+            assertEquals(1, data.takeSnapshot().rowCount());
+            assertEquals(1, data.takeSnapshot().stride());
+            assertEquals(2, archive.window(5, 2, new CancellationToken(), ignored -> {}).rowCount());
+        } finally {
+            file.delete();
+        }
+    }
+
+    @Test public void partialImportKeepsItsPositionAndSeparateLiveCoordinates() throws Exception {
+        File file = offlineRowsFile(1, 2, 3, 4, 5, 6);
+        AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
+        try {
+            SpectrogramArchive archive = offlineArchive(file);
+            data.replace(archive.window(1, 2, new CancellationToken(), ignored -> {}), archive, 1);
+            startFrames();
+            drainRecording();
+            assertEquals(1, data.takeSnapshot().firstRow());
+            assertEquals(2, data.takeSnapshot().rowCount());
+            assertEquals(7, data.takeSnapshot().totalRows());
+            assertEquals(6, data.tailStart());
+            assertEquals(6, data.snapshotForDisplay(true).firstRow());
+            assertEquals(1, data.takeSnapshot().rowCount());
+            assertEquals(2, archive.range(5, 6).ranges.size());
+            finishFrames();
+        } finally {
+            file.delete();
+        }
+    }
+
+    @Test public void firstRowCountsDeviceSecondsAndSurvivesRecreation() throws Exception {
+        android.content.SharedPreferences prefs = PrefHelper.getASSharedPreferences(app);
+        String key = Constants.CONFIG.CONF_SPG_DELTA_DURATION;
+        int previous = prefs.getInt(key, -1);
+        prefs.edit().putInt(key, 10).commit();
+        set("spgInterval", 10);
+        set("isRecordingSuspended", false);
+        set("firstIntervalSeconds", 0);
+        try {
+            startFrames();
+            drainRecording();
+            try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
+                         androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
+                screen.onActivity(a -> assertProgress(a, 1));
+                frame(23, 4.5);
+                drainRecording();
+                screen.onActivity(a -> assertProgress(a, 3));
+                screen.recreate();
+                screen.onActivity(a -> assertProgress(a, 3));
+                frame(26, 11);
+                drainRecording();
+                screen.onActivity(a -> {
+                    assertFalse(a.findViewById(R.id.recordHint).isShown());
+                    assertFalse(a.findViewById(R.id.firstRowProgress).isShown());
+                    AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
+                    assertEquals(1, plot.getSnapshot().rowCount());
+                });
+            }
+        } finally {
+            if (previous < 0) prefs.edit().remove(key).commit();
+            else prefs.edit().putInt(key, previous).commit();
+        }
+    }
+
+    private void assertProgress(AtomSpectraSpectrogram a, int seconds) {
+        android.widget.ProgressBar bar = a.findViewById(R.id.firstRowProgress);
+        assertTrue(bar.isShown());
+        assertEquals(10, bar.getMax());
+        assertEquals(seconds, bar.getProgress());
+        android.widget.TextView hint = a.findViewById(R.id.recordHint);
+        assertEquals(a.getString(R.string.spg_first_progress, 10 - seconds, seconds, 10), hint.getText().toString());
+    }
+
+    @Test public void notificationShowsSavingTimeOnlyAfterWriteFailure() throws Exception {
+        set("isRecordingSuspended", false);
+        set("SearchFSM", 1);
+        startFrames();
+        drainRecording();
+        Session session = (Session) service;
+        String rows = app.getResources().getQuantityString(R.plurals.spg_notify_rows, 1, 1);
+        long deadline = android.os.SystemClock.elapsedRealtime() + 5000;
+        while (!session.notification.contains(rows) && android.os.SystemClock.elapsedRealtime() < deadline)
+            android.os.SystemClock.sleep(20);
+        assertTrue(session.notification, session.notification.contains(rows));
+        assertTrue(session.notification, session.notification.contains(
+                app.getString(R.string.spg_notify_dose, MeasurementData.instance.doseRate.compensated)));
+        long stamp = 1700000000000L;
+        set("spectrogramConfirmedAt", stamp);
+        String date = AtomSpectraService.formatLocalTimeAsISOLikeString(new java.util.Date(stamp));
+        String text = service.serviceNotificationText();
+        assertTrue(text, text.contains(app.getString(R.string.spg_notify_duration, "00:00:02")));
+        assertTrue(text, text.contains(app.getResources().getQuantityString(R.plurals.spg_notify_rows, 1, 1)));
+        assertTrue(text, text.contains(app.getString(R.string.spg_notify_cps, 0)));
+        assertFalse(text, text.contains(date));
+        assertFalse(text, text.contains(app.getString(R.string.spg_notify_error)));
+        frame(-1, 2);
+        drainRecording();
+        assertTrue(AtomSpectraService.isRecording());
+        assertTrue(AtomSpectraService.spectrogramWriteFailed);
+        text = session.notification;
+        assertTrue(text, text.contains(app.getString(R.string.spg_notify_error)));
+        long confirmed = field("spectrogramConfirmedAt").getLong(service);
+        assertTrue(confirmed > stamp);
+        date = AtomSpectraService.formatLocalTimeAsISOLikeString(new java.util.Date(confirmed));
+        assertTrue(text, text.contains(app.getString(R.string.spg_last_confirmed, date)));
+        set("spectrogramConfirmedAt", 0L);
+        assertFalse(service.serviceNotificationText().contains(date));
+    }
+
+    @Test public void pausedDoseIsHiddenUntilNewIntegrationCompletes() throws Exception {
+        set("isRecordingSuspended", false);
+        set("SearchFSM", 1);
+        startFrames();
+        String oldDose = app.getString(R.string.spg_notify_dose, MeasurementData.instance.doseRate.compensated);
+        assertTrue(service.serviceNotificationText().contains(oldDose));
+        dispatch(new Intent(Constants.ACTION.ACTION_STOP_RECORDING));
+        drainRecording();
+        set("is_recording", true);
+        status(STATUS_CONNECTED_COLLECTING);
+        frame(16, 2.1);
+        assertFalse(service.serviceNotificationText().contains(oldDose));
+        frame(24, 3.2);
+        assertTrue(service.serviceNotificationText().contains(
+                app.getString(R.string.spg_notify_dose, MeasurementData.instance.doseRate.compensated)));
+    }
+
+    @Test public void startKeepsOpenedFilesSeparateFromNewRecording() throws Exception {
+        File first = offlineRowsFile(3, 5), last = offlineRowsFile(7, 9);
+        AtomSpectraSpectrogramData data = AtomSpectraSpectrogramData.instance;
+        try {
+            SpectrogramArchive archive = offlineArchive(first);
+            archive.append(offlineArchive(last).tail());
+            data.replace(offlinePage(archive), archive, 0);
+            startFrames();
+            drainRecording();
+            assertSame(archive, data.archive());
+            assertEquals(5, archive.total);
+            assertEquals(3, archive.snapshot().size());
+            assertEquals(4, archive.tail().first);
+            assertEquals(1, archive.tail().count);
+            assertTrue(service.serviceNotificationText().contains(
+                    app.getResources().getQuantityString(R.plurals.spg_notify_rows, 1, 1)));
+            assertEquals(Collections.singletonList(archive.tail().file),
+                    SpectrogramCatalog.files(app, archive.tailSeries));
+            assertEquals(5, data.takeSnapshot().rowCount());
+            assertTrue(data.closeCompleted(archive, archive.tail()));
+            assertEquals(1, data.archive().total);
+            frame(21, 3);
+            finishFrames();
+            assertEquals(2, data.archive().total);
+            try (aswf8.AswfReader reader = aswf8.AswfReader.open(data.archive().tail().file.getPath())) {
+                assertEquals(5, reader.readRow(0).counts[0]);
+                assertEquals(6, reader.readRow(1).counts[0]);
+            }
+            assertTrue(first.isFile() && last.isFile());
+        } finally {
+            first.delete();
+            last.delete();
         }
     }
 

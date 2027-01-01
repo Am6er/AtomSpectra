@@ -116,6 +116,14 @@ public class AtomSpectraService extends Service {
     private volatile SpectrumSource snapshotSource;
     private long resumeRequest;
     private static volatile long spectrogramConfirmedAt;
+    static volatile int firstIntervalSeconds;
+    private volatile long recordingSeconds = -1;
+    private volatile double notificationDose = Double.NaN;
+    private boolean measurementNotificationPending;
+    private final Runnable publishMeasurement = () -> {
+        measurementNotificationPending = false;
+        if (isRecording()) refreshServiceNotification();
+    };
     private static final String ACTION_RESUME_SPECTROGRAM = "org.fe57.atomspectra.RESUME_SPECTROGRAM";
 
     static void requestResume(Context context, File file) {
@@ -456,7 +464,7 @@ public class AtomSpectraService extends Service {
         }
     }
 
-    private Notification createNewServiceNotification() {
+    String serviceNotificationText() {
         String notifyString = "";
         if (isRecordingSuspended) {
             notifyString = getStringOrDefaultLocale(R.string.recording_suspended_notification).toUpperCase();
@@ -470,7 +478,25 @@ public class AtomSpectraService extends Service {
             notifyString = getStringOrDefaultLocale(R.string.device_recovering_notification, notificationDeviceName());
         } else if (is_recording) {
             notifyString = notificationDeviceName();
-            notifyString += " " + getStringOrDefaultLocale(R.string.app_bar_spectrum_update);
+            long seconds = recordingSeconds;
+            if (seconds < 0) {
+                notifyString += " " + getStringOrDefaultLocale(R.string.app_bar_spectrum_update);
+            } else {
+                MeasurementData data = MeasurementData.instance;
+                notifyString += getStringOrDefaultLocale(R.string.spg_notify_cps, data.cp1s);
+                double dose = notificationDose;
+                if (!Double.isNaN(dose) && !Double.isInfinite(dose))
+                    notifyString += getStringOrDefaultLocale(R.string.spg_notify_dose, dose);
+                notifyString += "\n" + getStringOrDefaultLocale(R.string.spg_notify_duration,
+                        SpectrogramTime.length(seconds * 1000));
+                SpectrogramArchive archive = AtomSpectraSpectrogramData.instance.archive();
+                SpectrogramArchive.Part tail = archive == null ? null : archive.tail();
+                if (spgRecordingActive && tail != null && archive.live) {
+                    long rows = tail.count;
+                    notifyString += " · " + getResources().getQuantityString(R.plurals.spg_notify_rows,
+                            (int) (rows > Integer.MAX_VALUE ? 100 + rows % 100 : rows), rows);
+                }
+            }
         } else {
             notifyString = getStringOrDefaultLocale(R.string.app_bar_pause);
         }
@@ -482,11 +508,17 @@ public class AtomSpectraService extends Service {
                 notifyString += "\n" + getStringOrDefaultLocale(R.string.recording_suspended_notification_resumed_at, formatLocalTimeAsISOLikeString(recordingResumedAt));
             }
         }
-        if (spectrogramConfirmedAt > 0) {
-            notifyString += "\n" + getString(R.string.spg_last_confirmed,
-                    formatLocalTimeAsISOLikeString(new Date(spectrogramConfirmedAt)));
+        if (spectrogramWriteFailed) {
+            long saved = spectrogramConfirmedAt;
+            notifyString += "\n" + getStringOrDefaultLocale(R.string.spg_notify_error);
+            if (saved > 0) notifyString += "\n" + getStringOrDefaultLocale(R.string.spg_last_confirmed,
+                    formatLocalTimeAsISOLikeString(new Date(saved)));
         }
+        return notifyString;
+    }
 
+    private Notification createNewServiceNotification() {
+        String notifyString = serviceNotificationText();
         Intent notificationIntent = new Intent(this, AtomSpectra.class);
         notificationIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pendingIntent = PendingIntent.getActivity(this,
@@ -499,6 +531,7 @@ public class AtomSpectraService extends Service {
 
             notification = new NotificationCompat.Builder(this, CHANNEL_ID)
                     .setStyle(new NotificationCompat.BigTextStyle().bigText(notifyString))
+                    .setOnlyAlertOnce(true)
                     .setContentText(notifyString)
                     .setSmallIcon(R.drawable.logo_atom)
                     .setColor(0xFFFFA629)
@@ -508,6 +541,7 @@ public class AtomSpectraService extends Service {
         } else {
             notification = new NotificationCompat.Builder(this, CHANNEL_ID)
                     .setStyle(new NotificationCompat.BigTextStyle().bigText(notifyString))
+                    .setOnlyAlertOnce(true)
                     .setContentText(notifyString)
                     .setSmallIcon(R.drawable.logo_atom)
                     .setColor(0xFFFFA629)
@@ -2046,13 +2080,18 @@ public class AtomSpectraService extends Service {
                 if (delta_time > 0) {
                     frameDuration = delta_time;
                     MeasurementData.instance.cp1sInterval = updateIntervalCps(interval_counts, delta_time);
-                    MeasurementData.instance.doseRate = doseRateSearch(interval_counts, binned_counts, delta_time);
+                    MeasurementData.DoseRate previous = MeasurementData.instance.doseRate;
+                    MeasurementData.DoseRate rate = doseRateSearch(interval_counts, binned_counts, delta_time);
+                    MeasurementData.instance.doseRate = rate;
+                    // The integration window can still return the value from before a pause.
+                    if (rate != previous) notificationDose = rate.compensated;
                     isReliableData = true;
                 }
             } else {
                 resetIntervalCpsWindow();
                 MeasurementData.instance.cp1sInterval = 0;
                 MeasurementData.instance.doseRate = new MeasurementData.DoseRate();
+                notificationDose = Double.NaN;
             }
         }
 
@@ -2061,6 +2100,10 @@ public class AtomSpectraService extends Service {
             calcSpectrumChangeData(frameDuration);
         }
         notifyDataAvailable();
+        if (new_histogram != null && new_time >= 0 && new_time < Long.MAX_VALUE / 1000.0) {
+            recordingSeconds = (long) new_time;
+            scheduleMeasurementNotification();
+        }
         if (isReliableData) {
             sendDataToAtomSwift(MeasurementData.instance.cp1s, MeasurementData.instance.doseRate);
         }
@@ -2211,6 +2254,7 @@ public class AtomSpectraService extends Service {
 
     // forgets what was derived from the old counts: rates, found isotopes, change window
     private void resetMeasurementState() {
+        resetNotificationReadings();
         MeasurementData.instance.resetCp1s();
         resetDoseRateData();
         AtomSpectraIsotopes.foundList.clear();
@@ -2305,6 +2349,7 @@ public class AtomSpectraService extends Service {
             }
         }
 
+        if (!recording || !is_recording) resetNotificationReadings();
         is_recording = recording;
 
         if (recording) {
@@ -2670,14 +2715,28 @@ public class AtomSpectraService extends Service {
         if (spectrogramRecorder == null) {
             Context app = getApplicationContext();
             spectrogramRecorder = new SpectrogramRecorder(this, new SpectrogramRecorder.Listener() {
-                public void opened() {
-                    spectrogramWriteFailed = false;
-                    spgRecordingActive = true;
+                public void starting() {
                     spectrogramConfirmedAt = 0;
+                }
+                public void firstInterval(int seconds) {
+                    if (firstIntervalSeconds == seconds) return;
+                    firstIntervalSeconds = seconds;
+                    updated();
+                }
+                public void opened() {
+                    // A midnight split or a counter reset can reopen within the same frame.
+                    spectrogramConfirmedAt = 0;
+                    spectrogramWriteFailed = false;
+                    firstIntervalSeconds = 0;
+                    spgRecordingActive = true;
+                    postToInputThread(AtomSpectraService.this::refreshServiceNotification);
                     ToastHelper.showToastAndLog(app, LogTag.SERVICE, app.getString(R.string.log_spg_autosave_start));
                     updated();
                 }
-                public void updated() { AtomSpectraSpectrogramData.notifyUpdated(app); }
+                public void updated() {
+                    AtomSpectraSpectrogramData.notifyUpdated(app);
+                    postToInputThread(AtomSpectraService.this::scheduleMeasurementNotification);
+                }
                 public void closed() {
                     spgRecordingActive = false;
                     updated();
@@ -2686,7 +2745,6 @@ public class AtomSpectraService extends Service {
                 }
                 public void confirmed(long timeMillis) {
                     spectrogramConfirmedAt = timeMillis;
-                    postToInputThread(AtomSpectraService.this::refreshServiceNotification);
                 }
                 public void failed(Exception e) {
                     spectrogramWriteFailed = true;
@@ -2694,6 +2752,7 @@ public class AtomSpectraService extends Service {
                     postToInputThread(() -> {
                         if (recordingPressure != null && !spectrogramRecorder.acceptingFrames())
                             recordingPressure.stop();
+                        refreshServiceNotification();
                     });
                     AtomSpectraLog.error(app, LogTag.SERVICE, "Spectrogram recording failed", e);
                     ToastHelper.showToastOnly(app, app.getString(R.string.error_unable_to_save_delta_spectrum) + " " + e.getMessage());
@@ -2892,6 +2951,7 @@ public class AtomSpectraService extends Service {
 
         recordingSuspendedSaved = false;
         recordingSuspendedSaved = saveCurrentSpectrum("recording_suspended");
+        resetNotificationReadings();
         suspendSpectrogram();
         // the source arms its own unreliable-data window when it is started again
         resetSkippedHistogramCount();
@@ -2918,7 +2978,21 @@ public class AtomSpectraService extends Service {
         skippedIncompleteHistogramCount = 0;
     }
 
-    private void refreshServiceNotification() {
+    private void resetNotificationReadings() {
+        recordingSeconds = -1;
+        notificationDose = Double.NaN;
+        if (inputHandler != null) inputHandler.removeCallbacks(publishMeasurement);
+        measurementNotificationPending = false;
+    }
+
+    // Both input frames and asynchronous row commits can arrive in bursts.
+    // Publish the last change even if the device sends no further frames.
+    private void scheduleMeasurementNotification() {
+        if (measurementNotificationPending || inputHandler == null || !is_recording || stopping) return;
+        measurementNotificationPending = inputHandler.postDelayed(publishMeasurement, 1000);
+    }
+
+    void refreshServiceNotification() {
         synchronized (notificationLock) {
             if (!stopping && service_context != null && AppPermissions.areNotificationsAllowed(service_context)) {
                 NotificationManagerCompat.from(service_context).notify(FOREGROUND_PROCESS_ID, createNewServiceNotification());

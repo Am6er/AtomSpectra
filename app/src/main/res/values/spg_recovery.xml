@@ -8,7 +8,18 @@
     <string name="spg_resume_unavailable">Enable spectrogram recording, select the same device and stop acquisition before continuing.</string>
     <string name="spg_clock_gap">The clock moved backwards. Recording continues in a new part.</string>
     <string name="spg_resume_gap">Counter continuity could not be verified. A new part will be started.</string>
-    <string name="spg_last_confirmed">Last confirmed row: %1$s</string>
+    <string name="spg_last_confirmed">Data saved through %1$s</string>
+    <string name="spg_notify_error">Spectrogram recording error</string>
+    <string name="spg_notify_cps">" · %1$d cps"</string>
+    <string name="spg_notify_dose">" · %1$.2f µSv/h"</string>
+    <string name="spg_notify_duration">Recording %1$s</string>
+    <plurals name="spg_notify_rows">
+        <item quantity="one">%1$d row</item>
+        <item quantity="other">%1$d rows</item>
+    </plurals>
+    <string name="spg_first_start">Recording spectrogram\nWaiting for device data…</string>
+    <string name="spg_first_progress">Recording spectrogram\nFirst row in %1$d s · %2$d/%3$d s</string>
+    <string name="spg_first_compact">First new row in %1$d s</string>
     <string name="spg_recovery_resume">Recover and continue</string>
     <string name="spg_resume_checking">Checking files before resuming…</string>
     <string name="spg_resume_read_error">Could not verify the recording. Check file access and available device storage.</string>

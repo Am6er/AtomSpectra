@@ -185,12 +185,26 @@ public class AtomSpectraSpectrogramData {
             boolean sameDevice = previous != null && archive.live && previous.detector.equals(detector);
             boolean join = sameDevice && pausedTail != null && previous.file.equals(pausedTail)
                     && archive.total > 0 && seriesId == null;
-            if (archive != null && !join && (!sameDevice || seriesId == null
+            // A manually opened archive is a view, not a paused or interrupted writer.
+            // Keep its ownership and pending verification, but never reuse its catalog ID.
+            boolean opened = previous != null && !archive.live && archive.tailSeries == null
+                    && archive.failure == null && archive.total > 0 && seriesId == null;
+            if (archive != null && !opened && !join && (!sameDevice || seriesId == null
                     || !seriesId.equals(archive.tailSeries))) clear();
             File file = new File(uri.getPath());
-            String physical = seriesId != null ? seriesId : join ? java.util.UUID.randomUUID().toString() : recordingId;
+            String physical = seriesId != null ? seriesId : join || opened ? java.util.UUID.randomUUID().toString() : recordingId;
             SpectrogramCatalog.register(context, file, physical);
-            if (archive == null) {
+            if (opened) {
+                // Only an ungrouped page ending at the last row can grow in place.
+                // Keep other pages visible while the recorder starts a separate raw buffer.
+                if (firstRow + rowCountLocked() != archive.total || takeSnapshot().stride() != 1) {
+                    held = takeSnapshot();
+                    segments.clear();
+                    firstRow = archive.total;
+                    prepared = null;
+                }
+                archive.live = true;
+            } else if (archive == null) {
                 archive = new SpectrogramArchive();
                 archive.live = true;
                 archive.id = recordingId = physical;
@@ -340,8 +354,7 @@ public class AtomSpectraSpectrogramData {
 
     /**
      * Starts a new segment with its own base spectrum (calibration + device info) and
-     * backing file. A new recording replaces an imported window. Subsequent
-     * segments append to the current recording.
+     * backing file. startPart handles any transition from an imported view first.
      */
     void addSegment(Spectrum baseSpectrum, Uri spectrogramFileName, String detector) {
         synchronized (spectrogramSync) {
