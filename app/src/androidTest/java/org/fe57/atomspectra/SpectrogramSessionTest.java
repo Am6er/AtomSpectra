@@ -965,12 +965,12 @@ public class SpectrogramSessionTest {
             drainRecording();
             try (androidx.test.core.app.ActivityScenario<AtomSpectraSpectrogram> screen =
                          androidx.test.core.app.ActivityScenario.launch(AtomSpectraSpectrogram.class)) {
-                screen.onActivity(a -> assertProgress(a, 1));
+                screen.onActivity(a -> assertProgress(a, 1, R.string.spg_first_progress));
                 frame(23, 4.5);
                 drainRecording();
-                screen.onActivity(a -> assertProgress(a, 3));
+                screen.onActivity(a -> assertProgress(a, 3, R.string.spg_first_progress));
                 screen.recreate();
-                screen.onActivity(a -> assertProgress(a, 3));
+                screen.onActivity(a -> assertProgress(a, 3, R.string.spg_first_progress));
                 frame(26, 11);
                 drainRecording();
                 screen.onActivity(a -> {
@@ -979,6 +979,14 @@ public class SpectrogramSessionTest {
                     AtomSpectraSpectrogramView plot = a.findViewById(R.id.viewSpectrogram);
                     assertEquals(1, plot.getSnapshot().rowCount());
                 });
+                dispatch(new Intent(Constants.ACTION.ACTION_STOP_RECORDING));
+                drainRecording();
+                set("is_recording", true);
+                status(STATUS_CONNECTED_COLLECTING);
+                frame(27, 12);
+                frame(34, 15);
+                drainRecording();
+                screen.onActivity(a -> assertProgress(a, 3, R.string.spg_first_compact));
             }
         } finally {
             if (previous < 0) prefs.edit().remove(key).commit();
@@ -986,13 +994,14 @@ public class SpectrogramSessionTest {
         }
     }
 
-    private void assertProgress(AtomSpectraSpectrogram a, int seconds) {
+    private void assertProgress(AtomSpectraSpectrogram a, int seconds, int message) {
         android.widget.ProgressBar bar = a.findViewById(R.id.firstRowProgress);
         assertTrue(bar.isShown());
         assertEquals(10, bar.getMax());
         assertEquals(seconds, bar.getProgress());
         android.widget.TextView hint = a.findViewById(R.id.recordHint);
-        assertEquals(a.getString(R.string.spg_first_progress, 10 - seconds, seconds, 10), hint.getText().toString());
+        assertTrue(hint.isShown());
+        assertEquals(a.getString(message, 10 - seconds), hint.getText().toString());
     }
 
     @Test public void notificationShowsSavingTimeOnlyAfterWriteFailure() throws Exception {

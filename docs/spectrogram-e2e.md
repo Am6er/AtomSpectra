@@ -28,7 +28,7 @@ adb devices -l
 | Приоритет | Маршрут и результат | Тест |
 | --- | --- | --- |
 | P0 | При старте два открытых файла остаются в ленте. Закрытие завершённых частей сохраняет новую запись с правильными дельтами | SpectrogramSessionTest.startKeepsOpenedFilesSeparateFromNewRecording |
-| P1 | До первой строки видны прогресс и оставшееся время по данным прибора. После пересоздания экрана показания сохраняются, при появлении строки индикатор исчезает | SpectrogramSessionTest.firstRowCountsDeviceSecondsAndSurvivesRecreation |
+| P1 | При старте и после паузы видны полоса прогресса и один обратный отсчёт по времени прибора. После пересоздания экрана показания сохраняются, при появлении первой строки индикатор исчезает | SpectrogramSessionTest.firstRowCountsDeviceSecondsAndSurvivesRecreation |
 | P1 | В уведомлении видны скорость счёта, время и число строк. Время сохранения появляется только при ошибке записи | SpectrogramSessionTest.notificationShowsSavingTimeOnlyAfterWriteFailure |
 | P1 | После паузы уведомление показывает мощность дозы только после нового расчёта | SpectrogramSessionTest.pausedDoseIsHiddenUntilNewIntegrationCompletes |
 | P0 | Три кратких потери USB при прямой записи в рабочую папку сохраняют один файл, все импульсы и время накопления | SpectrogramSessionTest.repeatedUsbRecoveryKeepsSingleDirectRecording |

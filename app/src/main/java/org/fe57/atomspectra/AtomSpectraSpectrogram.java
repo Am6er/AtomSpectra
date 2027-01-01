@@ -1063,8 +1063,8 @@ public class AtomSpectraSpectrogram extends Activity implements GestureDetector.
                 int elapsed = Math.min(interval, AtomSpectraService.firstIntervalSeconds);
                 progress.setMax(interval);
                 progress.setProgress(elapsed);
-                hint.setText(empty ? getString(R.string.spg_first_progress, interval - elapsed, elapsed, interval)
-                        : getString(R.string.spg_first_compact, interval - elapsed));
+                int message = empty ? R.string.spg_first_progress : R.string.spg_first_compact;
+                hint.setText(getString(message, interval - elapsed));
             } else if (collecting) hint.setText(R.string.spg_first_start);
             else hint.setText(getString(R.string.delta_caption, label, getString(R.string.delta_edit)));
         }

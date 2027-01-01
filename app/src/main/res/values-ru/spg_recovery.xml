@@ -20,7 +20,7 @@
         <item quantity="other">%1$d строки</item>
     </plurals>
     <string name="spg_first_start">Идёт запись спектрограммы\nОжидание данных прибора…</string>
-    <string name="spg_first_progress">Идёт запись спектрограммы\nПервая строка через %1$d с · %2$d/%3$d с</string>
+    <string name="spg_first_progress">Идёт запись спектрограммы\nПервая строка через %1$d с</string>
     <string name="spg_first_compact">Первая новая строка через %1$d с</string>
     <string name="spg_recovery_resume">Восстановить и продолжить</string>
     <string name="spg_resume_checking">Проверяю файлы перед продолжением записи…</string>
