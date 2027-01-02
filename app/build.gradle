@@ -12,7 +12,7 @@ android {
         minSdkVersion 21
         targetSdk 34
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 141
+        versionCode 142
         versionName '6.7.0'
     }
 
